@@ -64,9 +64,6 @@ project-root/
 |   `-- android/         # Flutter Android project config
 |-- database/
 |   `-- schema.ts        # Database schema definitions & indexing
-|-- seed/
-|   |-- dummy_questions.json  # Exactly 5 development questions
-|   `-- seed.ts          # MongoDB seeder script
 |-- docs/
 |   |-- requirements.md
 |   `-- architecture.md

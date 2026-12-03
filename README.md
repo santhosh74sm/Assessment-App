@@ -34,7 +34,6 @@ project-root/
 |-- backend/       # Express.js REST API, controllers, services, middleware
 |-- frontend/      # Flutter application (Web & Android) + Flame puzzle components
 |-- database/      # MongoDB schemas and models
-|-- seed/          # 5 initial development questions & seeder
 |-- docs/          # Requirements and Architecture documentation
 `-- README.md      # Project overview and setup guide
 ```

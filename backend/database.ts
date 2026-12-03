@@ -6,14 +6,6 @@ import bcrypt from 'bcryptjs';
 mongoose.set('bufferCommands', false);
 
 export function getTargetDatabaseName(): string {
-  const isTest = process.env.NODE_ENV === 'test' || process.env.APP_ENV === 'test' || process.env.TARGET_DB_MODE === 'test';
-  if (isTest) {
-    const testDb = (process.env.TEST_DB_NAME || 'puzzles_assessment_test').trim();
-    if (testDb !== 'puzzles_assessment_test') {
-      throw new Error(`[Database Security] Refusing connection: test database must be strictly 'puzzles_assessment_test', received '${testDb}'`);
-    }
-    return 'puzzles_assessment_test';
-  }
   return (process.env.MONGO_DB_NAME || 'puzzles_assessment_dev').trim();
 }
 
@@ -77,14 +69,6 @@ export async function connectMongoDB(): Promise<{ isConnected: boolean; dbName: 
     }
 
     const targetDb = getTargetDatabaseName();
-    const isTestMode = process.env.NODE_ENV === 'test' || process.env.APP_ENV === 'test' || process.env.TARGET_DB_MODE === 'test';
-
-    // Strict Safeguard 1: Test mode must NEVER point to development database
-    if (isTestMode && targetDb === 'puzzles_assessment_dev') {
-      throw new Error(
-        '[Database Security] FATAL: Test mode is active but target database is puzzles_assessment_dev. Aborting immediately to protect development data.'
-      );
-    }
 
     // Build final URI ensuring target database is applied
     const finalUri = buildTargetUri(rawUri, targetDb);
@@ -101,26 +85,12 @@ export async function connectMongoDB(): Promise<{ isConnected: boolean; dbName: 
 
     const connectedDbName = mongoose.connection.name;
 
-    // Strict Safeguard 2: Verify actual connected Mongoose database name
-    if (isTestMode) {
-      if (connectedDbName !== 'puzzles_assessment_test') {
-        await mongoose.disconnect();
-        throw new Error(
-          `[Database Security] Verification failed: Expected connected database 'puzzles_assessment_test', but actual connection is '${connectedDbName}'. Aborting immediately!`
-        );
-      }
-    }
-
     console.log(`[Database] Successfully connected to dedicated database: ${connectedDbName}`);
 
     // Ensure required collection and schema structures exist in the database without inserting sample data
     await ensureCollectionStructures();
 
-    // Strict Safeguard 3: Only run initial Super Admin check in development/production mode
-    // In test mode, we do NOT touch 'san'. Dedicated synthetic test accounts are seeded independently.
-    if (!isTestMode) {
-      await ensureInitialSuperAdmin();
-    }
+    await ensureInitialSuperAdmin();
 
     return { isConnected: true, dbName: connectedDbName };
   } catch (err: any) {

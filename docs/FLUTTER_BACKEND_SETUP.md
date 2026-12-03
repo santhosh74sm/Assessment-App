@@ -33,9 +33,7 @@ puzzles_app/
     ├── services/
     │   └── randomEngine.ts    # Rule-based adaptive question selection engine (zero AI)
     │
-    ├── routes.ts              # API endpoints for Flutter frontend & Admin web portal
-    └── seed/
-        └── seed_local_mongo.ts # Schema structure verification script
+    └── routes.ts              # API endpoints for Flutter frontend & Admin web portal
 ```
 
 ---
@@ -56,15 +54,7 @@ puzzles_app/
 npm install
 ```
 
-### Step 2: Initialize Database Structure
-To ensure `puzzles_assessment_dev` and all collection structures are verified in **MongoDB Compass**:
-```bash
-npx tsx seed/seed_local_mongo.ts
-```
-
-All 7 collections (`users`, `schools`, `questiongroups`, `questions`, `publishedtests`, `studenttestassignments`, `publishhistories`) are verified clean and ready for real production data entry with 0 documents.
-
-### Step 3: Start the Backend Server
+### Step 2: Start the Backend Server
 ```bash
 npm run dev
 ```

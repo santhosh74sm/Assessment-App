@@ -9,10 +9,7 @@
     "start": "node dist/server.js",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit",
-    "test:server": "NODE_ENV=test TEST_DB_NAME=puzzles_assessment_test PORT=3001 tsx server.ts",
-    "test:db:seed": "tsx scripts/test_db_manager.ts seed",
-    "test:db:clean": "tsx scripts/test_db_manager.ts clean"
+    "lint": "tsc --noEmit"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1155.0",

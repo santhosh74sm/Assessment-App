@@ -215,9 +215,47 @@ async function startServer() {
     console.log('[System] Running in development mode with Vite middleware');
     const vite = await createViteServer({
       server: { middlewareMode: true },
-      appType: 'spa',
+      appType: 'custom',
+      html: {
+        cspNonce: '__VITE_CSP_NONCE__',
+      },
     });
     app.use(vite.middlewares);
+
+    app.get('*', async (req, res, next) => {
+      if (
+        req.path.startsWith('/api') ||
+        req.path === '/health' ||
+        req.path === '/favicon.ico'
+      ) {
+        return next();
+      }
+
+      const accept = req.headers.accept || '';
+      const secFetchDest = req.headers['sec-fetch-dest'];
+      const ext = path.extname(req.path);
+      if (
+        secFetchDest === 'script' ||
+        secFetchDest === 'style' ||
+        secFetchDest === 'image' ||
+        secFetchDest === 'font' ||
+        (ext && ext !== '.html') ||
+        (accept && !accept.includes('text/html') && !accept.includes('*/*'))
+      ) {
+        return next();
+      }
+
+      try {
+        const templatePath = path.resolve(process.cwd(), 'index.html');
+        let html = await fs.promises.readFile(templatePath, 'utf-8');
+        html = await vite.transformIndexHtml('/index.html', html, req.originalUrl);
+        const nonce = String(res.locals.nonce || '');
+        html = html.replace(/__VITE_CSP_NONCE__/g, () => nonce);
+        res.status(200).set('Content-Type', 'text/html; charset=utf-8').send(html);
+      } catch (err) {
+        next(err);
+      }
+    });
   }
 
   let activeServer: any = null;
