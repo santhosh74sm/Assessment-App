@@ -26,12 +26,17 @@ import {
   authenticate,
   verifyCsrfToken,
   requireRole,
-  revokeToken,
   AUTH_COOKIE_NAMES,
   getJwtSecret,
   type AuthUserPayload,
 } from './middleware/auth.ts';
-import { sharedStore } from './services/sharedStore.ts';
+import {
+  AuthSessionStoreUnavailableError,
+  createAuthSession,
+  generateAuthSessionId,
+  revokeAuthSession,
+  rotateAuthSession,
+} from './services/authSessions.ts';
 import { createRateLimiter } from './middleware/rateLimiter.ts';
 import {
   computeStudentInsights,
@@ -343,13 +348,22 @@ router.post('/auth/setup-first-admin', async (req: Request, res: Response) => {
 
     const userPayload = {
       userId: firstSuperAdmin._id.toString(),
+      sid: generateAuthSessionId(),
       username: firstSuperAdmin.username,
       role: firstSuperAdmin.role,
       tokenVersion: firstSuperAdmin.tokenVersion ?? 0,
     };
 
     const { token: accessToken } = generateAccessToken(userPayload);
-    const { token: refreshToken } = generateRefreshToken(userPayload);
+    const refresh = generateRefreshToken(userPayload);
+    await createAuthSession({
+      sid: userPayload.sid,
+      userId: userPayload.userId,
+      currentRefreshJti: refresh.jti,
+      tokenVersion: userPayload.tokenVersion ?? 0,
+      expiresAt: refresh.expiresAt,
+    });
+    const { token: refreshToken } = refresh;
     const csrfToken = generateCsrfToken();
 
     setAuthCookies(res, accessToken, refreshToken, csrfToken, shouldEnforceSecureCookie(req));
@@ -366,6 +380,9 @@ router.post('/auth/setup-first-admin', async (req: Request, res: Response) => {
       },
     });
   } catch (err: any) {
+    if (err instanceof AuthSessionStoreUnavailableError) {
+      return res.status(503).json({ error: 'Authentication session service is temporarily unavailable. Please try again shortly.' });
+    }
     return res.status(500).json({ error: 'Unable to create administrator account. Please try again.' });
   }
 });
@@ -430,6 +447,7 @@ router.post('/auth/login', loginRateLimiter, async (req: Request, res: Response)
 
     const userPayload = {
       userId: user._id.toString(),
+      sid: generateAuthSessionId(),
       username: user.username,
       role: user.role,
       schoolId: user.schoolId,
@@ -439,7 +457,15 @@ router.post('/auth/login', loginRateLimiter, async (req: Request, res: Response)
     };
 
     const { token: accessToken } = generateAccessToken(userPayload);
-    const { token: refreshToken } = generateRefreshToken(userPayload);
+    const refresh = generateRefreshToken(userPayload);
+    await createAuthSession({
+      sid: userPayload.sid,
+      userId: userPayload.userId,
+      currentRefreshJti: refresh.jti,
+      tokenVersion: userPayload.tokenVersion ?? 0,
+      expiresAt: refresh.expiresAt,
+    });
+    const { token: refreshToken } = refresh;
     const csrfToken = generateCsrfToken();
 
     setAuthCookies(res, accessToken, refreshToken, csrfToken, shouldEnforceSecureCookie(req));
@@ -462,6 +488,12 @@ router.post('/auth/login', loginRateLimiter, async (req: Request, res: Response)
       },
     });
   } catch (err: any) {
+    if (err instanceof AuthSessionStoreUnavailableError) {
+      return res.status(503).json({
+        error: 'Authentication session service is temporarily unavailable. Please try again shortly.',
+        isConnected: false,
+      });
+    }
     if (
       err?.name === 'MongooseError' ||
       err?.name === 'MongoNetworkError' ||
@@ -509,18 +541,9 @@ router.post('/auth/refresh', async (req: Request, res: Response) => {
       return res.status(401).json({ error: 'Refresh token expired or invalid. Please sign in again.' });
     }
 
-    if (!decoded || decoded.type !== 'refresh' || !decoded.jti || !decoded.userId) {
+    if (!decoded || decoded.type !== 'refresh' || !decoded.jti || !decoded.sid || !decoded.userId) {
       clearAuthCookies(res);
       return res.status(401).json({ error: 'Invalid refresh token format.' });
-    }
-
-    // Check for revocation or REPLAY attack
-    const isRevoked = await sharedStore.isTokenRevoked(decoded.jti);
-    if (isRevoked) {
-      // Replay attack detected! Invalidate any active session for safety
-      console.warn(`[Security Alert] Replayed or revoked refresh token detected for user: ${decoded.username} (${decoded.userId}). Revoking sessions.`);
-      clearAuthCookies(res);
-      return res.status(401).json({ error: 'Refresh token has already been used or revoked. Please sign in again.' });
     }
 
     // Find user to verify account is still active and valid
@@ -544,14 +567,10 @@ router.post('/auth/refresh', async (req: Request, res: Response) => {
       return res.status(401).json({ error: 'Session invalidated due to password change or reset. Please sign in again.' });
     }
 
-    // Rotate tokens:
-    // 1. Invalidate old refresh token jti with full token expiration timestamp (SEC-02)
-    const refreshExpiryMs = decoded.exp ? decoded.exp * 1000 : undefined;
-    await sharedStore.revokeToken(decoded.jti, refreshExpiryMs);
-
-    // 2. Generate fresh tokens
+    // Atomically advance the active session from the presented refresh JTI.
     const userPayload = {
       userId: user._id.toString(),
+      sid: decoded.sid,
       username: user.username,
       role: user.role,
       schoolId: user.schoolId,
@@ -561,7 +580,21 @@ router.post('/auth/refresh', async (req: Request, res: Response) => {
     };
 
     const { token: newAccessToken } = generateAccessToken(userPayload);
-    const { token: newRefreshToken } = generateRefreshToken(userPayload);
+    const nextRefresh = generateRefreshToken(userPayload);
+    const rotationSucceeded = await rotateAuthSession({
+      sid: decoded.sid,
+      userId: user._id.toString(),
+      tokenVersion: currentVersion,
+      currentRefreshJti: decoded.jti,
+      nextRefreshJti: nextRefresh.jti,
+      expiresAt: nextRefresh.expiresAt,
+    });
+    if (!rotationSucceeded) {
+      console.warn(`[Security Alert] Replayed or revoked refresh token detected for user: ${decoded.username} (${decoded.userId}).`);
+      return res.status(401).json({ error: 'Refresh token has already been used or revoked. Please sign in again.' });
+    }
+
+    const { token: newRefreshToken } = nextRefresh;
     const newCsrfToken = generateCsrfToken();
 
     setAuthCookies(res, newAccessToken, newRefreshToken, newCsrfToken, shouldEnforceSecureCookie(req));
@@ -586,6 +619,12 @@ router.post('/auth/refresh', async (req: Request, res: Response) => {
     });
   } catch (err: any) {
     console.error('[Auth Refresh Error]:', err.message || err);
+    if (err instanceof AuthSessionStoreUnavailableError) {
+      return res.status(503).json({
+        error: 'Authentication session service is temporarily unavailable. Please try again shortly.',
+        code: 'AUTH_SESSION_UNAVAILABLE',
+      });
+    }
     clearAuthCookies(res);
     return res.status(500).json({ error: 'Failed to refresh authentication session.' });
   }
@@ -594,24 +633,23 @@ router.post('/auth/refresh', async (req: Request, res: Response) => {
 // SEC-MED-04 & SEC-05: User Logout & Token Revocation
 router.post('/auth/logout', authenticate, async (req: Request, res: Response) => {
   try {
-    if (req.token) {
-      revokeToken(req.token);
-    }
     const refreshToken = req.cookies?.[AUTH_COOKIE_NAMES.REFRESH_TOKEN];
     if (refreshToken) {
       try {
-        const decoded = jwt.decode(refreshToken) as any;
-        const refreshExpiryMs = decoded?.exp ? decoded.exp * 1000 : undefined;
-        if (decoded?.jti) {
-          revokeToken(decoded.jti, refreshExpiryMs);
+        const decoded = jwt.verify(refreshToken, getJwtSecret()) as any;
+        if (decoded?.type === 'refresh' && decoded?.sid && decoded.sid !== req.user!.sid) {
+          return res.status(409).json({ error: 'Authentication cookies belong to different sessions. Please sign in again.' });
         }
       } catch (_) {}
     }
+    await revokeAuthSession(req.user!.sid, req.user!.userId);
     clearAuthCookies(res);
     return res.json({ success: true, message: 'Logged out successfully' });
   } catch (err: any) {
     console.error('[Auth Logout Error]:', err.message || err);
-    clearAuthCookies(res);
+    if (err instanceof AuthSessionStoreUnavailableError) {
+      return res.status(503).json({ error: 'Unable to confirm logout. Please try again shortly.', code: 'AUTH_SESSION_UNAVAILABLE' });
+    }
     return res.status(500).json({ error: 'Failed to process logout' });
   }
 });
@@ -706,6 +744,7 @@ router.post('/auth/change-password', authenticate, async (req: Request, res: Res
 
     const userPayload = {
       userId: user._id.toString(),
+      sid: generateAuthSessionId(),
       username: user.username,
       role: user.role,
       schoolId: user.schoolId,
@@ -715,7 +754,15 @@ router.post('/auth/change-password', authenticate, async (req: Request, res: Res
     };
 
     const { token: newAccessToken } = generateAccessToken(userPayload);
-    const { token: newRefreshToken } = generateRefreshToken(userPayload);
+    const refresh = generateRefreshToken(userPayload);
+    await createAuthSession({
+      sid: userPayload.sid,
+      userId: userPayload.userId,
+      currentRefreshJti: refresh.jti,
+      tokenVersion: userPayload.tokenVersion ?? 0,
+      expiresAt: refresh.expiresAt,
+    });
+    const { token: newRefreshToken } = refresh;
     const csrfToken = generateCsrfToken();
 
     setAuthCookies(res, newAccessToken, newRefreshToken, csrfToken, shouldEnforceSecureCookie(req));
@@ -727,6 +774,9 @@ router.post('/auth/change-password', authenticate, async (req: Request, res: Res
       csrfToken,
     });
   } catch (err: any) {
+    if (err instanceof AuthSessionStoreUnavailableError) {
+      return res.status(503).json({ error: 'Authentication session service is temporarily unavailable. Please sign in again shortly.' });
+    }
     return res.status(500).json({ error: 'Unable to update password. Please try again.' });
   }
 });
@@ -5422,18 +5472,9 @@ router.post('/student/logout', authenticate, async (req: Request, res: Response)
       );
     }
 
-    // SEC-MED-04 & SEC-05: Revoke authentication token and clear cookies on student logout
-    if (req.token) {
-      revokeToken(req.token);
-    }
-    const refreshToken = req.cookies?.[AUTH_COOKIE_NAMES.REFRESH_TOKEN];
-    if (refreshToken) {
-      try {
-        const decoded = jwt.decode(refreshToken) as any;
-        const refreshExpiryMs = decoded?.exp ? decoded.exp * 1000 : undefined;
-        if (decoded?.jti) revokeToken(decoded.jti, refreshExpiryMs);
-      } catch (_) {}
-    }
+    // The session ID is shared by the access/refresh pair, so this revokes any
+    // replacement tokens created by a refresh request already in flight.
+    await revokeAuthSession(req.user!.sid, req.user!.userId);
     clearAuthCookies(res);
 
     return res.json({
@@ -5445,6 +5486,9 @@ router.post('/student/logout', authenticate, async (req: Request, res: Response)
     });
   } catch (err: any) {
     console.error('[Student Logout Error]:', err.message || err);
+    if (err instanceof AuthSessionStoreUnavailableError) {
+      return res.status(503).json({ error: 'Unable to confirm logout. Please try again shortly.', code: 'AUTH_SESSION_UNAVAILABLE' });
+    }
     return res.status(500).json({ error: 'Failed to handle student logout' });
   }
 });

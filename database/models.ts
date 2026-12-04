@@ -80,6 +80,29 @@ UserSchema.index(
   }
 );
 
+export interface IAuthSessionDocument extends Document {
+  sid: string;
+  userId: string;
+  currentRefreshJti: string;
+  tokenVersion: number;
+  expiresAt: Date;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export const AuthSessionSchema = new Schema<IAuthSessionDocument>(
+  {
+    sid: { type: String, required: true, unique: true },
+    userId: { type: String, required: true, index: true },
+    currentRefreshJti: { type: String, required: true, unique: true },
+    tokenVersion: { type: Number, required: true },
+    expiresAt: { type: Date, required: true },
+  },
+  { timestamps: true }
+);
+
+AuthSessionSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+
 // ==========================================
 // 2. SCHOOL SCHEMA & MODEL
 // ==========================================
@@ -552,6 +575,7 @@ export const PublishHistorySchema = new Schema<IPublishHistoryDocument>(
 
 PublishHistorySchema.index({ updatedAt: -1, createdAt: -1 });
 export const UserModel = mongoose.models.User || mongoose.model<IUserDocument>('User', UserSchema);
+export const AuthSessionModel = mongoose.models.AuthSession || mongoose.model<IAuthSessionDocument>('AuthSession', AuthSessionSchema);
 export const SchoolModel = mongoose.models.School || mongoose.model<ISchoolDocument>('School', SchoolSchema);
 export const QuestionGroupModel = mongoose.models.QuestionGroup || mongoose.model<IQuestionGroupDocument>('QuestionGroup', QuestionGroupSchema);
 export const QuestionModel = mongoose.models.Question || mongoose.model<IQuestionDocument>('Question', QuestionSchema);

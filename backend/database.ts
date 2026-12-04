@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { UserModel } from '../database/models.ts';
+import { AuthSessionModel, UserModel } from '../database/models.ts';
 import bcrypt from 'bcryptjs';
 
 // CRITICAL: fail fast, do not hang on buffered commands when MongoDB is not connected
@@ -127,6 +127,7 @@ export async function ensureCollectionStructures() {
     'studenttestassignments',
     'publishhistories',
     'assessmenttemplates',
+    'authsessions',
   ];
 
   for (const coll of requiredCollections) {
@@ -146,6 +147,11 @@ export async function ensureCollectionStructures() {
   } catch (err: any) {
     console.warn('[Database] UserModel createIndexes notice:', err.message);
   }
+
+  // Authentication session indexes are security-critical. Do not continue startup
+  // with missing uniqueness or expiry guarantees.
+  await AuthSessionModel.createIndexes();
+  console.log('[Database] Verified AuthSession unique and expiry indexes.');
 
   console.log('[Database] puzzles_assessment_dev collections verified ready with zero sample data.');
 }

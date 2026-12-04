@@ -3,8 +3,8 @@ import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
 import mongoose from 'mongoose';
 import type { UserRole } from '../types.ts';
-import { sharedStore } from '../services/sharedStore.ts';
 import { UserModel } from '../../database/models.ts';
+import { AuthSessionStoreUnavailableError, isAuthSessionActive } from '../services/authSessions.ts';
 
 let devEphemeralSecret: string | null = null;
 
@@ -63,19 +63,9 @@ export function parseCookies(header?: string): Record<string, string> {
   return cookies;
 }
 
-// SEC-MED-04, SCAL-LOW-01 & SEC-02: Shared store token revocation registry (Redis + Memory fallback)
-export function revokeToken(token: string, expiryMs?: number): Promise<void> {
-  return sharedStore.revokeToken(token, expiryMs).catch((err) => {
-    console.warn('[Auth] Token revocation error:', err.message);
-  });
-}
-
-export function isTokenRevoked(token: string): boolean {
-  return sharedStore.isTokenRevokedSync(token);
-}
-
 export interface AuthUserPayload {
   userId: string;
+  sid: string;
   username: string;
   role: UserRole;
   schoolId?: string;
@@ -117,12 +107,13 @@ export function generateAccessToken(payload: AuthUserPayload): { token: string; 
 }
 
 // Generate Refresh Token (Long-lived, e.g. 7 days)
-export function generateRefreshToken(payload: AuthUserPayload): { token: string; jti: string } {
+export function generateRefreshToken(payload: AuthUserPayload): { token: string; jti: string; expiresAt: Date } {
   const jti = crypto.randomUUID();
   const expiresIn = process.env.JWT_REFRESH_EXPIRES_IN || '7d';
   const token = jwt.sign(
     {
       userId: payload.userId,
+      sid: payload.sid,
       username: payload.username,
       role: payload.role,
       schoolId: payload.schoolId,
@@ -136,7 +127,9 @@ export function generateRefreshToken(payload: AuthUserPayload): { token: string;
     getJwtSecret(),
     { expiresIn: expiresIn as any }
   );
-  return { token, jti };
+  const decoded = jwt.decode(token) as jwt.JwtPayload | null;
+  if (!decoded?.exp) throw new Error('Refresh token expiry could not be determined.');
+  return { token, jti, expiresAt: new Date(decoded.exp * 1000) };
 }
 
 // Generate random CSRF Token
@@ -248,96 +241,91 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
     return;
   }
 
-  // SEC-MED-04 & SCAL-LOW-01: Ensure revoked tokens cannot be reused across instances
-  const tokenRevoked = await sharedStore.isTokenRevoked(token);
-  if (tokenRevoked) {
-    res.status(401).json({ error: 'Token has been revoked or expired. Please sign in again.' });
-    return;
-  }
-
+  let decoded: AuthUserPayload & { type?: string };
   try {
-    const decoded = jwt.verify(token, getJwtSecret()) as AuthUserPayload & { type?: string };
-    if (decoded.jti) {
-      const jtiRevoked = await sharedStore.isTokenRevoked(decoded.jti);
-      if (jtiRevoked) {
-        res.status(401).json({ error: 'Token has been revoked or expired. Please sign in again.' });
-        return;
-      }
-    }
-
-    // Security state must come from the persisted account, never a potentially stale JWT claim.
-    if (!decoded.userId) {
-      res.status(401).json({ error: 'Authentication token is missing a user identity.' });
-      return;
-    }
-    if (mongoose.connection.readyState !== 1) {
-      res.status(503).json({
-        error: 'Authentication state is temporarily unavailable. Please try again shortly.',
-        code: 'AUTH_STATE_UNAVAILABLE',
-      });
-      return;
-    }
-
-    let currentUser: { tokenVersion?: number; mustChangePassword?: boolean } | null;
-    try {
-      currentUser = await UserModel.findById(decoded.userId)
-        .select('tokenVersion mustChangePassword')
-        .lean();
-    } catch (dbErr: any) {
-      console.warn('[Auth] Persisted authentication state lookup failed:', dbErr?.message || dbErr);
-      res.status(503).json({
-        error: 'Authentication state is temporarily unavailable. Please try again shortly.',
-        code: 'AUTH_STATE_UNAVAILABLE',
-      });
-      return;
-    }
-
-    if (!currentUser) {
-      clearAuthCookies(res);
-      res.status(401).json({ error: 'User account not found or has been deactivated.' });
-      return;
-    }
-
-    // AUD-HIGH-02: Validate token version against the current database user.
-    const currentVersion = currentUser.tokenVersion ?? 0;
-    const tokenVersion = decoded.tokenVersion ?? 0;
-    if (tokenVersion !== currentVersion) {
-      clearAuthCookies(res);
-      res.status(401).json({ error: 'Session has been invalidated due to a password change or reset. Please sign in again.' });
-      return;
-    }
-
-    if (currentUser.mustChangePassword && !isBootstrapPasswordChangeRoute(req)) {
-      res.status(403).json({
-        error: 'You must change your password before accessing this resource.',
-        code: 'PASSWORD_CHANGE_REQUIRED',
-      });
-      return;
-    }
-
-    req.user = decoded;
-    req.token = token;
-    req.authMode = authMode;
-
-    // Enforce CSRF protection on state-changing requests when authenticated via cookie
-    if (authMode === 'cookie') {
-      const stateChangingMethods = ['POST', 'PUT', 'DELETE', 'PATCH'];
-      if (stateChangingMethods.includes(req.method.toUpperCase())) {
-        const csrfCookie = req.cookies?.[AUTH_COOKIE_NAMES.CSRF_TOKEN];
-        const csrfHeader = (req.headers['x-csrf-token'] || req.headers['x-xsrf-token']) as string | undefined;
-
-        if (!csrfCookie || !csrfHeader || csrfCookie !== csrfHeader) {
-          res.status(403).json({ error: 'CSRF token missing or invalid' });
-          return;
-        }
-      }
-    }
-
-    next();
-  } catch (err) {
+    decoded = jwt.verify(token, getJwtSecret()) as AuthUserPayload & { type?: string };
+  } catch {
     res.status(401).json({ error: 'Token expired or invalid' });
     return;
   }
+
+  if (!decoded.userId || !decoded.sid || decoded.type !== 'access') {
+    clearAuthCookies(res);
+    res.status(401).json({ error: 'Authentication token is missing a valid session. Please sign in again.' });
+    return;
+  }
+  if (mongoose.connection.readyState !== 1) {
+    res.status(503).json({
+      error: 'Authentication state is temporarily unavailable. Please try again shortly.',
+      code: 'AUTH_STATE_UNAVAILABLE',
+    });
+    return;
+  }
+
+  let currentUser: { tokenVersion?: number; mustChangePassword?: boolean } | null;
+  let sessionActive: boolean;
+  try {
+    [currentUser, sessionActive] = await Promise.all([
+      UserModel.findById(decoded.userId).select('tokenVersion mustChangePassword').lean(),
+      isAuthSessionActive(decoded.sid, decoded.userId, decoded.tokenVersion ?? 0),
+    ]);
+  } catch (dbErr: any) {
+    const code = dbErr instanceof AuthSessionStoreUnavailableError ? 'AUTH_SESSION_UNAVAILABLE' : 'AUTH_STATE_UNAVAILABLE';
+    console.warn('[Auth] Persisted authentication state lookup failed:', dbErr?.message || dbErr);
+    res.status(503).json({
+      error: 'Authentication state is temporarily unavailable. Please try again shortly.',
+      code,
+    });
+    return;
+  }
+
+  if (!sessionActive) {
+    clearAuthCookies(res);
+    res.status(401).json({ error: 'Session has been revoked or expired. Please sign in again.' });
+    return;
+  }
+  if (!currentUser) {
+    clearAuthCookies(res);
+    res.status(401).json({ error: 'User account not found or has been deactivated.' });
+    return;
+  }
+
+  // AUD-HIGH-02: Validate token version against the current database user.
+  const currentVersion = currentUser.tokenVersion ?? 0;
+  const tokenVersion = decoded.tokenVersion ?? 0;
+  if (tokenVersion !== currentVersion) {
+    clearAuthCookies(res);
+    res.status(401).json({ error: 'Session has been invalidated due to a password change or reset. Please sign in again.' });
+    return;
+  }
+
+  if (currentUser.mustChangePassword && !isBootstrapPasswordChangeRoute(req)) {
+    res.status(403).json({
+      error: 'You must change your password before accessing this resource.',
+      code: 'PASSWORD_CHANGE_REQUIRED',
+    });
+    return;
+  }
+
+  req.user = decoded;
+  req.token = token;
+  req.authMode = authMode;
+
+  // Enforce CSRF protection on state-changing requests when authenticated via cookie
+  if (authMode === 'cookie') {
+    const stateChangingMethods = ['POST', 'PUT', 'DELETE', 'PATCH'];
+    if (stateChangingMethods.includes(req.method.toUpperCase())) {
+      const csrfCookie = req.cookies?.[AUTH_COOKIE_NAMES.CSRF_TOKEN];
+      const csrfHeader = (req.headers['x-csrf-token'] || req.headers['x-xsrf-token']) as string | undefined;
+
+      if (!csrfCookie || !csrfHeader || csrfCookie !== csrfHeader) {
+        res.status(403).json({ error: 'CSRF token missing or invalid' });
+        return;
+      }
+    }
+  }
+
+  next();
 }
 
 // CSRF validation middleware for cookie-authenticated state-changing requests
