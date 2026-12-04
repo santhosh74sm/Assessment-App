@@ -211,6 +211,19 @@ export function clearAuthCookies(
 }
 
 // Authentication middleware supporting both secure cookies and Authorization: Bearer
+function isBootstrapPasswordChangeRoute(req: Request): boolean {
+  const path = `${req.baseUrl || ''}${req.path || ''}`
+    .toLowerCase()
+    .replace(/\/+$/, '') || '/';
+  const method = req.method.toUpperCase();
+
+  return (
+    (method === 'GET' && path === '/api/auth/me') ||
+    (method === 'POST' &&
+      ['/api/auth/change-password', '/api/auth/logout', '/api/student/logout'].includes(path))
+  );
+}
+
 export async function authenticate(req: Request, res: Response, next: NextFunction): Promise<void> {
   if (!req.cookies) {
     req.cookies = parseCookies(req.headers.cookie);
@@ -252,25 +265,54 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
       }
     }
 
-    // AUD-HIGH-02: Validate token version against the current database user
-    if (decoded.userId && mongoose.connection.readyState === 1) {
-      try {
-        const user = await UserModel.findById(decoded.userId).select('tokenVersion').lean();
-        if (!user) {
-          clearAuthCookies(res);
-          res.status(401).json({ error: 'User account not found or has been deactivated.' });
-          return;
-        }
-        const currentVersion = (user as any).tokenVersion ?? 0;
-        const tokenVersion = decoded.tokenVersion ?? 0;
-        if (tokenVersion !== currentVersion) {
-          clearAuthCookies(res);
-          res.status(401).json({ error: 'Session has been invalidated due to a password change or reset. Please sign in again.' });
-          return;
-        }
-      } catch (dbErr: any) {
-        console.warn('[Auth] Token version validation notice:', dbErr?.message || dbErr);
-      }
+    // Security state must come from the persisted account, never a potentially stale JWT claim.
+    if (!decoded.userId) {
+      res.status(401).json({ error: 'Authentication token is missing a user identity.' });
+      return;
+    }
+    if (mongoose.connection.readyState !== 1) {
+      res.status(503).json({
+        error: 'Authentication state is temporarily unavailable. Please try again shortly.',
+        code: 'AUTH_STATE_UNAVAILABLE',
+      });
+      return;
+    }
+
+    let currentUser: { tokenVersion?: number; mustChangePassword?: boolean } | null;
+    try {
+      currentUser = await UserModel.findById(decoded.userId)
+        .select('tokenVersion mustChangePassword')
+        .lean();
+    } catch (dbErr: any) {
+      console.warn('[Auth] Persisted authentication state lookup failed:', dbErr?.message || dbErr);
+      res.status(503).json({
+        error: 'Authentication state is temporarily unavailable. Please try again shortly.',
+        code: 'AUTH_STATE_UNAVAILABLE',
+      });
+      return;
+    }
+
+    if (!currentUser) {
+      clearAuthCookies(res);
+      res.status(401).json({ error: 'User account not found or has been deactivated.' });
+      return;
+    }
+
+    // AUD-HIGH-02: Validate token version against the current database user.
+    const currentVersion = currentUser.tokenVersion ?? 0;
+    const tokenVersion = decoded.tokenVersion ?? 0;
+    if (tokenVersion !== currentVersion) {
+      clearAuthCookies(res);
+      res.status(401).json({ error: 'Session has been invalidated due to a password change or reset. Please sign in again.' });
+      return;
+    }
+
+    if (currentUser.mustChangePassword && !isBootstrapPasswordChangeRoute(req)) {
+      res.status(403).json({
+        error: 'You must change your password before accessing this resource.',
+        code: 'PASSWORD_CHANGE_REQUIRED',
+      });
+      return;
     }
 
     req.user = decoded;
