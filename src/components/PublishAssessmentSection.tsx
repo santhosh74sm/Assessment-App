@@ -883,18 +883,33 @@ function SectionMultiSelectDropdown({
 function StudentMultiSelectDropdown({
   availableStudents,
   selectedStudentIds,
+  search,
+  onSearchChange,
+  page,
+  totalPages,
+  totalStudents,
+  filteredTotal,
+  loadError,
+  onPageChange,
   onChange,
   disabled,
   isLoading,
 }: {
   availableStudents: any[];
   selectedStudentIds: string[];
+  search: string;
+  onSearchChange: (search: string) => void;
+  page: number;
+  totalPages: number;
+  totalStudents: number;
+  filteredTotal: number;
+  loadError: string | null;
+  onPageChange: (page: number) => void;
   onChange: (studentIds: string[]) => void;
   disabled?: boolean;
   isLoading?: boolean;
 }) {
   const [isOpen, setIsOpen] = useState(false);
-  const [search, setSearch] = useState('');
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -914,10 +929,10 @@ function StudentMultiSelectDropdown({
   const isAllStudentsSelected =
     selectedStudentIds.length === 0 ||
     selectedStudentIds.includes('ALL') ||
-    selectedStudentIds.includes('All Students') ||
-    (availableStudents.length > 0 && selectedStudentIds.length === availableStudents.length);
+    selectedStudentIds.includes('All Students');
 
   const toggleStudent = (stuKey: string) => {
+    if (isLoading) return;
     if (isAllStudentsSelected) {
       onChange([stuKey]);
       return;
@@ -932,6 +947,7 @@ function StudentMultiSelectDropdown({
   };
 
   const toggleAllStudents = () => {
+    if (isLoading) return;
     if (isAllStudentsSelected) {
       onChange([]);
     } else {
@@ -940,26 +956,16 @@ function StudentMultiSelectDropdown({
   };
 
   const handleSelectAll = () => {
+    if (isLoading) return;
     onChange(['ALL']);
   };
 
   const handleClear = () => {
+    if (isLoading) return;
     onChange([]);
   };
 
-  // Search filter across Student Name, Admission Number, App ID / Username, Class, Section
-  const filteredStudents = availableStudents.filter((stu) => {
-    if (!search.trim()) return true;
-    const q = search.trim().toLowerCase();
-    return (
-      (stu.studentName && stu.studentName.toLowerCase().includes(q)) ||
-      (stu.schoolAdmissionNumber && stu.schoolAdmissionNumber.toLowerCase().includes(q)) ||
-      (stu.uniqueStudentId && stu.uniqueStudentId.toLowerCase().includes(q)) ||
-      (stu.username && stu.username.toLowerCase().includes(q)) ||
-      (stu.className && stu.className.toLowerCase().includes(q)) ||
-      (stu.section && stu.section.toLowerCase().includes(q))
-    );
-  });
+  const filteredStudents = availableStudents;
 
   const selectedStudents = availableStudents.filter(
     (s) =>
@@ -984,13 +990,13 @@ function StudentMultiSelectDropdown({
           <Users className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
           {isLoading ? (
             <span className="text-slate-400 dark:text-slate-500">Loading students...</span>
-          ) : availableStudents.length === 0 ? (
+          ) : totalStudents === 0 ? (
             <span className="text-slate-400 dark:text-slate-500">No students found</span>
           ) : isAllStudentsSelected ? (
             <div className="flex items-center gap-1.5 truncate">
               <span className="text-slate-900 dark:text-white font-semibold">All Students</span>
               <span className="text-xs text-indigo-700 dark:text-indigo-300 font-mono">
-                ({availableStudents.length} Students)
+                ({totalStudents} Students)
               </span>
             </div>
           ) : selectedStudentIds.length === 0 ? (
@@ -1020,7 +1026,7 @@ function StudentMultiSelectDropdown({
         <div className="flex items-center gap-2 shrink-0">
           {isLoading ? (
             <div className="w-3.5 h-3.5 border-2 border-indigo-600 dark:border-indigo-400 border-t-transparent rounded-full animate-spin" />
-          ) : isAllStudentsSelected && availableStudents.length > 0 ? (
+          ) : isAllStudentsSelected && totalStudents > 0 ? (
             <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-indigo-600 text-white font-bold">
               All
             </span>
@@ -1042,12 +1048,13 @@ function StudentMultiSelectDropdown({
         <div className="absolute top-full left-0 right-0 mt-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xl z-40 p-2.5 space-y-2 animate-in fade-in-50 zoom-in-95 duration-100 min-w-[280px]">
           <div className="flex items-center justify-between pb-1.5 border-b border-slate-100 dark:border-slate-800 text-xs">
             <span className="text-slate-500 dark:text-slate-400 font-medium">
-              Choose Students ({isAllStudentsSelected ? `All (${availableStudents.length})` : `${selectedStudentIds.length}/${availableStudents.length}`})
+              Choose Students ({isAllStudentsSelected ? `All (${totalStudents})` : `${selectedStudentIds.length}/${totalStudents} selected`})
             </span>
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={handleSelectAll}
+                disabled={isLoading}
                 className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-300 font-semibold underline cursor-pointer"
               >
                 Select All
@@ -1056,6 +1063,7 @@ function StudentMultiSelectDropdown({
               <button
                 type="button"
                 onClick={handleClear}
+                disabled={isLoading}
                 className="text-[11px] text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300 font-medium underline cursor-pointer"
               >
                 Clear
@@ -1071,13 +1079,14 @@ function StudentMultiSelectDropdown({
               autoFocus
               placeholder="Search name, admission #, App ID..."
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => onSearchChange(e.target.value)}
+              disabled={isLoading}
               className="w-full pl-8 pr-7 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-indigo-500"
             />
             {search && (
               <button
                 type="button"
-                onClick={() => setSearch('')}
+                onClick={() => onSearchChange('')}
                 className="absolute right-2 top-2 text-slate-400 hover:text-slate-600 dark:hover:text-white p-0.5"
               >
                 <X className="w-3 h-3" />
@@ -1087,9 +1096,10 @@ function StudentMultiSelectDropdown({
 
           <div className="max-h-56 overflow-y-auto space-y-1 pr-1">
             {/* "All Students" option */}
-            {(!search || 'all students'.includes(search.toLowerCase())) && availableStudents.length > 0 && (
+            {(!search || 'all students'.includes(search.toLowerCase())) && totalStudents > 0 && (
               <div
                 onClick={toggleAllStudents}
+                aria-disabled={isLoading}
                 className={`p-2 rounded-lg text-xs flex items-center justify-between cursor-pointer transition-colors ${
                   isAllStudentsSelected
                     ? 'bg-indigo-50 dark:bg-indigo-950/70 border border-indigo-200 dark:border-indigo-500/80 text-indigo-900 dark:text-white font-medium'
@@ -1106,12 +1116,14 @@ function StudentMultiSelectDropdown({
                   <span className="font-semibold text-slate-900 dark:text-white">All Students</span>
                 </div>
                 <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 shrink-0 ml-2">
-                  {availableStudents.length} Students
+                  {totalStudents} Students
                 </span>
               </div>
             )}
 
-            {filteredStudents.length === 0 ? (
+            {loadError ? (
+              <div role="alert" className="p-3 text-center text-xs text-rose-600 dark:text-rose-400">{loadError}</div>
+            ) : filteredStudents.length === 0 ? (
               <div className="p-3 text-center text-xs text-slate-500">
                 {search ? 'No matching students found' : 'No students found for this target selection'}
               </div>
@@ -1126,7 +1138,8 @@ function StudentMultiSelectDropdown({
                 return (
                   <div
                     key={stuKey}
-                    onClick={() => toggleStudent(stu.uniqueStudentId || stu.id)}
+                    onClick={() => toggleStudent(stu.uniqueStudentId || stu.id || stu._id)}
+                    aria-disabled={isLoading}
                     className={`p-2 rounded-lg text-xs flex items-center justify-between cursor-pointer transition-colors ${
                       isSelected
                         ? 'bg-indigo-50 dark:bg-indigo-950/70 border border-indigo-200 dark:border-indigo-500/80 text-indigo-900 dark:text-white font-medium'
@@ -1159,7 +1172,12 @@ function StudentMultiSelectDropdown({
             )}
           </div>
 
-          <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800 flex justify-end">
+          <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+              <button type="button" disabled={isLoading || page <= 1} onClick={() => onPageChange(page - 1)} className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 disabled:opacity-40">Previous</button>
+              <span>{page} / {totalPages || 1} · {filteredTotal} found</span>
+              <button type="button" disabled={isLoading || page >= totalPages} onClick={() => onPageChange(page + 1)} className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 disabled:opacity-40">Next</button>
+            </div>
             <button
               type="button"
               onClick={() => setIsOpen(false)}
@@ -1206,6 +1224,19 @@ function TargetCard({
     availableStudents = [],
     isLoadingStudents = false,
   } = target;
+
+  const [studentPage, setStudentPage] = useState(1);
+  const [studentSearch, setStudentSearch] = useState('');
+  const [studentTotalPages, setStudentTotalPages] = useState(0);
+  const [studentFilteredTotal, setStudentFilteredTotal] = useState(0);
+  const [studentSelectionTotal, setStudentSelectionTotal] = useState(0);
+  const [studentLoadError, setStudentLoadError] = useState<string | null>(null);
+  const selectedStudentIdsRef = useRef(selectedStudentIds);
+  selectedStudentIdsRef.current = selectedStudentIds;
+
+  useEffect(() => {
+    setStudentPage(1);
+  }, [selectedSchoolIds.join(','), selectedClasses.join(','), selectedSections.join(',')]);
 
   // 1. Whenever selectedSchoolIds changes, fetch dynamic classes with actual students from MongoDB Atlas
   useEffect(() => {
@@ -1339,9 +1370,10 @@ function TargetCard({
     schools.map((s) => s.id).join(','),
   ]);
 
-  // 2. Whenever selectedSchoolIds, selectedClasses, or selectedSections changes, fetch dynamic students from MongoDB Atlas
+  // Fetch only the current student page. Search is server-side and affects display only.
   useEffect(() => {
-    let isCancelled = false;
+    const controller = new AbortController();
+    let isCurrentRequest = true;
 
     const effectiveSchoolIds = selectedSchoolIds.includes('ALL')
       ? schools.map((s) => s.id)
@@ -1349,11 +1381,14 @@ function TargetCard({
 
     if (effectiveSchoolIds.length === 0) {
       onUpdate({ availableStudents: [], selectedStudentIds: [], isLoadingStudents: false });
-      return;
+      setStudentFilteredTotal(0);
+      setStudentSelectionTotal(0);
+      setStudentTotalPages(0);
+      setStudentLoadError(null);
+      return () => { isCurrentRequest = false; controller.abort(); };
     }
 
     const fetchStudents = async () => {
-      onUpdate({ isLoadingStudents: true });
       try {
         const queryParams = new URLSearchParams();
         queryParams.set('schoolIds', effectiveSchoolIds.join(','));
@@ -1376,50 +1411,73 @@ function TargetCard({
           queryParams.set('sections', selectedSections.join(','));
         }
 
+        if (studentSearch.trim()) queryParams.set('search', studentSearch.trim());
+        queryParams.set('pageSize', '100');
+        queryParams.set('page', String(studentPage));
+        const selectedIds = selectedStudentIdsRef.current.filter(
+          (id) => id && id !== 'ALL' && id !== 'All Students'
+        );
+        if (selectedIds.length > 0) queryParams.set('selectedIds', selectedIds.join(','));
+        setStudentLoadError(null);
+
         const res = await fetch(`/api/target-students?${queryParams.toString()}`, {
           headers: { Authorization: `Bearer ${token}` },
+          signal: controller.signal,
         });
+        if (!res.ok) throw new Error(`Failed to load students (${res.status}).`);
+        const data = await res.json();
+        if (!isCurrentRequest) return;
 
-        if (res.ok) {
-          const data = await res.json();
-          const list: any[] = Array.isArray(data) ? data : data.students || [];
-          if (!isCancelled) {
-            const validStudentKeys = new Set(
-              list.flatMap((s) => [s.uniqueStudentId, s.id, s._id].filter(Boolean))
-            );
-            const validSelected = (selectedStudentIds || []).filter(
-              (id) => id === 'ALL' || validStudentKeys.has(id)
-            );
-            const isSelectedSame =
-              validSelected.length === (selectedStudentIds || []).length &&
-              validSelected.every((v, i) => v === selectedStudentIds[i]);
-            onUpdate({
-              availableStudents: list,
-              ...(isSelectedSame ? {} : { selectedStudentIds: validSelected }),
-              isLoadingStudents: false,
-            });
-          }
-        } else {
-          if (!isCancelled) {
-            onUpdate({ availableStudents: [], selectedStudentIds: [], isLoadingStudents: false });
-          }
+        const list: any[] = Array.isArray(data) ? data : data.students || [];
+        const pagination = data.pagination || {};
+        const totalPages = Number(pagination.totalPages) || 0;
+        if (totalPages > 0 && studentPage > totalPages) {
+          setStudentPage(totalPages);
+          return;
         }
+        setStudentFilteredTotal(Number(pagination.total) || 0);
+        setStudentSelectionTotal(Number(data.selectionTotal ?? pagination.total) || 0);
+        setStudentTotalPages(totalPages);
+        setStudentLoadError(null);
+
+        const currentSelectedIds = selectedStudentIdsRef.current;
+        const matchingSelectedIds = Array.isArray(data.matchingSelectedIds)
+          ? new Set<string>(data.matchingSelectedIds)
+          : null;
+        const validSelected = matchingSelectedIds
+          ? currentSelectedIds.filter((id) =>
+              id === 'ALL' || id === 'All Students' || matchingSelectedIds.has(id)
+            )
+          : currentSelectedIds;
+        const selectionChanged = validSelected.length !== currentSelectedIds.length ||
+          validSelected.some((id, index) => id !== currentSelectedIds[index]);
+        onUpdate({
+          availableStudents: list,
+          ...(selectionChanged ? { selectedStudentIds: validSelected } : {}),
+          isLoadingStudents: false,
+        });
       } catch (err) {
-        if (!isCancelled) {
-          onUpdate({ availableStudents: [], selectedStudentIds: [], isLoadingStudents: false });
-        }
+        if (controller.signal.aborted || !isCurrentRequest) return;
+        setStudentLoadError(err instanceof Error ? err.message : 'Failed to load students.');
+        onUpdate({ availableStudents: [], isLoadingStudents: false });
+        setStudentFilteredTotal(0);
+        setStudentTotalPages(0);
       }
     };
 
+    onUpdate({ isLoadingStudents: true });
     fetchStudents();
 
     return () => {
-      isCancelled = true;
+      isCurrentRequest = false;
+      controller.abort();
     };
   }, [
     selectedSchoolIds.join(','),
     selectedClasses.join(','),
     selectedSections.join(','),
+    studentSearch,
+    studentPage,
     token,
     schools.map((s) => s.id).join(','),
   ]);
@@ -1566,6 +1624,14 @@ function TargetCard({
           <StudentMultiSelectDropdown
             availableStudents={availableStudents}
             selectedStudentIds={selectedStudentIds}
+            search={studentSearch}
+            onSearchChange={(search) => { setStudentSearch(search); setStudentPage(1); }}
+            page={studentPage}
+            totalPages={studentTotalPages}
+            totalStudents={studentSelectionTotal}
+            filteredTotal={studentFilteredTotal}
+            loadError={studentLoadError}
+            onPageChange={setStudentPage}
             onChange={(studentIds) => onUpdate({ selectedStudentIds: studentIds })}
             disabled={selectedSchoolIds.length === 0}
             isLoading={isLoadingStudents}
@@ -1573,10 +1639,10 @@ function TargetCard({
           <p className="text-[11px] text-slate-500 dark:text-slate-400">
             {isLoadingStudents
               ? 'Loading students...'
-              : availableStudents.length === 0
-              ? 'No students found'
+              : studentFilteredTotal === 0
+              ? (studentSearch ? 'No students match search' : 'No students found')
               : isAllStudents
-              ? `All ${availableStudents.length} student(s) included`
+              ? `All ${studentSelectionTotal} student(s) included`
               : selectedStudentIds.length === 1
               ? `Filtered to 1 student`
               : `Selected: ${selectedStudentIds.length} students`}

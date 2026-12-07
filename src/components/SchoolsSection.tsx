@@ -50,6 +50,10 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
   // Selected school for student list drilldown
   const [activeSchoolId, setActiveSchoolId] = useState<string>(schools.length > 0 ? schools[0].id : '');
   const [studentsList, setStudentsList] = useState<any[]>([]);
+  const [studentPage, setStudentPage] = useState(1);
+  const [studentTotal, setStudentTotal] = useState(0);
+  const [rosterClasses, setRosterClasses] = useState<string[]>([]);
+  const [rosterSections, setRosterSections] = useState<string[]>([]);
   const [adminsList, setAdminsList] = useState<any[]>([]);
   const [studentSearch, setStudentSearch] = useState('');
   const [classFilter, setClassFilter] = useState('');
@@ -103,21 +107,20 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
   }, [schools]);
 
   // Load students & admins for active school
-  const loadSchoolDetails = async (schoolId: string) => {
+  const loadSchoolDetails = async (schoolId: string, page = 1, filters = { studentSearch, classFilter, sectionFilter }) => {
     if (!schoolId) return;
     setLoadingData(true);
     try {
       const [resStudents, resAdmins] = await Promise.all([
-        fetch(`/api/students?schoolId=${schoolId}`, { headers: getHeaders(), credentials: 'same-origin' }),
+        fetch(`/api/students?${new URLSearchParams({ schoolId, page: String(page), pageSize: '50', ...(filters.studentSearch ? { search: filters.studentSearch } : {}), ...(filters.classFilter ? { className: filters.classFilter } : {}), ...(filters.sectionFilter ? { section: filters.sectionFilter } : {}) })}`, { headers: getHeaders(), credentials: 'same-origin' }),
         fetch(`/api/schools/${schoolId}/admins`, { headers: getHeaders(), credentials: 'same-origin' }),
       ]);
       const dataStu = await resStudents.json();
       const dataAdm = await resAdmins.json();
-      const listStu = Array.isArray(dataStu) ? dataStu : [];
-      const sortedStu = [...listStu].sort((a, b) =>
-        (a.studentName || '').localeCompare(b.studentName || '', undefined, { numeric: true, sensitivity: 'base' })
-      );
-      setStudentsList(sortedStu);
+      const listStu = Array.isArray(dataStu) ? dataStu : dataStu.students || [];
+      setStudentsList(listStu);
+      setStudentTotal(dataStu.pagination?.total ?? listStu.length);
+      setStudentPage(page);
       setAdminsList(Array.isArray(dataAdm) ? dataAdm : []);
     } catch (err) {
       console.error('Failed to fetch school details', err);
@@ -130,9 +133,12 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
     if (activeSchoolId) {
       setClassFilter('');
       setSectionFilter('');
-      loadSchoolDetails(activeSchoolId);
     }
   }, [activeSchoolId]);
+
+  useEffect(() => {
+    if (activeSchoolId) loadSchoolDetails(activeSchoolId, studentPage);
+  }, [activeSchoolId, studentPage, studentSearch, classFilter, sectionFilter]);
 
   const handleCreateSchool = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -407,35 +413,41 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
     setTimeout(() => setCopiedTempPassword(false), 2000);
   };
 
-  const [rosterVisibleCount, setRosterVisibleCount] = useState(50);
-
   // Dynamically load available classes from actual MongoDB Atlas student records
   // Show ONLY the classes that actually have at least one student in the current student data
   const availableRosterClasses = React.useMemo(() => {
     return Array.from(
       new Set(
-        studentsList
-          .map((s) => s.className)
+        (rosterClasses.length ? rosterClasses : studentsList.map((s) => s.className))
           .filter((cls): cls is string => typeof cls === 'string' && cls.trim().length > 0)
           .map((cls) => cls.trim())
       )
     ).sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
-  }, [studentsList]);
+  }, [studentsList, rosterClasses]);
 
   // Dynamically load available sections from the actual sections present in the current school's students
   const availableRosterSections = React.useMemo(() => {
     return Array.from(
       new Set(
-        (classFilter
-          ? studentsList.filter((s) => s.className === classFilter)
-          : studentsList
-        )
-          .map((s) => s.section)
+        (rosterSections.length ? rosterSections : studentsList.map((s) => s.section))
           .filter((sec): sec is string => typeof sec === 'string' && sec.trim().length > 0)
           .map((sec) => sec.trim().toUpperCase())
       )
     ).sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
-  }, [studentsList, classFilter]);
+  }, [studentsList, rosterSections, classFilter]);
+
+  useEffect(() => {
+    if (!activeSchoolId) return;
+    const query = new URLSearchParams({ schoolIds: activeSchoolId });
+    if (classFilter) query.set('classes', classFilter);
+    Promise.all([
+      fetch(`/api/target-classes?schoolIds=${encodeURIComponent(activeSchoolId)}`, { headers: getHeaders() }).then((r) => r.json()),
+      fetch(`/api/target-sections?${query}`, { headers: getHeaders() }).then((r) => r.json()),
+    ]).then(([classesData, sectionsData]) => {
+      setRosterClasses(classesData.classes || []);
+      setRosterSections(sectionsData.sections || []);
+    }).catch(() => { setRosterClasses([]); setRosterSections([]); });
+  }, [activeSchoolId, classFilter]);
 
   useEffect(() => {
     if (classFilter && availableRosterClasses.length > 0 && !availableRosterClasses.includes(classFilter)) {
@@ -452,7 +464,8 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
           !qLower ||
           (s.studentName && s.studentName.toLowerCase().includes(qLower)) ||
           (s.schoolAdmissionNumber && s.schoolAdmissionNumber.toLowerCase().includes(qLower)) ||
-          (s.uniqueStudentId && s.uniqueStudentId.toLowerCase().includes(qLower));
+          (s.uniqueStudentId && s.uniqueStudentId.toLowerCase().includes(qLower)) ||
+          (s.username && s.username.toLowerCase().includes(qLower));
         const matchesClass = !classFilter || s.className === classFilter;
         const matchesSection =
           !sectionFilter ||
@@ -926,7 +939,7 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
               <div>
                 <h4 className="font-bold text-base text-slate-900 dark:text-white flex items-center gap-2">
                   <GraduationCap className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
-                  Students ({filteredStudents.length} of {studentsList.length})
+                  Students ({studentTotal})
                 </h4>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">All students in {activeSchool.name}</p>
               </div>
@@ -939,7 +952,7 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
                     type="text"
                     placeholder="Search by name, ID, or admission..."
                     value={studentSearch}
-                    onChange={(e) => setStudentSearch(e.target.value)}
+                    onChange={(e) => { setStudentSearch(e.target.value); setStudentPage(1); }}
                     className="pl-8 pr-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:ring-2 focus:ring-indigo-500 outline-none w-52"
                   />
                 </div>
@@ -949,6 +962,7 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
                   onChange={(e) => {
                     setClassFilter(e.target.value);
                     setSectionFilter('');
+                    setStudentPage(1);
                   }}
                   className="px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white outline-none cursor-pointer"
                 >
@@ -962,7 +976,7 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
 
                 <select
                   value={sectionFilter}
-                  onChange={(e) => setSectionFilter(e.target.value)}
+                  onChange={(e) => { setSectionFilter(e.target.value); setStudentPage(1); }}
                   className="px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white outline-none cursor-pointer"
                 >
                   <option value="">All Sections</option>
@@ -992,7 +1006,7 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
-                      {filteredStudents.slice(0, rosterVisibleCount).map((stu) => (
+                      {filteredStudents.map((stu) => (
                         <tr key={stu.id || stu.uniqueStudentId} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 text-slate-700 dark:text-slate-200 transition-colors">
                           <td className="py-2.5 px-3 font-medium text-slate-900 dark:text-white">{stu.studentName}</td>
                           <td className="py-2.5 px-3 font-mono text-indigo-600 dark:text-indigo-400 font-bold">{stu.uniqueStudentId}</td>
@@ -1070,25 +1084,27 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
                   </table>
                 </div>
 
-                {filteredStudents.length > rosterVisibleCount && (
+                {studentTotal > 50 && (
                   <div className="flex items-center justify-between pt-2 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
                     <span>
-                      Showing {rosterVisibleCount} of {filteredStudents.length} students
+                      Page {studentPage} of {Math.ceil(studentTotal / 50)} · {studentTotal} matching students
                     </span>
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => setRosterVisibleCount((prev) => prev + 50)}
+                        disabled={studentPage <= 1 || loadingData}
+                        onClick={() => setStudentPage((prev) => Math.max(1, prev - 1))}
                         className="px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-semibold border border-indigo-200 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-indigo-400 dark:border-slate-700 transition-all cursor-pointer"
                       >
-                        + Show More ({filteredStudents.length - rosterVisibleCount} left)
+                        Previous
                       </button>
                       <button
                         type="button"
-                        onClick={() => setRosterVisibleCount(filteredStudents.length)}
+                        disabled={studentPage >= Math.ceil(studentTotal / 50) || loadingData}
+                        onClick={() => setStudentPage((prev) => prev + 1)}
                         className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-slate-900 border border-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-300 dark:hover:text-white dark:border-slate-700 transition-all cursor-pointer"
                       >
-                        Show All
+                        Next
                       </button>
                     </div>
                   </div>

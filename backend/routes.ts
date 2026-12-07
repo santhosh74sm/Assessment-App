@@ -1209,7 +1209,11 @@ router.get('/students', authenticate, async (req: Request, res: Response) => {
       className?: string;
       section?: string;
       search?: string;
+      page?: string;
+      pageSize?: string;
     };
+    const page = Math.max(1, Number.parseInt(req.query.page as string, 10) || 1);
+    const pageSize = Math.min(100, Math.max(1, Number.parseInt(req.query.pageSize as string, 10) || 50));
 
     const query: Record<string, unknown> = { role: 'student' };
 
@@ -1243,11 +1247,11 @@ router.get('/students', authenticate, async (req: Request, res: Response) => {
       ];
     }
 
-    const list = await UserModel.find(query, { passwordHash: 0 });
-    const sorted = formatDocs<User>(list).sort((a, b) =>
-      (a.studentName || '').localeCompare(b.studentName || '', undefined, { numeric: true, sensitivity: 'base' })
-    );
-    return res.json(sorted);
+    const [list, total] = await Promise.all([
+      UserModel.find(query, { passwordHash: 0 }).sort({ studentName: 1, _id: 1 }).skip((page - 1) * pageSize).limit(pageSize),
+      UserModel.countDocuments(query),
+    ]);
+    return res.json({ students: formatDocs<User>(list), pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) } });
   } catch (err: any) {
     console.error('[List Students Error]:', err.message || err);
     return res.status(500).json({ error: 'Failed to list students' });
@@ -3202,20 +3206,33 @@ export interface TargetStudentLean {
   username?: string;
 }
 
+type NormalizedPublishTarget = {
+  targetIndex: number;
+  schoolIds: string[];
+  classes: string[];
+  className: string;
+  sections: string[];
+  studentIds: string[];
+};
+
+type PublishTargetValidationResult =
+  | { valid: false; error: string }
+  | {
+      valid: true;
+      normalizedTargets: NormalizedPublishTarget[];
+      targetStudentsMap?: TargetStudentLean[][];
+    };
+
 // Helper to validate target configurations and detect duplicates/overlaps
-async function validatePublishTargets(rawTargets: RawTargetInput[] | unknown[]) {
+async function validatePublishTargets(
+  rawTargets: RawTargetInput[] | unknown[],
+  options: { collectStudents?: boolean; session?: mongoose.ClientSession } = {}
+): Promise<PublishTargetValidationResult> {
   if (!Array.isArray(rawTargets) || rawTargets.length === 0) {
     return { valid: false, error: 'At least one target configuration is required.' };
   }
 
-  const normalizedTargets: Array<{
-    targetIndex: number;
-    schoolIds: string[];
-    classes: string[];
-    className: string;
-    sections: string[];
-    studentIds: string[];
-  }> = [];
+  const normalizedTargets: NormalizedPublishTarget[] = [];
 
   for (let i = 0; i < rawTargets.length; i++) {
     const t = (rawTargets[i] && typeof rawTargets[i] === 'object' ? rawTargets[i] : {}) as RawTargetInput;
@@ -3233,7 +3250,9 @@ async function validatePublishTargets(rawTargets: RawTargetInput[] | unknown[]) 
     }
 
     if (sIds.some((s) => s.toUpperCase() === 'ALL' || s.toUpperCase() === 'ALL_SCHOOLS')) {
-      const allSchools = await SchoolModel.find({}, { _id: 1 });
+      const allSchoolsQuery = SchoolModel.find({}, { _id: 1 });
+      if (options.session) allSchoolsQuery.session(options.session);
+      const allSchools = await allSchoolsQuery;
       sIds = allSchools.map((s) => s._id.toString());
     }
 
@@ -3303,7 +3322,19 @@ async function validatePublishTargets(rawTargets: RawTargetInput[] | unknown[]) 
   }
 
   // 2. Query actual students from MongoDB Atlas for each target
-  const targetStudentsMap: TargetStudentLean[][] = [];
+  const collectStudents = options.collectStudents !== false;
+  const targetStudentsMap: TargetStudentLean[][] | undefined = collectStudents ? [] : undefined;
+  const studentTargetMap = new Map<string, {
+    targetIndices: number[];
+    sample: Pick<TargetStudentLean, 'studentName' | 'uniqueStudentId' | 'className' | 'section'>;
+  }>();
+  const conflictingPairs = new Map<string, {
+    tA: number;
+    tB: number;
+    count: number;
+    samples: string[];
+  }>();
+
   for (let i = 0; i < normalizedTargets.length; i++) {
     const t = normalizedTargets[i];
     const q: Record<string, unknown> = {
@@ -3326,42 +3357,60 @@ async function validatePublishTargets(rawTargets: RawTargetInput[] | unknown[]) 
         { username: { $in: t.studentIds } },
       ];
     }
-    const students = await UserModel.find(q, {
-      _id: 1,
-      uniqueStudentId: 1,
-      studentName: 1,
-      schoolId: 1,
-      schoolName: 1,
-      className: 1,
-      section: 1,
-    }).lean() as TargetStudentLean[];
-    targetStudentsMap.push(students);
-  }
+    const targetStudents: TargetStudentLean[] | undefined = collectStudents ? [] : undefined;
+    let lastId: mongoose.Types.ObjectId | undefined;
+    while (true) {
+      const batchQuery = lastId ? { $and: [q, { _id: { $gt: lastId } }] } : q;
+      const studentQuery = UserModel.find(batchQuery, {
+        _id: 1, uniqueStudentId: 1, studentName: 1, schoolId: 1, schoolName: 1, className: 1, section: 1,
+      }).sort({ _id: 1 }).limit(500);
+      if (options.session) studentQuery.session(options.session);
+      const batch = await studentQuery.lean() as TargetStudentLean[];
+      if (batch.length === 0) break;
 
-  // 3. Detect Student-Level Overlaps based on actual student records in MongoDB Atlas
-  const studentTargetMap = new Map<string, { student: TargetStudentLean; targetIndices: number[] }>();
-  for (let i = 0; i < normalizedTargets.length; i++) {
-    for (const st of targetStudentsMap[i]) {
-      const studentKey = String(st.uniqueStudentId || st._id).trim();
-      if (!studentTargetMap.has(studentKey)) {
-        studentTargetMap.set(studentKey, { student: st, targetIndices: [] });
+      if (targetStudents) targetStudents.push(...batch);
+      for (const student of batch) {
+        const studentKey = String(student.uniqueStudentId || student._id).trim();
+        let entry = studentTargetMap.get(studentKey);
+        if (!entry) {
+          entry = {
+            targetIndices: [],
+            sample: {
+              studentName: student.studentName,
+              uniqueStudentId: student.uniqueStudentId,
+              className: student.className,
+              section: student.section,
+            },
+          };
+          studentTargetMap.set(studentKey, entry);
+        }
+
+        entry.targetIndices.push(t.targetIndex);
       }
-      studentTargetMap.get(studentKey)!.targetIndices.push(normalizedTargets[i].targetIndex);
+
+      lastId = batch[batch.length - 1]._id as mongoose.Types.ObjectId;
+      if (batch.length < 500) break;
     }
+    if (targetStudents && targetStudentsMap) targetStudentsMap.push(targetStudents);
   }
 
-  const conflictingPairs = new Map<string, { tA: number; tB: number; students: TargetStudentLean[] }>();
-  for (const [_, entry] of studentTargetMap.entries()) {
-    if (entry.targetIndices.length > 1) {
-      for (let a = 0; a < entry.targetIndices.length; a++) {
-        for (let b = a + 1; b < entry.targetIndices.length; b++) {
-          const tA = entry.targetIndices[a];
-          const tB = entry.targetIndices[b];
-          const pairKey = `${tA}-${tB}`;
-          if (!conflictingPairs.has(pairKey)) {
-            conflictingPairs.set(pairKey, { tA, tB, students: [] });
-          }
-          conflictingPairs.get(pairKey)!.students.push(entry.student);
+  // 3. Detect Student-Level Overlaps using compact identity memberships.
+  for (const entry of studentTargetMap.values()) {
+    for (let a = 0; a < entry.targetIndices.length; a++) {
+      for (let b = a + 1; b < entry.targetIndices.length; b++) {
+        const tA = entry.targetIndices[a];
+        const tB = entry.targetIndices[b];
+        const pairKey = `${tA}-${tB}`;
+        if (!conflictingPairs.has(pairKey)) {
+          conflictingPairs.set(pairKey, { tA, tB, count: 0, samples: [] });
+        }
+        const pair = conflictingPairs.get(pairKey)!;
+        pair.count += 1;
+        if (pair.samples.length < 3) {
+          const sample = entry.sample;
+          pair.samples.push(
+            `${sample.studentName || sample.uniqueStudentId} (${sample.className || 'Class'} Sec ${sample.section || 'All'})`
+          );
         }
       }
     }
@@ -3370,12 +3419,9 @@ async function validatePublishTargets(rawTargets: RawTargetInput[] | unknown[]) 
   if (conflictingPairs.size > 0) {
     const conflictMsgs: string[] = [];
     for (const [_, info] of conflictingPairs.entries()) {
-      const sampleNames = info.students
-        .slice(0, 3)
-        .map((s) => `${s.studentName || s.uniqueStudentId} (${s.className || 'Class'} Sec ${s.section || 'All'})`)
-        .join(', ');
+      const sampleNames = info.samples.join(', ');
       conflictMsgs.push(
-        `Target ${info.tA} and Target ${info.tB} overlap: ${info.students.length} student(s) would be assigned more than once (e.g. ${sampleNames}).`
+        `Target ${info.tA} and Target ${info.tB} overlap: ${info.count} student(s) would be assigned more than once (e.g. ${sampleNames}).`
       );
     }
     return {
@@ -3423,7 +3469,7 @@ async function validatePublishTargets(rawTargets: RawTargetInput[] | unknown[]) 
   return {
     valid: true,
     normalizedTargets,
-    targetStudentsMap,
+    ...(targetStudentsMap ? { targetStudentsMap } : {}),
   };
 }
 
@@ -3588,7 +3634,7 @@ export function isStudentTargetedByPublishedTest(
 router.post('/publish/validate-targets', authenticate, requireRole('super_admin'), async (req: Request, res: Response) => {
   try {
     const { targets } = req.body;
-    const result = await validatePublishTargets(targets);
+    const result = await validatePublishTargets(targets, { collectStudents: false });
     if (!result.valid) {
       return res.status(400).json({ valid: false, error: result.error });
     }
@@ -3735,33 +3781,43 @@ router.get('/target-students', authenticate, async (req: Request, res: Response)
       return res.status(403).json({ error: 'Access forbidden: Insufficient permissions' });
     }
 
-    const { schoolIds, classes, sections } = req.query as {
+    const { schoolIds, classes, sections, search, selectedIds } = req.query as {
       schoolIds?: string;
       classes?: string;
       sections?: string;
+      search?: string;
+      selectedIds?: string;
     };
+    const page = Math.max(1, Number.parseInt(req.query.page as string, 10) || 1);
+    const pageSize = Math.min(100, Math.max(1, Number.parseInt(req.query.pageSize as string, 10) || 50));
 
     let schoolIdList: string[] = [];
-    if (schoolIds) {
-      schoolIdList = schoolIds
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
-    }
-
-    if (schoolIdList.some((s) => s.toUpperCase() === 'ALL' || s.toUpperCase() === 'ALL_SCHOOLS')) {
-      const allSchools = await SchoolModel.find({}, { _id: 1 });
-      schoolIdList = allSchools.map((s: any) => s._id.toString());
-    }
-
     if (req.user!.role === 'school_admin') {
-      if (req.user!.schoolId) {
-        schoolIdList = [req.user!.schoolId];
+      const authenticatedSchoolId = req.user!.schoolId?.trim();
+      if (
+        !authenticatedSchoolId ||
+        !mongoose.Types.ObjectId.isValid(authenticatedSchoolId) ||
+        !(await SchoolModel.exists({ _id: authenticatedSchoolId }))
+      ) {
+        return res.status(403).json({ error: 'Access forbidden: Insufficient permissions' });
+      }
+      schoolIdList = [authenticatedSchoolId];
+    } else {
+      if (schoolIds) {
+        schoolIdList = schoolIds
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+      }
+
+      if (schoolIdList.some((s) => s.toUpperCase() === 'ALL' || s.toUpperCase() === 'ALL_SCHOOLS')) {
+        const allSchools = await SchoolModel.find({}, { _id: 1 });
+        schoolIdList = allSchools.map((s: any) => s._id.toString());
       }
     }
 
     if (schoolIdList.length === 0) {
-      return res.json({ students: [] });
+      return res.json({ students: [], pagination: { page, pageSize, total: 0, totalPages: 0 } });
     }
 
     const query: any = {
@@ -3801,7 +3857,39 @@ router.get('/target-students', authenticate, async (req: Request, res: Response)
       };
     }
 
-    const rawStudents = await UserModel.find(query, {
+    const criteriaQuery = { ...query };
+    const requestedSelectedIds = selectedIds
+      ? selectedIds.split(',').map((id) => id.trim()).filter(Boolean)
+      : [];
+
+    if (search?.trim()) {
+      const q = escapeRegExp(search.trim());
+      query.$or = [
+        { studentName: { $regex: q, $options: 'i' } },
+        { schoolAdmissionNumber: { $regex: q, $options: 'i' } },
+        { uniqueStudentId: { $regex: q, $options: 'i' } },
+        { username: { $regex: q, $options: 'i' } },
+        { className: { $regex: q, $options: 'i' } },
+        { section: { $regex: q, $options: 'i' } },
+      ];
+    }
+
+    const validSelectedObjectIds = requestedSelectedIds.filter((id) => mongoose.Types.ObjectId.isValid(id));
+    const selectionQuery = requestedSelectedIds.length > 0
+      ? {
+          $and: [
+            criteriaQuery,
+            {
+              $or: [
+                { uniqueStudentId: { $in: requestedSelectedIds } },
+                { username: { $in: requestedSelectedIds } },
+                { _id: { $in: validSelectedObjectIds } },
+              ],
+            },
+          ],
+        }
+      : null;
+    const [rawStudents, total, selectionTotal, matchingSelectedStudents] = await Promise.all([UserModel.find(query, {
       _id: 1,
       uniqueStudentId: 1,
       studentName: 1,
@@ -3811,17 +3899,22 @@ router.get('/target-students', authenticate, async (req: Request, res: Response)
       section: 1,
       schoolId: 1,
       schoolName: 1,
-    });
+    }).sort({ studentName: 1, _id: 1 }).skip((page - 1) * pageSize).limit(pageSize),
+    UserModel.countDocuments(query),
+    search?.trim() ? UserModel.countDocuments(criteriaQuery) : UserModel.countDocuments(query),
+    selectionQuery ? UserModel.find(selectionQuery, { _id: 1, uniqueStudentId: 1 }).lean() : Promise.resolve([]),
+    ]);
 
     const formatted = formatDocs(rawStudents);
-    const sorted = formatted.sort((a: any, b: any) =>
-      (a.studentName || '').localeCompare(b.studentName || '', undefined, {
-        numeric: true,
-        sensitivity: 'base',
-      })
+    const matchingIds = (matchingSelectedStudents as Array<{ _id: unknown; uniqueStudentId?: string }>).map((student) =>
+      String(student.uniqueStudentId || student._id)
     );
-
-    return res.json({ students: sorted });
+    return res.json({
+      students: formatted,
+      pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) },
+      selectionTotal,
+      matchingSelectedIds: matchingIds,
+    });
   } catch (err: any) {
     return res.status(500).json({ error: 'Failed to fetch target students' });
   }
@@ -4013,7 +4106,6 @@ router.post('/publish', authenticate, requireRole('super_admin'), async (req: Re
     // Pre-allocate target Published Test ID so in-memory assignment preparation can reference it before any database writes
     const newPublishId = new mongoose.Types.ObjectId();
     const publishedTestId = newPublishId.toString();
-    const newAssignments: any[] = [];
 
     // Pre-fetch past assignments only for candidate students if in Random mode
     const candidateStudentIds = candidateStudents.map((s) => s.uniqueStudentId).filter(Boolean);
@@ -4025,14 +4117,16 @@ router.post('/publish', authenticate, requireRole('super_admin'), async (req: Re
       : [];
     const pastAssignments = formatDocs(pastAssignmentsDocs);
 
-    // Create assignments for every unique target student (guarantees exactly 1 assignment per student)
+    // Prepare each student's ordered question selection once so transaction retries
+    // reuse the exact same random selection and shuffle order.
+    const questionSelectionPlans: string[][] = [];
+    const questionMap = new Map(allQuestions.map((q) => [q.id, q]));
     for (const student of candidateStudents) {
       let studentQuestionList: Question[] = [];
 
       if (publishMode === 'Selected Questions') {
-        const qMap = new Map(allQuestions.map((q) => [q.id, q]));
         const orderedQuestions = (selectedQuestionIds || [])
-          .map((id: string) => qMap.get(id))
+          .map((id: string) => questionMap.get(id))
           .filter(Boolean) as Question[];
 
         if (shuffle) {
@@ -4054,59 +4148,73 @@ router.post('/publish', authenticate, requireRole('super_admin'), async (req: Re
         );
       }
 
-      const questionLogs: QuestionAttemptLog[] = studentQuestionList.map((q: any) => ({
-        questionId: q.id,
-        groupName: q.groupName,
-        difficulty: q.difficulty,
-        questionType: q.questionType || (q.isRanking || q.isRankingQuestion ? 'Ranking' : undefined),
-        answerType: q.answerType || 'single',
-        isRanking: Boolean(q.isRanking || q.isRankingQuestion || String(q.questionType || '').toLowerCase() === 'ranking'),
-        isRankingQuestion: Boolean(q.isRanking || q.isRankingQuestion || String(q.questionType || '').toLowerCase() === 'ranking'),
-        content: q.content,
-        points: q.points != null ? Number(q.points) : null,
-        studentAnswer: null,
-        writtenExplanation: '',
-        enableWrittenExplanation: Boolean(q.enableWrittenExplanation),
-        defaultInput: q.defaultInput !== undefined ? Boolean(q.defaultInput) : true,
-        correctAnswer: q.correctAnswer ?? null,
-        correctAnswers: Array.isArray(q.correctAnswers)
-          ? q.correctAnswers
-          : (Array.isArray(q.correctAnswer) ? q.correctAnswer : (q.correctAnswer ? [String(q.correctAnswer)] : [])),
-        isCorrect: false,
-        timeAllowedSeconds: q.timeSeconds != null ? Number(q.timeSeconds) : null,
-        timeSeconds: q.timeSeconds != null ? Number(q.timeSeconds) : null,
-        timeTakenSeconds: 0,
-        earnedPoints: 0,
-        scoringGuide: q.scoringGuide || q.metadata?.scoringGuide,
-        expectedResponse: q.expectedResponse || q.metadata?.expectedResponse,
-        options: q.options || [],
-        metadata: q.metadata || {},
-        images: q.images || [],
-        imageLayout: q.imageLayout || 'auto',
-      }));
-
-      const stSchool = schoolMap.get(student.schoolId);
-
-      newAssignments.push({
-        publishedTestId,
-        publishName: publishName.trim(),
-        studentId: student.uniqueStudentId!,
-        studentName: student.studentName || '',
-        schoolAdmissionNumber: student.schoolAdmissionNumber || '',
-        schoolId: student.schoolId,
-        schoolName: stSchool ? stSchool.name : (student.schoolName || ''),
-        className: student.className || '',
-        section: student.section || '',
-        status: 'NOT_STARTED',
-        totalQuestions: questionLogs.length,
-        correctCount: 0,
-        wrongCount: 0,
-        totalPointsEarned: 0,
-        scoreOutOf100: 0,
-        totalTimeTakenSeconds: 0,
-        questions: questionLogs,
-      });
+      questionSelectionPlans.push(studentQuestionList.map((q) => q.id));
     }
+
+    // Build full assignment documents only for the active insertion batch.
+    const ASSIGNMENT_BATCH_SIZE = 100;
+    const buildAssignmentBatch = (startIndex: number) => {
+      const assignments: any[] = [];
+      const endIndex = Math.min(startIndex + ASSIGNMENT_BATCH_SIZE, candidateStudents.length);
+      for (let i = startIndex; i < endIndex; i++) {
+        const student = candidateStudents[i];
+        const studentQuestionList = questionSelectionPlans[i]
+          .map((questionId) => questionMap.get(questionId))
+          .filter(Boolean) as Question[];
+        const questionLogs: QuestionAttemptLog[] = studentQuestionList.map((q: any) => ({
+          questionId: q.id,
+          groupName: q.groupName,
+          difficulty: q.difficulty,
+          questionType: q.questionType || (q.isRanking || q.isRankingQuestion ? 'Ranking' : undefined),
+          answerType: q.answerType || 'single',
+          isRanking: Boolean(q.isRanking || q.isRankingQuestion || String(q.questionType || '').toLowerCase() === 'ranking'),
+          isRankingQuestion: Boolean(q.isRanking || q.isRankingQuestion || String(q.questionType || '').toLowerCase() === 'ranking'),
+          content: q.content,
+          points: q.points != null ? Number(q.points) : null,
+          studentAnswer: null,
+          writtenExplanation: '',
+          enableWrittenExplanation: Boolean(q.enableWrittenExplanation),
+          defaultInput: q.defaultInput !== undefined ? Boolean(q.defaultInput) : true,
+          correctAnswer: q.correctAnswer ?? null,
+          correctAnswers: Array.isArray(q.correctAnswers)
+            ? q.correctAnswers
+            : (Array.isArray(q.correctAnswer) ? q.correctAnswer : (q.correctAnswer ? [String(q.correctAnswer)] : [])),
+          isCorrect: false,
+          timeAllowedSeconds: q.timeSeconds != null ? Number(q.timeSeconds) : null,
+          timeSeconds: q.timeSeconds != null ? Number(q.timeSeconds) : null,
+          timeTakenSeconds: 0,
+          earnedPoints: 0,
+          scoringGuide: q.scoringGuide || q.metadata?.scoringGuide,
+          expectedResponse: q.expectedResponse || q.metadata?.expectedResponse,
+          options: q.options || [],
+          metadata: q.metadata || {},
+          images: q.images || [],
+          imageLayout: q.imageLayout || 'auto',
+        }));
+        const stSchool = schoolMap.get(student.schoolId);
+
+        assignments.push({
+          publishedTestId,
+          publishName: publishName.trim(),
+          studentId: student.uniqueStudentId!,
+          studentName: student.studentName || '',
+          schoolAdmissionNumber: student.schoolAdmissionNumber || '',
+          schoolId: student.schoolId,
+          schoolName: stSchool ? stSchool.name : (student.schoolName || ''),
+          className: student.className || '',
+          section: student.section || '',
+          status: 'NOT_STARTED',
+          totalQuestions: questionLogs.length,
+          correctCount: 0,
+          wrongCount: 0,
+          totalPointsEarned: 0,
+          scoreOutOf100: 0,
+          totalTimeTakenSeconds: 0,
+          questions: questionLogs,
+        });
+      }
+      return assignments;
+    };
 
     // Multi-Document Transaction Execution & Fallback Strategy:
     // When supported by MongoDB deployment (ReplicaSet / Atlas), groups PublishedTest,
@@ -4176,9 +4284,9 @@ router.post('/publish', authenticate, requireRole('super_admin'), async (req: Re
       }
 
       // 2. Insert student assignments into MongoDB
-      if (newAssignments.length > 0) {
-        // Deep-clone plain objects so retry attempts do not have mutated _id fields
-        const assignmentsToInsert = newAssignments.map((a) => ({ ...a }));
+      for (let startIndex = 0; startIndex < candidateStudents.length; startIndex += ASSIGNMENT_BATCH_SIZE) {
+        // Each retry builds fresh documents from the stable question plan, so retain only this batch.
+        const assignmentsToInsert = buildAssignmentBatch(startIndex);
         if (activeSession) {
           await StudentTestAssignmentModel.insertMany(assignmentsToInsert, { session: activeSession, ordered: true });
         } else {
@@ -4481,7 +4589,29 @@ router.get('/published-tests/:publishId', authenticate, requireRole('super_admin
 
 // Update / Edit an Existing Published Assessment
 const handleUpdatePublishedAssessment = async (req: Request, res: Response) => {
+  const actualResponse = res;
+  let responseStatus = 200;
+  let responseBody: unknown;
+  res = new Proxy(res, {
+    get(target, property, receiver) {
+      if (property === 'status') return (status: number) => { responseStatus = status; return receiver; };
+      if (property === 'json') return (body: unknown) => { responseBody = body; return receiver; };
+      return Reflect.get(target, property, receiver);
+    },
+  });
+  let session: mongoose.ClientSession | undefined;
+  const abortTransactionSafely = async () => {
+    if (!session?.inTransaction()) return;
+    try {
+      await session.abortTransaction();
+    } catch {
+      // Preserve the original response or update error; endSession still runs in finally.
+    }
+  };
   try {
+    session = await mongoose.startSession();
+    session.startTransaction();
+    await (async () => {
     const { publishId } = req.params;
     const {
       publishName,
@@ -4497,12 +4627,18 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response) => {
       shuffle,
     } = req.body;
 
-    const pubTest = await PublishedTestModel.findById(publishId);
+    const pubTest = await PublishedTestModel.findById(publishId).session(session!);
     if (!pubTest) {
       return res.status(404).json({ error: 'Assessment not found for update' });
     }
 
-    const historyDoc = await PublishHistoryModel.findOne({ publishId });
+    const historyDoc = await PublishHistoryModel.findOne({ publishId }, {
+      publishId: 1, publishedAt: 1, updatedAt: 1, publishName: 1, publishMode: 1,
+      startDate: 1, startTime: 1, endDate: 1, endTime: 1, schoolId: 1, schoolName: 1,
+      schoolIds: 1, schoolNames: 1, classes: 1, sections: 1, targets: 1, totalRecipients: 1,
+      assignedQuestionsCount: 1, questionIds: 1, questionsSnapshot: 1, randomCount: 1,
+      completedCount: 1, incompleteCount: 1, studentsStatus: 1,
+    }).session(session!);
 
     const targetList = Array.isArray(targets) && targets.length > 0 ? targets : target ? [target] : [];
 
@@ -4523,7 +4659,7 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response) => {
     }
 
     if (publishMode === 'Random Questions') {
-      const eligibleQDocs = await QuestionModel.find({ _id: { $in: selectedQuestionIds || [] } });
+      const eligibleQDocs = await QuestionModel.find({ _id: { $in: selectedQuestionIds || [] } }).session(session!);
       const eligiblePool: Question[] = formatDocs(eligibleQDocs);
       if (eligiblePool.length === 0) {
         return res.status(400).json({ error: '0 eligible questions are available. Select at least one Group and Difficulty.' });
@@ -4538,7 +4674,7 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response) => {
     }
 
     // Validate duplicate & overlapping targets across the assessment
-    const validation = await validatePublishTargets(targetList);
+    const validation = await validatePublishTargets(targetList, { session });
     if (!validation.valid) {
       return res.status(400).json({ error: validation.error });
     }
@@ -4546,7 +4682,7 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response) => {
     const allTargetSchoolIds = Array.from(
       new Set(validation.normalizedTargets!.flatMap((t) => t.schoolIds))
     );
-    const schools = await SchoolModel.find({ _id: { $in: allTargetSchoolIds } });
+    const schools = await SchoolModel.find({ _id: { $in: allTargetSchoolIds } }).session(session!);
     const schoolMap = new Map<string, any>(schools.map((s: any) => [s._id.toString(), s]));
 
     // Deduplicate candidate students across all targets
@@ -4561,6 +4697,9 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response) => {
     }
 
     const candidateStudents = Array.from(uniqueStudentsMap.values());
+    uniqueStudentsMap.clear();
+    for (const studentList of validation.targetStudentsMap || []) studentList.length = 0;
+    if (validation.targetStudentsMap) validation.targetStudentsMap.length = 0;
     if (candidateStudents.length === 0) {
       return res.status(400).json({ error: 'No students found matching the selected target criteria.' });
     }
@@ -4591,7 +4730,7 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response) => {
     });
 
     // Prepare questions snapshot
-    const allQuestionsDocs = await QuestionModel.find({ _id: { $in: selectedQuestionIds || [] } });
+    const allQuestionsDocs = await QuestionModel.find({ _id: { $in: selectedQuestionIds || [] } }).session(session!);
     const allQuestions: Question[] = formatDocs(allQuestionsDocs);
     const selectedQuestionsDocs = allQuestions.filter((q) => (selectedQuestionIds || []).includes(q.id));
     const eligibleQuestionsSnapshot = selectedQuestionsDocs.map((q) => ({
@@ -4641,12 +4780,13 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response) => {
     pubTest.shuffle = Boolean(shuffle);
     pubTest.publishedAt = serverNow;
     pubTest.updatedAt = serverNow;
-    await pubTest.save();
+    await pubTest.save({ session });
 
     // Update existing student assignments publishName
     await StudentTestAssignmentModel.updateMany(
       { publishedTestId: publishId },
-      { $set: { publishName: publishName.trim() } }
+      { $set: { publishName: publishName.trim() } },
+      { session }
     );
 
     // Build lookup set of targeted students
@@ -4658,70 +4798,77 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response) => {
       if (student.id) targetStudentIdSet.add(String(student.id).trim());
     }
 
-    // Existing live assignments
-    const existingAssignments = await StudentTestAssignmentModel.find({
-      $or: [{ publishedTestId: publishId }, { publishedTestId: pubTest._id ? pubTest._id.toString() : publishId }],
-    });
+    // Remove only stale, not-started assignments without loading every assignment document or ID.
+    await StudentTestAssignmentModel.deleteMany({
+      $and: [
+        { $or: [{ publishedTestId: publishId }, { publishedTestId: pubTest._id ? pubTest._id.toString() : publishId }] },
+        { status: 'NOT_STARTED' },
+        { studentId: { $nin: Array.from(targetStudentIdSet) } },
+      ],
+    }, { session });
+    targetStudentIdSet.clear();
 
-    // Revoke/remove assignments for students who are NO LONGER targeted AND have not started
-    // Note: Preserve historical attempt records (COMPLETED, INCOMPLETE, LOCKED_INCOMPLETE, IN_PROGRESS) safely!
-    const assignmentsToDelete: string[] = [];
-    for (const a of existingAssignments) {
-      if (!targetStudentIdSet.has(a.studentId)) {
-        if (a.status === 'NOT_STARTED') {
-          assignmentsToDelete.push(a._id.toString());
-        }
-      }
-    }
+    // Process candidate students and their relevant history in bounded batches.
+    const ASSIGNMENT_BATCH_SIZE = 100;
+    const candidatePool = allQuestions.filter((q) => (selectedQuestionIds || []).includes(q.id));
+    for (let offset = 0; offset < candidateStudents.length; offset += ASSIGNMENT_BATCH_SIZE) {
+      const studentBatch = candidateStudents.slice(offset, offset + ASSIGNMENT_BATCH_SIZE);
+      const batchStudentIds = studentBatch.map((s) => String(s.uniqueStudentId || s.username || s._id?.toString()).trim());
+      const currentBatchAssignments = await StudentTestAssignmentModel.find({
+        $and: [
+          { $or: [{ publishedTestId: publishId }, { publishedTestId: pubTest._id ? pubTest._id.toString() : publishId }] },
+          { studentId: { $in: batchStudentIds } },
+        ],
+      }, {
+        _id: 1, studentId: 1, status: 1, studentName: 1, schoolAdmissionNumber: 1,
+        schoolId: 1, schoolName: 1, className: 1, section: 1,
+      }).session(session!);
+      const remainingAssignMap = new Map<string, any>();
+      for (const assignment of currentBatchAssignments) remainingAssignMap.set(assignment.studentId, assignment);
+      currentBatchAssignments.length = 0;
 
-    if (assignmentsToDelete.length > 0) {
-      await StudentTestAssignmentModel.deleteMany({ _id: { $in: assignmentsToDelete } });
-    }
+      const questionPlans = new Map<string, Question[]>();
+      for (const student of studentBatch) {
+        const studentId = String(student.uniqueStudentId || student.username || student._id?.toString()).trim();
+        const existing = remainingAssignMap.get(studentId);
+        if (existing && existing.status !== 'NOT_STARTED') continue;
 
-    // Remaining live assignments after revocation
-    const remainingAssignments = await StudentTestAssignmentModel.find({
-      $or: [{ publishedTestId: publishId }, { publishedTestId: pubTest._id ? pubTest._id.toString() : publishId }],
-    });
-    const remainingAssignMap = new Map<string, any>();
-    for (const a of remainingAssignments) {
-      remainingAssignMap.set(a.studentId, a);
-    }
-
-    // Prepare questions for newly assigned students or update NOT_STARTED students
-    const candidateStudentIds = candidateStudents.map((s) => s.uniqueStudentId).filter(Boolean);
-    const pastAssignmentsDocs = publishMode === 'Random Questions' && candidateStudentIds.length > 0
-      ? await StudentTestAssignmentModel.find(
-          { studentId: { $in: candidateStudentIds } },
-          { studentId: 1, questions: 1, status: 1, scoreOutOf100: 1, startedAt: 1, completedAt: 1 }
-        )
-      : [];
-    const pastAssignments = formatDocs(pastAssignmentsDocs);
-
-    // For any candidate student who does not have an assignment yet, create one safely
-    const newAssignmentsToAdd: any[] = [];
-    for (const student of candidateStudents) {
-      const sId = (student.uniqueStudentId || student.username || student._id?.toString()).trim();
-      const stSchool = schoolMap.get(student.schoolId);
-
-      if (!remainingAssignMap.has(sId)) {
-        let studentQuestionList = [...selectedQuestionsDocs];
+        let plan = [...selectedQuestionsDocs];
         if (publishMode === 'Selected Questions') {
           if (shuffle) {
-            studentQuestionList = [...selectedQuestionsDocs];
-            for (let i = studentQuestionList.length - 1; i > 0; i--) {
+            for (let i = plan.length - 1; i > 0; i--) {
               const j = Math.floor(Math.random() * (i + 1));
-              [studentQuestionList[i], studentQuestionList[j]] = [studentQuestionList[j], studentQuestionList[i]];
+              [plan[i], plan[j]] = [plan[j], plan[i]];
             }
           }
-        } else {
-          const insights = computeStudentInsights(sId, pastAssignments);
-          const candidatePool = allQuestions.filter((q) => (selectedQuestionIds || []).includes(q.id));
-          studentQuestionList = selectRandomQuestionsForRuleEngine(
+        } else if (!existing || publishMode === 'Random Questions') {
+          const pastAssignments = publishMode === 'Random Questions' && student.uniqueStudentId
+            ? formatDocs(await StudentTestAssignmentModel.find(
+                { studentId: student.uniqueStudentId },
+                {
+                  studentId: 1, status: 1, startedAt: 1, completedAt: 1,
+                  'questions.questionId': 1, 'questions.difficulty': 1, 'questions.isCorrect': 1,
+                  'questions.studentAnswer': 1, 'questions.timeTakenSeconds': 1,
+                }
+              ).session(session!))
+            : [];
+          const insights = computeStudentInsights(studentId, pastAssignments);
+          plan = selectRandomQuestionsForRuleEngine(
             Number(randomCount) || 5,
             candidatePool.length > 0 ? candidatePool : allQuestions,
             insights
           );
         }
+        questionPlans.set(studentId, plan);
+      }
+
+      const assignmentBatch: any[] = [];
+      for (const student of studentBatch) {
+      const sId = (student.uniqueStudentId || student.username || student._id?.toString()).trim();
+      const stSchool = schoolMap.get(student.schoolId);
+
+      if (!remainingAssignMap.has(sId)) {
+        const studentQuestionList = questionPlans.get(sId) || [...selectedQuestionsDocs];
 
         const questionLogs: QuestionAttemptLog[] = studentQuestionList.map((q: any) => ({
           questionId: q.id,
@@ -4754,7 +4901,7 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response) => {
           imageLayout: q.imageLayout || 'auto',
         }));
 
-        newAssignmentsToAdd.push({
+        assignmentBatch.push({
           publishedTestId: publishId,
           publishName: publishName.trim(),
           studentId: sId,
@@ -4785,13 +4932,7 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response) => {
           existing.section = student.section || existing.section;
 
           if (publishMode === 'Selected Questions') {
-            let updatedList = [...selectedQuestionsDocs];
-            if (shuffle) {
-              for (let i = updatedList.length - 1; i > 0; i--) {
-                const j = Math.floor(Math.random() * (i + 1));
-                [updatedList[i], updatedList[j]] = [updatedList[j], updatedList[i]];
-              }
-            }
+            const updatedList = questionPlans.get(sId) || [...selectedQuestionsDocs];
             const questionLogs: QuestionAttemptLog[] = updatedList.map((q) => ({
               questionId: q.id,
               groupName: q.groupName,
@@ -4820,13 +4961,7 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response) => {
             existing.totalQuestions = questionLogs.length;
           } else if (publishMode === 'Random Questions') {
             // Finding 6 Fix: Regenerate questions for unstarted students in Random Questions mode
-            const insights = computeStudentInsights(sId, pastAssignments);
-            const candidatePool = allQuestions.filter((q) => (selectedQuestionIds || []).includes(q.id));
-            const updatedRandomList = selectRandomQuestionsForRuleEngine(
-              Number(randomCount) || 5,
-              candidatePool.length > 0 ? candidatePool : allQuestions,
-              insights
-            );
+            const updatedRandomList = questionPlans.get(sId) || [...selectedQuestionsDocs];
             const questionLogs: QuestionAttemptLog[] = updatedRandomList.map((q) => ({
               questionId: q.id,
               groupName: q.groupName,
@@ -4854,21 +4989,54 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response) => {
             existing.questions = questionLogs;
             existing.totalQuestions = questionLogs.length;
           }
-          await existing.save();
+          await existing.save({ session });
         }
+      }
+      }
+      if (assignmentBatch.length > 0) {
+        await StudentTestAssignmentModel.insertMany(assignmentBatch, { session, ordered: true });
       }
     }
 
-    if (newAssignmentsToAdd.length > 0) {
-      await StudentTestAssignmentModel.insertMany(newAssignmentsToAdd);
-    }
-
-    // Refresh all live assignments for this published test
-    const allCurrentAssignments = await StudentTestAssignmentModel.find({
+    // Refresh the history view from a narrow, session-bound cursor.
+    const assignmentHistoryCursor = StudentTestAssignmentModel.find({
       $or: [{ publishedTestId: publishId }, { publishedTestId: pubTest._id ? pubTest._id.toString() : publishId }],
-    });
-    const currentCompleted = allCurrentAssignments.filter((a) => a.status === 'COMPLETED').length;
-    const currentIncomplete = allCurrentAssignments.filter((a) => a.status === 'INCOMPLETE' || a.status === 'LOCKED_INCOMPLETE').length;
+    }, {
+      studentId: 1, studentName: 1, schoolAdmissionNumber: 1, schoolId: 1, schoolName: 1,
+      className: 1, section: 1, status: 1, scoreOutOf100: 1, exitType: 1,
+    }).session(session!).lean().cursor({ batchSize: 100 });
+    const prevStatusMap = new Map<string, any>(
+      (historyDoc?.studentsStatus || []).map((s: any) => [s.studentId || s.uniqueStudentId, s])
+    );
+    if (historyDoc) historyDoc.studentsStatus = [];
+    const updatedStudentsStatus: any[] = [];
+    let totalAssignments = 0;
+    let currentCompleted = 0;
+    let currentIncomplete = 0;
+    for await (const a of assignmentHistoryCursor) {
+      totalAssignments++;
+      if (a.status === 'COMPLETED') currentCompleted++;
+      if (a.status === 'INCOMPLETE' || a.status === 'LOCKED_INCOMPLETE') currentIncomplete++;
+      if (historyDoc) {
+        const prev = prevStatusMap.get(a.studentId);
+        prevStatusMap.delete(a.studentId);
+        updatedStudentsStatus.push({
+          studentId: a.studentId,
+          uniqueStudentId: a.studentId,
+          studentName: a.studentName || prev?.studentName || '',
+          schoolAdmissionNumber: a.schoolAdmissionNumber || prev?.schoolAdmissionNumber || '',
+          schoolId: a.schoolId || prev?.schoolId || '',
+          schoolName: a.schoolName || prev?.schoolName || '',
+          className: a.className || prev?.className || '',
+          section: a.section || prev?.section || '',
+          status: a.status,
+          scoreOutOf100: a.scoreOutOf100 || 0,
+          exitType: a.exitType || null,
+          completionDate: prev?.completionDate,
+          completionTime: prev?.completionTime,
+        });
+      }
+    }
 
     // Update PublishHistory record with latest update timestamp and updated recipient list
     if (historyDoc) {
@@ -4887,7 +5055,7 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response) => {
       historyDoc.classes = allTargetClasses.length > 0 ? allTargetClasses : ['All Classes'];
       historyDoc.sections = allTargetSections.length > 0 ? allTargetSections : ['All Sections'];
       historyDoc.targets = targetsRecord;
-      historyDoc.totalRecipients = allCurrentAssignments.length;
+      historyDoc.totalRecipients = totalAssignments;
       historyDoc.assignedQuestionsCount = publishMode === 'Selected Questions' ? (selectedQuestionIds?.length || 0) : (randomCount || 0);
       historyDoc.questionIds = selectedQuestionIds || [];
       historyDoc.questionsSnapshot = eligibleQuestionsSnapshot;
@@ -4895,56 +5063,37 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response) => {
       historyDoc.completedCount = currentCompleted;
       historyDoc.incompleteCount = currentIncomplete;
 
-      // Update studentsStatus:
-      // Remove stale NOT_STARTED entries for students who are no longer targeted.
-      // Keep students who are in allCurrentAssignments or who have a completed/incomplete attempt.
-      const prevStatusMap = new Map<string, any>(
-        (historyDoc.studentsStatus || []).map((s: any) => [s.studentId || s.uniqueStudentId, s])
-      );
-
-      const liveAssignMap = new Map<string, any>(allCurrentAssignments.map((a) => [a.studentId, a]));
-      const updatedStudentsStatus: any[] = [];
-
-      for (const a of allCurrentAssignments) {
-        const prev = prevStatusMap.get(a.studentId);
-        updatedStudentsStatus.push({
-          studentId: a.studentId,
-          uniqueStudentId: a.studentId,
-          studentName: a.studentName || prev?.studentName || '',
-          schoolAdmissionNumber: a.schoolAdmissionNumber || prev?.schoolAdmissionNumber || '',
-          schoolId: a.schoolId || prev?.schoolId || '',
-          schoolName: a.schoolName || prev?.schoolName || '',
-          className: a.className || prev?.className || '',
-          section: a.section || prev?.section || '',
-          status: a.status,
-          scoreOutOf100: a.scoreOutOf100 || 0,
-          exitType: a.exitType || null,
-          completionDate: prev?.completionDate,
-          completionTime: prev?.completionTime,
-        });
-      }
-
-      // Also preserve any previous historical attempts (status !== 'NOT_STARTED') for students not currently in live assignments
+      // Remaining entries represent historical attempts not present in current assignments.
       for (const [sId, prev] of prevStatusMap.entries()) {
-        if (!liveAssignMap.has(sId) && prev.status && prev.status !== 'NOT_STARTED') {
+        if (prev.status && prev.status !== 'NOT_STARTED') {
           updatedStudentsStatus.push(prev);
         }
       }
 
       historyDoc.studentsStatus = updatedStudentsStatus;
-      await historyDoc.save();
+      await historyDoc.save({ session });
     }
 
     return res.json({
       success: true,
-      message: `Assessment '${publishName}' updated successfully. Total assigned: ${allCurrentAssignments.length} students.`,
+      message: `Assessment '${publishName}' updated successfully. Total assigned: ${totalAssignments} students.`,
       publishedTest: formatDoc(pubTest),
-      totalAssignedStudents: allCurrentAssignments.length,
+      totalAssignedStudents: totalAssignments,
       publishedAt: serverNow,
       updatedAt: serverNow,
     });
+    })();
+    if (responseStatus >= 400) {
+      await abortTransactionSafely();
+      return actualResponse.status(responseStatus).json(responseBody);
+    }
+    await session.commitTransaction();
+    return actualResponse.status(responseStatus).json(responseBody);
   } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to update assessment' });
+    await abortTransactionSafely();
+    return actualResponse.status(500).json({ error: 'Failed to update assessment' });
+  } finally {
+    if (session) await session.endSession();
   }
 };
 
@@ -6406,6 +6555,8 @@ router.get('/reports/schools/:schoolId/students', authenticate, requireRole('sup
   try {
     const { schoolId } = req.params;
     const { className, section, search } = req.query as { className?: string; section?: string; search?: string };
+    const page = Math.max(1, Number.parseInt(req.query.page as string, 10) || 1);
+    const pageSize = Math.min(100, Math.max(1, Number.parseInt(req.query.pageSize as string, 10) || 50));
 
     const query: any = { role: 'student', schoolId };
 
@@ -6425,11 +6576,11 @@ router.get('/reports/schools/:schoolId/students', authenticate, requireRole('sup
       ];
     }
 
-    const students = await UserModel.find(query, { passwordHash: 0 });
-    const sorted = formatDocs<User>(students).sort((a, b) =>
-      (a.studentName || '').localeCompare(b.studentName || '', undefined, { numeric: true, sensitivity: 'base' })
-    );
-    return res.json(sorted);
+    const [students, total] = await Promise.all([
+      UserModel.find(query, { passwordHash: 0 }).sort({ studentName: 1, _id: 1 }).skip((page - 1) * pageSize).limit(pageSize),
+      UserModel.countDocuments(query),
+    ]);
+    return res.json({ students: formatDocs<User>(students), pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) } });
   } catch (err: any) {
     return res.status(500).json({ error: 'Failed to fetch student reports list' });
   }
