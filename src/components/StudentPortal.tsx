@@ -45,7 +45,24 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
   const [testResult, setTestResult] = useState<any | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const pendingAnswerSaveRef = useRef<Promise<any> | null>(null);
+  const [isSavingAnswer, setIsSavingAnswer] = useState(false);
+  const [answerSaveFailed, setAnswerSaveFailed] = useState(false);
+  const isSavingAnswerRef = useRef(false);
+  const answerSaveFailedRef = useRef(false);
+  const pendingAnswerSavesRef = useRef<Set<Promise<void>>>(new Set());
+
+  const answerSaveFailureMessage = "We couldn't save your answer. Your answer is still here. Retry saving before continuing or exiting.";
+
+  const waitForPendingAnswerSaves = async () => {
+    const pendingSaves = Array.from(pendingAnswerSavesRef.current);
+    if (pendingSaves.length > 0) {
+      const results = await Promise.allSettled(pendingSaves);
+      if (results.some((result) => result.status === 'rejected')) {
+        throw new Error(answerSaveFailureMessage);
+      }
+    }
+    if (answerSaveFailedRef.current) throw new Error(answerSaveFailureMessage);
+  };
 
   useEffect(() => {
     currentSelectedAnswerRef.current = currentSelectedAnswer;
@@ -238,9 +255,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
     const testId = activeTest.assignmentId || activeTest.id;
     setShowExitConfirmModal(false);
     try {
-      if (pendingAnswerSaveRef.current) {
-        await pendingAnswerSaveRef.current;
-      }
+      await waitForPendingAnswerSaves();
       await fetch(`/api/student/tests/${testId}/exit`, {
         method: 'POST',
         headers,
@@ -250,6 +265,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
       loadStudentTests();
     } catch (e) {
       console.error(e);
+      setErrorMsg(answerSaveFailureMessage);
     }
   };
 
@@ -259,9 +275,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
 
   const performLogout = async () => {
     try {
-      if (pendingAnswerSaveRef.current) {
-        await pendingAnswerSaveRef.current;
-      }
+      await waitForPendingAnswerSaves();
       if (activeTest) {
         const testId = activeTest.assignmentId || activeTest.id;
         await fetch(`/api/student/tests/${testId}/exit`, {
@@ -274,16 +288,18 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
         method: 'POST',
         headers,
       }).catch(console.error);
-    } finally {
       onLogout();
+    } catch (e) {
+      console.error(e);
+      setErrorMsg(answerSaveFailureMessage);
     }
   };
 
   // Save current answer and advance
-  const recordAndAdvance = (answer?: any) => {
+  const recordAndAdvance = async (answer?: any) => {
     const test = activeTestRef.current || activeTest;
     const qIndex = currentQuestionIndexRef.current ?? currentQuestionIndex;
-    if (!test || isSubmittingRef.current) return;
+    if (!test || isSubmittingRef.current || isSavingAnswerRef.current) return;
     const currentQ = test.questions[qIndex];
     if (!currentQ) return;
 
@@ -312,16 +328,51 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
     // The final question submit payload sends all answers in one atomic request,
     // avoiding redundant parallel requests and document version race conditions.
     if (!isFinalQuestion) {
-      pendingAnswerSaveRef.current = fetch(`/api/student/tests/${testId}/answer`, {
-        method: 'POST',
-        headers: getClientHeaders(),
-        body: JSON.stringify({
-          questionId: currentQ.questionId,
-          answer: answerToRecord,
-          writtenExplanation: explanationToRecord,
-          timeTakenSeconds: timeSpent || 1,
-        }),
-      }).catch(console.error);
+      isSavingAnswerRef.current = true;
+      setIsSavingAnswer(true);
+      setErrorMsg(null);
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 15000);
+      const saveOperation = (async () => {
+        let response: Response;
+        try {
+          response = await fetch(`/api/student/tests/${testId}/answer`, {
+            method: 'POST',
+            headers: getClientHeaders(),
+            body: JSON.stringify({
+              questionId: currentQ.questionId,
+              answer: answerToRecord,
+              writtenExplanation: explanationToRecord,
+              timeTakenSeconds: timeSpent || 1,
+            }),
+            signal: controller.signal,
+          });
+        } catch {
+          throw new Error(answerSaveFailureMessage);
+        }
+
+        if (!response.ok) {
+          throw new Error(answerSaveFailureMessage);
+        }
+      })();
+      pendingAnswerSavesRef.current.add(saveOperation);
+
+      try {
+        await saveOperation;
+      } catch (e) {
+        answerSaveFailedRef.current = true;
+        setAnswerSaveFailed(true);
+        setErrorMsg(answerSaveFailureMessage);
+        return;
+      } finally {
+        clearTimeout(timeoutId);
+        pendingAnswerSavesRef.current.delete(saveOperation);
+        isSavingAnswerRef.current = false;
+        setIsSavingAnswer(false);
+      }
+
+      answerSaveFailedRef.current = false;
+      setAnswerSaveFailed(false);
 
       const nextIndex = qIndex + 1;
       currentQuestionIndexRef.current = nextIndex;
@@ -563,7 +614,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                 setCurrentSelectedAnswer(ans);
               }}
               selectedAnswer={currentSelectedAnswer}
-              disabled={false}
+              disabled={isSavingAnswer}
             />
 
             {/* Written Explanation (Optional) - Shown only when enabled */}
@@ -580,6 +631,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                     setCurrentWrittenExplanation(val);
                     currentWrittenExplanationRef.current = val;
                   }}
+                  disabled={isSavingAnswer}
                   placeholder="Write your reason here..."
                   className="w-full px-3.5 py-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 transition-all resize-y min-h-[80px] shadow-xs"
                 />
@@ -595,12 +647,16 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
               <button
                 type="button"
                 onClick={() => recordAndAdvance(currentSelectedAnswerRef.current)}
-                disabled={isSubmitting}
+                disabled={isSubmitting || isSavingAnswer}
                 className="w-full sm:w-auto px-5 py-2.5 rounded-lg font-semibold bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 disabled:opacity-50 text-white shadow-xs flex items-center justify-center gap-2 text-xs sm:text-sm transition-all cursor-pointer next-question-btn shrink-0"
               >
                 <span className="next-question-btn-text text-white">
                   {isSubmitting
                     ? 'Submitting Test...'
+                    : isSavingAnswer
+                    ? 'Saving Answer...'
+                    : answerSaveFailed
+                    ? 'Retry Save & Continue'
                     : currentQuestionIndex < activeTest.questions.length - 1
                     ? 'Next Question'
                     : 'Submit Test'}
