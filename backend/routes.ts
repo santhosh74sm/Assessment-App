@@ -65,11 +65,11 @@ const uploadImage = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024 }, // 5 MB max per image
   fileFilter: (_req, file, cb) => {
-    const allowed = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/svg+xml'];
+    const allowed = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
     if (allowed.includes((file.mimetype || '').toLowerCase())) {
       cb(null, true);
     } else {
-      cb(new Error(`Unsupported image type '${file.mimetype}'. Only JPEG, PNG, WebP, GIF, and SVG are allowed.`));
+      cb(new Error(`Unsupported image type '${file.mimetype}'. Only JPEG, PNG, WebP, and GIF are allowed.`));
     }
   },
 });

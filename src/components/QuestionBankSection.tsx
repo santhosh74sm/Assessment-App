@@ -1268,7 +1268,7 @@ export function QuestionBankSection({
                   )}
                   <input
                     type="file"
-                    accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
                     multiple
                     disabled={isUploadingImages}
                     onChange={handleUploadImages}
@@ -1276,7 +1276,7 @@ export function QuestionBankSection({
                   />
                 </label>
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                  PNG, JPG, WebP, SVG up to 5MB. Stored securely on AWS S3.
+                  PNG, JPG, WebP, GIF up to 5MB. Stored securely on AWS S3.
                 </span>
               </div>
 
@@ -1375,7 +1375,7 @@ export function QuestionBankSection({
                               <RefreshCw className="w-3.5 h-3.5" />
                               <input
                                 type="file"
-                                accept="image/*"
+                                accept="image/png,image/jpeg,image/webp,image/gif"
                                 className="hidden"
                                 onChange={(e) => {
                                   if (e.target.files && e.target.files[0]) {

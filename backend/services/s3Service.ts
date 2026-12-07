@@ -9,6 +9,7 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import crypto from 'crypto';
 import path from 'path';
 import fs from 'fs';
+import sharp from 'sharp';
 
 export interface S3UploadResult {
   url: string;
@@ -24,8 +25,14 @@ const ALLOWED_MIME_TYPES = new Set([
   'image/png',
   'image/webp',
   'image/gif',
-  'image/svg+xml',
 ]);
+
+const IMAGE_FORMATS: Record<string, { mimeType: string; extensions: string[]; storedExtension: string }> = {
+  jpeg: { mimeType: 'image/jpeg', extensions: ['.jpg', '.jpeg'], storedExtension: '.jpg' },
+  png: { mimeType: 'image/png', extensions: ['.png'], storedExtension: '.png' },
+  webp: { mimeType: 'image/webp', extensions: ['.webp'], storedExtension: '.webp' },
+  gif: { mimeType: 'image/gif', extensions: ['.gif'], storedExtension: '.gif' },
+};
 
 const MAX_IMAGE_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB
 
@@ -125,7 +132,11 @@ class S3Service {
   /**
    * Validate uploaded image buffer and MIME type.
    */
-  public validateImage(buffer: Buffer, mimeType: string, originalName?: string): void {
+  public async validateImage(
+    buffer: Buffer,
+    mimeType: string,
+    originalName: string
+  ): Promise<{ mimeType: string; extension: string }> {
     if (!buffer || buffer.length === 0) {
       throw new Error('Image file is empty.');
     }
@@ -134,8 +145,35 @@ class S3Service {
     }
     const cleanMime = (mimeType || '').toLowerCase().trim();
     if (!ALLOWED_MIME_TYPES.has(cleanMime)) {
-      throw new Error(`Unsupported image type '${cleanMime}'. Allowed formats: JPEG, PNG, WebP, GIF, SVG.`);
+      throw new Error(`Unsupported image type '${cleanMime}'. Allowed formats: JPEG, PNG, WebP, GIF.`);
     }
+
+    const originalExtension = path.extname(originalName || '').toLowerCase();
+    let detectedFormat: { mimeType: string; extensions: string[]; storedExtension: string } | undefined;
+    try {
+      const image = sharp(buffer, { failOn: 'warning' });
+      const metadata = await image.metadata();
+      detectedFormat = metadata.format ? IMAGE_FORMATS[metadata.format] : undefined;
+      if (!detectedFormat) {
+        throw new Error('Unsupported image content. Only JPEG, PNG, WebP, and GIF are allowed.');
+      }
+      // Force pixel decoding so malformed or signature-only image data is rejected.
+      await image.stats();
+    } catch {
+      throw new Error('The uploaded file is not a valid supported image.');
+    }
+
+    if (!detectedFormat) {
+      throw new Error('Unsupported image content. Only JPEG, PNG, WebP, and GIF are allowed.');
+    }
+    if (cleanMime !== detectedFormat.mimeType) {
+      throw new Error('The declared image type does not match the uploaded file content.');
+    }
+    if (!detectedFormat.extensions.includes(originalExtension)) {
+      throw new Error('The filename extension does not match the uploaded image content.');
+    }
+
+    return { mimeType: detectedFormat.mimeType, extension: detectedFormat.storedExtension };
   }
 
   /**
@@ -149,11 +187,12 @@ class S3Service {
     mimeType: string,
     folderPrefix: string = 'questions'
   ): Promise<S3UploadResult> {
-    this.validateImage(buffer, mimeType, originalName);
+    const validatedImage = await this.validateImage(buffer, mimeType, originalName);
     this.validateStorageReadiness();
 
-    // Sanitize extension and filename
-    const ext = path.extname(originalName).toLowerCase() || '.png';
+    // Store using the extension derived from decoded image content.
+    const ext = validatedImage.extension;
+    const validatedMimeType = validatedImage.mimeType;
     const randomUuid = crypto.randomUUID();
     const s3Key = `${folderPrefix}/${randomUuid}${ext}`;
 
@@ -165,7 +204,7 @@ class S3Service {
           Bucket: this.bucketName,
           Key: s3Key,
           Body: buffer,
-          ContentType: mimeType,
+          ContentType: validatedMimeType,
           Metadata: {
             originalName: encodeURIComponent(originalName),
             uploadedAt: new Date().toISOString(),
@@ -188,7 +227,7 @@ class S3Service {
           s3Key,
           bucket: this.bucketName,
           originalName,
-          mimeType,
+          mimeType: validatedMimeType,
           size: buffer.length,
         };
       } catch (err: any) {
@@ -222,7 +261,7 @@ class S3Service {
       s3Key,
       bucket: 'local-store',
       originalName,
-      mimeType,
+      mimeType: validatedMimeType,
       size: buffer.length,
     };
   }
