@@ -80,7 +80,7 @@ export async function connectMongoDB(): Promise<{ isConnected: boolean; dbName: 
       serverSelectionTimeoutMS: 8000,
       connectTimeoutMS: 10000,
       socketTimeoutMS: 45000,
-      autoIndex: true,
+      autoIndex: process.env.NODE_ENV !== 'production',
     });
 
     const connectedDbName = mongoose.connection.name;
