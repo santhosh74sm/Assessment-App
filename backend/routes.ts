@@ -52,6 +52,57 @@ import { to12Hour, to24Hour, toISODate, isScheduledForFuture, isAssessmentExpire
 
 const router = express.Router();
 
+// Parsers are attached to individual route chains after their early limiter and
+// authentication/authorization middleware. express.json() skips multipart bodies.
+const parseJson1MiB = express.json({ limit: '1mb' });
+const parseJson2MiB = express.json({ limit: '2mb' });
+const parseJson5MiB = express.json({ limit: '5mb' });
+
+const MAX_STUDENT_LIST_OFFSET = 100_000;
+const parseStudentListPagination = (
+  rawPage: unknown,
+  rawPageSize: unknown,
+  res: Response,
+): { page: number; pageSize: number; offset: number } | null => {
+  let page = 1;
+  if (rawPage !== undefined) {
+    if (typeof rawPage !== 'string' || !/^[1-9]\d*$/.test(rawPage)) {
+      res.status(400).json({ error: 'page must be a positive integer.' });
+      return null;
+    }
+    page = Number(rawPage);
+    if (!Number.isSafeInteger(page) || page < 1) {
+      res.status(400).json({ error: 'page must be a positive safe integer.' });
+      return null;
+    }
+  }
+
+  // Keep the existing pageSize parsing, default, and 1–100 bounds.
+  const pageSize = Math.min(100, Math.max(1, Number.parseInt(rawPageSize as string, 10) || 50));
+  const maxPage = Math.floor(MAX_STUDENT_LIST_OFFSET / pageSize) + 1;
+  if (page > maxPage) {
+    res.status(400).json({ error: `page exceeds the maximum allowed page of ${maxPage}.` });
+    return null;
+  }
+
+  const offset = (page - 1) * pageSize;
+  if (!Number.isSafeInteger(offset)) {
+    res.status(400).json({ error: 'Requested page offset is too large.' });
+    return null;
+  }
+  return { page, pageSize, offset };
+};
+
+const rejectStudentRole = (message: string): express.RequestHandler => (req, res, next) => {
+  if (req.user?.role === 'student') return res.status(403).json({ error: message });
+  next();
+};
+
+const requireStudentRole = (message: string): express.RequestHandler => (req, res, next) => {
+  if (req.user?.role !== 'student') return res.status(403).json({ error: message });
+  next();
+};
+
 // Ensure cookies are parsed on incoming router requests
 router.use((req, _res, next) => {
   if (!req.cookies) {
@@ -63,7 +114,7 @@ router.use((req, _res, next) => {
 // File upload configuration for AWS S3 image storage (SEC-MED-05: strict MIME and size controls)
 const uploadImage = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 5 * 1024 * 1024 }, // 5 MB max per image
+  limits: { fileSize: 5 * 1024 * 1024, files: 10, fields: 5, parts: 15, fieldSize: 8 * 1024, fieldNameSize: 100 },
   fileFilter: (_req, file, cb) => {
     const allowed = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
     if (allowed.includes((file.mimetype || '').toLowerCase())) {
@@ -80,9 +131,9 @@ const handleSingleImageUpload = (req: Request, res: Response, next: NextFunction
     if (err) {
       if (err instanceof multer.MulterError) {
         if (err.code === 'LIMIT_FILE_SIZE') {
-          return res.status(400).json({ error: 'File too large. Maximum file size is 5 MB.' });
+          return res.status(413).json({ error: 'File too large. Maximum file size is 5 MiB.' });
         }
-        return res.status(400).json({ error: `Upload error: ${err.message}` });
+        return res.status(err.code.startsWith('LIMIT_') ? 413 : 400).json({ error: 'Image upload exceeds the allowed request limits.' });
       }
       const message = err instanceof Error ? err.message : String(err);
       return res.status(400).json({ error: message || 'Image upload failed' });
@@ -96,12 +147,12 @@ const handleMultipleImagesUpload = (req: Request, res: Response, next: NextFunct
     if (err) {
       if (err instanceof multer.MulterError) {
         if (err.code === 'LIMIT_FILE_SIZE') {
-          return res.status(400).json({ error: 'File too large. Maximum file size is 5 MB.' });
+          return res.status(413).json({ error: 'File too large. Maximum file size is 5 MiB.' });
         }
         if (err.code === 'LIMIT_UNEXPECTED_FILE') {
-          return res.status(400).json({ error: 'Too many files or unexpected field name. Maximum is 10 images.' });
+          return res.status(413).json({ error: 'Too many files or unexpected field name. Maximum is 10 images.' });
         }
-        return res.status(400).json({ error: `Upload error: ${err.message}` });
+        return res.status(err.code.startsWith('LIMIT_') ? 413 : 400).json({ error: 'Image upload exceeds the allowed request limits.' });
       }
       const message = err instanceof Error ? err.message : String(err);
       return res.status(400).json({ error: message || 'Image upload failed' });
@@ -112,8 +163,22 @@ const handleMultipleImagesUpload = (req: Request, res: Response, next: NextFunct
 
 const uploadExcel = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 10 * 1024 * 1024 }, // 10 MB max for Excel import
+  limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 2, parts: 3, fieldSize: 8 * 1024, fieldNameSize: 100 },
 });
+
+const handleExcelUpload = (req: Request, res: Response, next: NextFunction) => {
+  uploadExcel.single('file')(req, res, (err: unknown) => {
+    if (!err) return next();
+    if (err instanceof multer.MulterError) {
+      const status = err.code.startsWith('LIMIT_') ? 413 : 400;
+      const message = err.code === 'LIMIT_FILE_SIZE'
+        ? 'File too large. Maximum file size is 10 MiB.'
+        : 'Excel upload exceeds the allowed file, field, or part limits.';
+      return res.status(status).json({ error: message });
+    }
+    return res.status(400).json({ error: 'Excel upload failed.' });
+  });
+};
 
 function canonicalizeRequestValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonicalizeRequestValue);
@@ -174,6 +239,20 @@ const loginRateLimiter = createRateLimiter({
   windowMs: 15 * 60 * 1000,
   max: 20,
   message: 'Too many login attempts. Please try again after 15 minutes.',
+});
+
+const firstAdminSetupRateLimiter = createRateLimiter({
+  prefix: 'first_admin_setup',
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  message: 'Too many setup attempts. Please try again later.',
+});
+
+const refreshRateLimiter = createRateLimiter({
+  prefix: 'refresh_token',
+  windowMs: 60 * 1000,
+  max: 300,
+  message: 'Too many refresh requests. Please try again shortly.',
 });
 
 const forgotPasswordRateLimiter = createRateLimiter({
@@ -317,7 +396,7 @@ function shouldEnforceSecureCookie(req: Request): boolean {
 }
 
 // Setup First Super Admin (Only allowed when database has 0 users)
-router.post('/auth/setup-first-admin', async (req: Request, res: Response) => {
+router.post('/auth/setup-first-admin', firstAdminSetupRateLimiter, parseJson1MiB, async (req: Request, res: Response) => {
   if (mongoose.connection.readyState !== 1) {
     return res.status(503).json({
       error: 'Database service is temporarily unavailable. Cannot initialize administrator account.',
@@ -391,7 +470,7 @@ router.post('/auth/setup-first-admin', async (req: Request, res: Response) => {
 // SEC-HIGH-04: Rate limiting on login attempts
 // SEC-HIGH-02: Safe regex escaping to prevent ReDoS
 // SEC-INFO-01: Removed /tmp/auth.log credential logging
-router.post('/auth/login', loginRateLimiter, async (req: Request, res: Response) => {
+router.post('/auth/login', loginRateLimiter, parseJson1MiB, async (req: Request, res: Response) => {
   if (mongoose.connection.readyState !== 1) {
     return res.status(503).json({
       error: 'Authentication service is temporarily unavailable. Database connection is not ready. Please try again shortly.',
@@ -518,7 +597,7 @@ router.post('/auth/login', loginRateLimiter, async (req: Request, res: Response)
 });
 
 // SEC-05: Refresh Access Token & Rotate Refresh Token with Replay Protection
-router.post('/auth/refresh', async (req: Request, res: Response) => {
+router.post('/auth/refresh', refreshRateLimiter, parseJson1MiB, async (req: Request, res: Response) => {
   try {
     if (!req.cookies) {
       req.cookies = parseCookies(req.headers.cookie);
@@ -657,7 +736,7 @@ router.post('/auth/logout', authenticate, async (req: Request, res: Response) =>
 // Password Reset Request (Students and Admins)
 // SEC-HIGH-04: Rate limiting on forgot-password
 // SEC-HIGH-02: Safe regex escaping to prevent ReDoS
-router.post('/auth/forgot-password', forgotPasswordRateLimiter, async (req: Request, res: Response) => {
+router.post('/auth/forgot-password', forgotPasswordRateLimiter, parseJson1MiB, async (req: Request, res: Response) => {
   if (mongoose.connection.readyState !== 1) {
     return res.status(503).json({
       error: 'Password reset service is temporarily unavailable. Database connection is not ready.',
@@ -708,7 +787,7 @@ router.post('/auth/forgot-password', forgotPasswordRateLimiter, async (req: Requ
 });
 
 // Force Password Change (Mandatory on first login or after password reset)
-router.post('/auth/change-password', authenticate, async (req: Request, res: Response) => {
+router.post('/auth/change-password', authenticate, parseJson1MiB, async (req: Request, res: Response) => {
   if (mongoose.connection.readyState !== 1) {
     return res.status(503).json({
       error: 'Password change service is temporarily unavailable. Database connection is not ready.',
@@ -832,7 +911,7 @@ router.get('/auth/me', authenticate, async (req: Request, res: Response) => {
 // ==========================================
 
 // Create School
-router.post('/schools', authenticate, requireRole('super_admin'), async (req: Request, res: Response) => {
+router.post('/schools', authenticate, requireRole('super_admin'), parseJson1MiB, async (req: Request, res: Response) => {
   try {
     const { name, code } = req.body;
     if (!name || !code) {
@@ -899,7 +978,7 @@ router.get('/schools/:schoolId/admins', authenticate, requireRole('super_admin')
 });
 
 // Super Admin Reset Password: Generates secure temporary password
-router.post('/super-admin/reset-password', authenticate, requireRole('super_admin'), async (req: Request, res: Response) => {
+router.post('/super-admin/reset-password', authenticate, requireRole('super_admin'), parseJson1MiB, async (req: Request, res: Response) => {
   try {
     const { userId } = req.body;
     if (!userId) {
@@ -1087,7 +1166,7 @@ router.delete('/schools/:schoolId', authenticate, requireRole('super_admin'), as
 // ==========================================
 
 // Register Student
-router.post('/students', authenticate, async (req: Request, res: Response) => {
+router.post('/students', authenticate, rejectStudentRole('Students cannot create candidate profiles'), parseJson1MiB, async (req: Request, res: Response) => {
   try {
     const {
       studentName,
@@ -1204,16 +1283,15 @@ router.post('/students', authenticate, async (req: Request, res: Response) => {
 // SEC-HIGH-01: Prevent student accounts from enumerating other students
 router.get('/students', authenticate, async (req: Request, res: Response) => {
   try {
+    const pagination = parseStudentListPagination(req.query.page, req.query.pageSize, res);
+    if (!pagination) return;
+    const { page, pageSize, offset } = pagination;
     const { schoolId, className, section, search } = req.query as {
       schoolId?: string;
       className?: string;
       section?: string;
       search?: string;
-      page?: string;
-      pageSize?: string;
     };
-    const page = Math.max(1, Number.parseInt(req.query.page as string, 10) || 1);
-    const pageSize = Math.min(100, Math.max(1, Number.parseInt(req.query.pageSize as string, 10) || 50));
 
     const query: Record<string, unknown> = { role: 'student' };
 
@@ -1248,7 +1326,7 @@ router.get('/students', authenticate, async (req: Request, res: Response) => {
     }
 
     const [list, total] = await Promise.all([
-      UserModel.find(query, { passwordHash: 0 }).sort({ studentName: 1, _id: 1 }).skip((page - 1) * pageSize).limit(pageSize),
+      UserModel.find(query, { passwordHash: 0 }).sort({ studentName: 1, _id: 1 }).skip(offset).limit(pageSize),
       UserModel.countDocuments(query),
     ]);
     return res.json({ students: formatDocs<User>(list), pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) } });
@@ -1259,7 +1337,7 @@ router.get('/students', authenticate, async (req: Request, res: Response) => {
 });
 
 // Update Student Profile
-router.put('/students/:id', authenticate, async (req: Request, res: Response) => {
+router.put('/students/:id', authenticate, rejectStudentRole('Students cannot edit student profiles'), parseJson1MiB, async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { studentName, schoolAdmissionNumber, className, section } = req.body;
@@ -1503,7 +1581,7 @@ router.delete('/students/:id', authenticate, async (req: Request, res: Response)
 // ==========================================
 
 // Create Question Group
-router.post('/question-groups', authenticate, requireRole('super_admin'), async (req: Request, res: Response) => {
+router.post('/question-groups', authenticate, requireRole('super_admin'), parseJson1MiB, async (req: Request, res: Response) => {
   try {
     const { name, description } = req.body;
     if (!name) return res.status(400).json({ error: 'Group name is required' });
@@ -1591,7 +1669,7 @@ router.get('/question-groups', authenticate, requireRole('super_admin'), async (
 // Keeps stable Question Group ID, description, questions, difficulty unchanged.
 // Synchronizes the new group name globally: live questions, published tests snapshots,
 // publish history records, and student assessment question records.
-router.put('/question-groups/:id', authenticate, requireRole('super_admin'), async (req: Request, res: Response) => {
+router.put('/question-groups/:id', authenticate, requireRole('super_admin'), parseJson1MiB, async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { name } = req.body;
@@ -2093,7 +2171,7 @@ function evaluateQuestionCorrectness(
 }
 
 // Add Question
-router.post('/questions', authenticate, requireRole('super_admin'), async (req: Request, res: Response) => {
+router.post('/questions', authenticate, requireRole('super_admin'), parseJson1MiB, async (req: Request, res: Response) => {
   try {
     const {
       groupId,
@@ -2209,7 +2287,7 @@ router.post('/questions', authenticate, requireRole('super_admin'), async (req: 
 });
 
 // Update Question (Super Admin Only)
-router.put('/questions/:id', authenticate, requireRole('super_admin'), async (req: Request, res: Response) => {
+router.put('/questions/:id', authenticate, requireRole('super_admin'), parseJson1MiB, async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const {
@@ -2816,7 +2894,7 @@ router.post(
 );
 
 // Delete Image from AWS S3 (Super Admin Only)
-router.delete('/uploads/image', authenticate, requireRole('super_admin'), async (req: Request, res: Response) => {
+router.delete('/uploads/image', authenticate, requireRole('super_admin'), parseJson1MiB, async (req: Request, res: Response) => {
   try {
     const { s3Key } = req.body;
     if (!s3Key) {
@@ -2841,12 +2919,14 @@ router.delete('/uploads/image', authenticate, requireRole('super_admin'), async 
 });
 
 // Import Questions from Excel (Pictorial(1).xlsx) (Super Admin Only)
-// Accepts either multipart file or base64Data JSON payload
+// The UI uses multipart uploads only; the legacy base64 fallback stays on the
+// ordinary 1 MiB JSON cap and decoded data is independently limited to 10 MiB.
 router.post(
   '/questions/import-excel',
   authenticate,
   requireRole('super_admin'),
-  uploadExcel.single('file'),
+  parseJson1MiB,
+  handleExcelUpload,
   async (req: Request, res: Response) => {
     try {
       let fileBuffer: Buffer | null = null;
@@ -2858,7 +2938,14 @@ router.post(
         fileBuffer = req.file.buffer;
         filename = req.file.originalname;
       } else if (req.body.base64Data) {
-        fileBuffer = Buffer.from(req.body.base64Data.replace(/^data:.*?;base64,/, ''), 'base64');
+        const base64Data = String(req.body.base64Data).replace(/^data:.*?;base64,/, '');
+        if (!/^[A-Za-z0-9+/]*={0,2}$/.test(base64Data) || base64Data.length > Math.ceil((10 * 1024 * 1024) * 4 / 3)) {
+          return res.status(413).json({ error: 'Excel file data exceeds the 10 MiB limit or is invalid.' });
+        }
+        fileBuffer = Buffer.from(base64Data, 'base64');
+        if (fileBuffer.length > 10 * 1024 * 1024) {
+          return res.status(413).json({ error: 'Excel file data exceeds the 10 MiB limit.' });
+        }
         if (req.body.filename) filename = req.body.filename;
       }
 
@@ -3631,7 +3718,7 @@ export function isStudentTargetedByPublishedTest(
 }
 
 // Target Configuration Validation Endpoint
-router.post('/publish/validate-targets', authenticate, requireRole('super_admin'), async (req: Request, res: Response) => {
+router.post('/publish/validate-targets', authenticate, requireRole('super_admin'), parseJson2MiB, async (req: Request, res: Response) => {
   try {
     const { targets } = req.body;
     const result = await validatePublishTargets(targets, { collectStudents: false });
@@ -3781,6 +3868,10 @@ router.get('/target-students', authenticate, async (req: Request, res: Response)
       return res.status(403).json({ error: 'Access forbidden: Insufficient permissions' });
     }
 
+    const pagination = parseStudentListPagination(req.query.page, req.query.pageSize, res);
+    if (!pagination) return;
+    const { page, pageSize, offset } = pagination;
+
     const { schoolIds, classes, sections, search, selectedIds } = req.query as {
       schoolIds?: string;
       classes?: string;
@@ -3788,9 +3879,6 @@ router.get('/target-students', authenticate, async (req: Request, res: Response)
       search?: string;
       selectedIds?: string;
     };
-    const page = Math.max(1, Number.parseInt(req.query.page as string, 10) || 1);
-    const pageSize = Math.min(100, Math.max(1, Number.parseInt(req.query.pageSize as string, 10) || 50));
-
     let schoolIdList: string[] = [];
     if (req.user!.role === 'school_admin') {
       const authenticatedSchoolId = req.user!.schoolId?.trim();
@@ -3899,7 +3987,7 @@ router.get('/target-students', authenticate, async (req: Request, res: Response)
       section: 1,
       schoolId: 1,
       schoolName: 1,
-    }).sort({ studentName: 1, _id: 1 }).skip((page - 1) * pageSize).limit(pageSize),
+    }).sort({ studentName: 1, _id: 1 }).skip(offset).limit(pageSize),
     UserModel.countDocuments(query),
     search?.trim() ? UserModel.countDocuments(criteriaQuery) : UserModel.countDocuments(query),
     selectionQuery ? UserModel.find(selectionQuery, { _id: 1, uniqueStudentId: 1 }).lean() : Promise.resolve([]),
@@ -3920,7 +4008,7 @@ router.get('/target-students', authenticate, async (req: Request, res: Response)
   }
 });
 
-router.post('/publish', authenticate, requireRole('super_admin'), async (req: Request, res: Response) => {
+router.post('/publish', authenticate, requireRole('super_admin'), parseJson5MiB, async (req: Request, res: Response) => {
   try {
     const {
       publishName,
@@ -5097,8 +5185,8 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response) => {
   }
 };
 
-router.put('/publish/:publishId', authenticate, requireRole('super_admin'), handleUpdatePublishedAssessment);
-router.put('/published-tests/:publishId', authenticate, requireRole('super_admin'), handleUpdatePublishedAssessment);
+router.put('/publish/:publishId', authenticate, requireRole('super_admin'), parseJson5MiB, handleUpdatePublishedAssessment);
+router.put('/published-tests/:publishId', authenticate, requireRole('super_admin'), parseJson5MiB, handleUpdatePublishedAssessment);
 
 // ==========================================
 // 6. STUDENT ASSESSMENT PORTAL & EXECUTION
@@ -5560,7 +5648,7 @@ async function markAssignmentIncomplete(
 }
 
 // Student Assessment Explicit Exit (Recorded as INCOMPLETE with Exit Type: EXIT)
-router.post('/student/tests/:assignmentId/exit', authenticate, async (req: Request, res: Response) => {
+router.post('/student/tests/:assignmentId/exit', authenticate, requireStudentRole('Access denied'), parseJson1MiB, async (req: Request, res: Response) => {
   try {
     if (req.user!.role !== 'student') {
       return res.status(403).json({ error: 'Access denied' });
@@ -5581,7 +5669,7 @@ router.post('/student/tests/:assignmentId/exit', authenticate, async (req: Reque
 });
 
 // Security Lockout / Violation / Timeout Trigger (also sets status: INCOMPLETE)
-router.post('/student/tests/:assignmentId/lock', authenticate, async (req: Request, res: Response) => {
+router.post('/student/tests/:assignmentId/lock', authenticate, requireStudentRole('Access forbidden'), parseJson1MiB, async (req: Request, res: Response) => {
   try {
     const { assignmentId } = req.params;
     const studentId = req.user!.studentId || req.user!.username;
@@ -5645,7 +5733,7 @@ router.post('/student/logout', authenticate, async (req: Request, res: Response)
 // Answer Question & Real-Time Timing / Correctness Evaluation
 // SEC-HIGH-04: Rate limiting on answer submission
 // SEC-CRIT-03: No real-time answer correctness leakage and no repeated answer changes
-router.post('/student/tests/:assignmentId/answer', authenticate, answerRateLimiter, async (req: Request, res: Response) => {
+router.post('/student/tests/:assignmentId/answer', authenticate, answerRateLimiter, requireStudentRole('Access denied'), parseJson1MiB, async (req: Request, res: Response) => {
   try {
     const { assignmentId } = req.params;
     const { questionId, answer, writtenExplanation, timeTakenSeconds } = req.body;
@@ -5732,7 +5820,7 @@ router.post('/student/tests/:assignmentId/answer', authenticate, answerRateLimit
 });
 
 // Final Test Submission
-router.post('/student/tests/:assignmentId/submit', authenticate, async (req: Request, res: Response) => {
+router.post('/student/tests/:assignmentId/submit', authenticate, requireStudentRole('Access denied'), parseJson5MiB, async (req: Request, res: Response) => {
   try {
     const { assignmentId } = req.params;
     const studentId = req.user!.studentId || req.user!.username;
@@ -5767,38 +5855,152 @@ router.post('/student/tests/:assignmentId/submit', authenticate, async (req: Req
       });
     }
 
-    // Process answers payload if sent from frontend
-    // SEC-CRIT-03: Preserve previously submitted answers so they cannot be altered upon submit
-    const { answers } = req.body;
-    if (answers && Array.isArray(answers)) {
-      interface SubmittedAnswerPayload {
-        questionId?: string;
-        answer?: StudentAnswerValue;
-        timeTakenSeconds?: number;
-        writtenExplanation?: string;
+    // Validate the complete submission before changing the assignment in memory.
+    const isPlainObject = (value: unknown): value is Record<string, unknown> => {
+      if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+      const prototype = Object.getPrototypeOf(value);
+      return prototype === Object.prototype || prototype === null;
+    };
+    const invalidSubmission = (message: string) => res.status(400).json({ error: message });
+    if (!isPlainObject(req.body)) return invalidSubmission('Request body must be a JSON object.');
+    const bodyKeys = Object.keys(req.body);
+    if (bodyKeys.some((key) => key !== 'answers')) {
+      return invalidSubmission('Request body contains unexpected properties.');
+    }
+    const answers = req.body.answers;
+    if (!Array.isArray(answers)) return invalidSubmission('Answers must be an array.');
+    if (answers.length > assignment.questions.length) {
+      return invalidSubmission('Answer count cannot exceed the number of questions in this assessment.');
+    }
+
+    const questionById = new Map<string, QuestionAttemptLog>(assignment.questions.map((question: QuestionAttemptLog) => [question.questionId, question]));
+    const seenQuestionIds = new Set<string>();
+    const maxTextLength = 20_000;
+    const maxTimeTakenSeconds = 86_400;
+    const submittedAnswers: Array<{
+      questionId: string;
+      answer: StudentAnswerValue;
+      timeTakenSeconds?: number;
+      writtenExplanation?: string;
+    }> = [];
+
+    for (const [index, rawItem] of answers.entries()) {
+      if (!isPlainObject(rawItem)) return invalidSubmission(`Answer at index ${index} must be an object.`);
+      const allowedKeys = new Set(['questionId', 'answer', 'timeTakenSeconds', 'writtenExplanation']);
+      if (Object.keys(rawItem).some((key) => !allowedKeys.has(key))) {
+        return invalidSubmission(`Answer at index ${index} contains unexpected properties.`);
       }
-      for (const ansItem of (answers as SubmittedAnswerPayload[])) {
-        const qIdx = assignment.questions.findIndex((q: QuestionAttemptLog) => q.questionId === ansItem.questionId);
-        if (qIdx !== -1) {
-          const qItem: QuestionAttemptLog = assignment.questions[qIdx];
-          const alreadyAnswered = qItem.studentAnswer !== undefined && qItem.studentAnswer !== null;
-          const answerToUse = alreadyAnswered ? qItem.studentAnswer : ansItem.answer;
-          const timeToUse = alreadyAnswered ? qItem.timeTakenSeconds : Math.max(0, Number(ansItem.timeTakenSeconds) || 0);
+      const { questionId, answer, timeTakenSeconds, writtenExplanation } = rawItem;
+      if (!Object.prototype.hasOwnProperty.call(rawItem, 'answer')) {
+        return invalidSubmission(`Answer at index ${index} is missing the answer field.`);
+      }
+      if (typeof questionId !== 'string' || questionId.trim().length === 0 || questionId.length > 200) {
+        return invalidSubmission(`Answer at index ${index} has an invalid questionId.`);
+      }
+      if (seenQuestionIds.has(questionId)) return invalidSubmission(`Duplicate questionId: ${questionId}.`);
+      seenQuestionIds.add(questionId);
+      const question = questionById.get(questionId);
+      if (!question) return invalidSubmission(`Question ${questionId} does not belong to this assessment.`);
 
-          const hasCorrectAnswer = hasAutomaticallyScorableAnswer(qItem);
-          const isCorrect = evaluateQuestionCorrectness(qItem, answerToUse);
-          const hasPoints = qItem.points != null && !isNaN(Number(qItem.points)) && Number(qItem.points) > 0;
-          const pointsEarned = (hasCorrectAnswer && isCorrect && hasPoints) ? Number(qItem.points) : 0;
-          const explanationToUse = (ansItem.writtenExplanation !== undefined && ansItem.writtenExplanation !== null)
-            ? String(ansItem.writtenExplanation)
-            : (qItem.writtenExplanation || '');
+      if (typeof timeTakenSeconds !== 'number' || !Number.isFinite(timeTakenSeconds) || timeTakenSeconds < 0 || timeTakenSeconds > maxTimeTakenSeconds) {
+        return invalidSubmission(`Answer at index ${index} has an invalid timeTakenSeconds value.`);
+      }
+      if (writtenExplanation !== undefined && (typeof writtenExplanation !== 'string' || writtenExplanation.length > maxTextLength)) {
+        return invalidSubmission(`Answer at index ${index} has an invalid or oversized writtenExplanation.`);
+      }
 
-          assignment.questions[qIdx].studentAnswer = answerToUse;
-          assignment.questions[qIdx].writtenExplanation = explanationToUse;
-          assignment.questions[qIdx].isCorrect = hasCorrectAnswer ? (isCorrect ?? false) : false;
-          assignment.questions[qIdx].timeTakenSeconds = timeToUse;
-          assignment.questions[qIdx].earnedPoints = pointsEarned;
+      const options = Array.isArray(question.options) ? question.options.filter((option): option is string => typeof option === 'string') : [];
+      const isRanking = Boolean(question.isRanking || question.isRankingQuestion || String(question.questionType || '').toLowerCase() === 'ranking');
+      const isMultiple = question.answerType === 'multiple';
+      const isUnanswered = answer === null || (Array.isArray(answer) && answer.length === 0);
+      if (answer !== undefined && !isUnanswered) {
+        if (typeof answer === 'string') {
+          if (answer.length > maxTextLength) return invalidSubmission(`Answer at index ${index} exceeds the maximum answer length.`);
+          if (isRanking && options.length > 0) {
+            const rankedOptions = answer.split(',').map((value) => value.trim()).filter(Boolean);
+            if (rankedOptions.length > options.length || rankedOptions.some((value) => !options.includes(value))) {
+              return invalidSubmission(`Answer at index ${index} contains an invalid ranking.`);
+            }
+          } else if (!isRanking && options.length > 0) {
+            const selectedOptions = isMultiple ? answer.split(',').map((value) => value.trim()).filter(Boolean) : [answer];
+            if (selectedOptions.some((value) => !options.includes(value)) || (isMultiple && selectedOptions.length > options.length)) {
+              return invalidSubmission(`Answer at index ${index} contains an option not available for its question.`);
+            }
+          }
+        } else if (typeof answer === 'number') {
+          if (!Number.isFinite(answer)) return invalidSubmission(`Answer at index ${index} must contain a finite number.`);
+          if (!isRanking && !isMultiple && options.length > 0 && !options.includes(String(answer))) {
+            return invalidSubmission(`Answer at index ${index} contains an option not available for its question.`);
+          }
+        } else if (typeof answer === 'boolean') {
+          if (options.length > 0 && !options.includes(String(answer))) return invalidSubmission(`Answer at index ${index} contains an option not available for its question.`);
+        } else if (Array.isArray(answer)) {
+          if (!isRanking && !isMultiple) return invalidSubmission(`Answer at index ${index} has an unsupported format for its question.`);
+          if (answer.length > Math.max(options.length, 1)) return invalidSubmission(`Answer at index ${index} contains too many selections.`);
+          if (isRanking) {
+            if (options.length > 0 && answer.length !== options.length) {
+              return invalidSubmission(`Answer at index ${index} must rank every available option.`);
+            }
+            const rankedValues: string[] = [];
+            for (const [rankIndex, item] of answer.entries()) {
+              if (typeof item === 'string') {
+                if (item.length > maxTextLength || (options.length > 0 && !options.includes(item))) return invalidSubmission(`Answer at index ${index} contains an invalid ranking item.`);
+                rankedValues.push(item);
+              } else if (isPlainObject(item)) {
+                if (Object.keys(item).some((key) => !['id', 'text', 'rank'].includes(key)) || typeof item.id !== 'string' || typeof item.text !== 'string' || !Number.isInteger(item.rank)) {
+                  return invalidSubmission(`Answer at index ${index} contains an invalid ranking item.`);
+                }
+                const optionIndex = options.indexOf(item.text);
+                if (item.text.length > maxTextLength || (options.length > 0 && (optionIndex < 0 || item.id !== `stmt-${optionIndex}`)) || item.rank !== rankIndex + 1) {
+                  return invalidSubmission(`Answer at index ${index} contains a ranking item that does not match its question options.`);
+                }
+                rankedValues.push(item.text);
+              } else return invalidSubmission(`Answer at index ${index} contains an invalid ranking item.`);
+            }
+            if (new Set(rankedValues).size !== rankedValues.length) return invalidSubmission(`Answer at index ${index} contains duplicate ranking items.`);
+          } else if (answer.some((value) => typeof value !== 'string' || value.length > maxTextLength || (options.length > 0 && !options.includes(value)))) {
+            return invalidSubmission(`Answer at index ${index} contains an invalid multiple-choice selection.`);
+          }
+        } else if (isPlainObject(answer) && !isRanking && !isMultiple) {
+          const answerEntries = Object.entries(answer);
+          if (answerEntries.length > 100 || answerEntries.some(([key, value]) => key.length > maxTextLength || typeof value !== 'string' || value.length > maxTextLength)) {
+            return invalidSubmission(`Answer at index ${index} has an invalid structured answer.`);
+          }
+        } else {
+          return invalidSubmission(`Answer at index ${index} has an unsupported answer type.`);
         }
+      }
+
+      submittedAnswers.push({
+        questionId,
+        answer: answer as StudentAnswerValue,
+        timeTakenSeconds: timeTakenSeconds as number | undefined,
+        writtenExplanation: writtenExplanation as string | undefined,
+      });
+    }
+
+    // Preserve previously accepted answers so they cannot be altered on final submit.
+    for (const ansItem of submittedAnswers) {
+      const qIdx = assignment.questions.findIndex((q: QuestionAttemptLog) => q.questionId === ansItem.questionId);
+      if (qIdx !== -1) {
+        const qItem: QuestionAttemptLog = assignment.questions[qIdx];
+        const alreadyAnswered = qItem.studentAnswer !== undefined && qItem.studentAnswer !== null;
+        const answerToUse = alreadyAnswered ? qItem.studentAnswer : ansItem.answer;
+        const timeToUse = alreadyAnswered ? qItem.timeTakenSeconds : Math.max(0, Number(ansItem.timeTakenSeconds) || 0);
+
+        const hasCorrectAnswer = hasAutomaticallyScorableAnswer(qItem);
+        const isCorrect = evaluateQuestionCorrectness(qItem, answerToUse);
+        const hasPoints = qItem.points != null && !isNaN(Number(qItem.points)) && Number(qItem.points) > 0;
+        const pointsEarned = (hasCorrectAnswer && isCorrect && hasPoints) ? Number(qItem.points) : 0;
+        const explanationToUse = (ansItem.writtenExplanation !== undefined && ansItem.writtenExplanation !== null)
+          ? String(ansItem.writtenExplanation)
+          : (qItem.writtenExplanation || '');
+
+        assignment.questions[qIdx].studentAnswer = answerToUse;
+        assignment.questions[qIdx].writtenExplanation = explanationToUse;
+        assignment.questions[qIdx].isCorrect = hasCorrectAnswer ? (isCorrect ?? false) : false;
+        assignment.questions[qIdx].timeTakenSeconds = timeToUse;
+        assignment.questions[qIdx].earnedPoints = pointsEarned;
       }
     }
 
@@ -6553,10 +6755,11 @@ router.get('/reports/schools/:schoolId/sections', authenticate, requireRole('sup
 // Super Admin Student Reports List (School -> Class -> Section -> Search)
 router.get('/reports/schools/:schoolId/students', authenticate, requireRole('super_admin'), async (req: Request, res: Response) => {
   try {
+    const pagination = parseStudentListPagination(req.query.page, req.query.pageSize, res);
+    if (!pagination) return;
+    const { page, pageSize, offset } = pagination;
     const { schoolId } = req.params;
     const { className, section, search } = req.query as { className?: string; section?: string; search?: string };
-    const page = Math.max(1, Number.parseInt(req.query.page as string, 10) || 1);
-    const pageSize = Math.min(100, Math.max(1, Number.parseInt(req.query.pageSize as string, 10) || 50));
 
     const query: any = { role: 'student', schoolId };
 
@@ -6577,7 +6780,7 @@ router.get('/reports/schools/:schoolId/students', authenticate, requireRole('sup
     }
 
     const [students, total] = await Promise.all([
-      UserModel.find(query, { passwordHash: 0 }).sort({ studentName: 1, _id: 1 }).skip((page - 1) * pageSize).limit(pageSize),
+      UserModel.find(query, { passwordHash: 0 }).sort({ studentName: 1, _id: 1 }).skip(offset).limit(pageSize),
       UserModel.countDocuments(query),
     ]);
     return res.json({ students: formatDocs<User>(students), pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) } });
@@ -6850,9 +7053,18 @@ router.get('/reports/students/:studentId', authenticate, async (req: Request, re
 });
 
 // Assessor Manual Scoring and Notes
+const requireAssessmentScorer: express.RequestHandler = (req, res, next) => {
+  if (req.user?.role === 'student') {
+    return res.status(403).json({ error: 'Students cannot score assessments.' });
+  }
+  next();
+};
+
 router.put(
   '/assessments/:assignmentId/questions/:questionId/score',
   authenticate,
+  requireAssessmentScorer,
+  parseJson1MiB,
   async (req: Request, res: Response) => {
     try {
       const { assignmentId, questionId } = req.params;
@@ -6997,7 +7209,7 @@ router.get('/templates', authenticate, requireRole('super_admin'), async (_req: 
 });
 
 // Create a new template
-router.post('/templates', authenticate, requireRole('super_admin'), async (req: Request, res: Response) => {
+router.post('/templates', authenticate, requireRole('super_admin'), parseJson2MiB, async (req: Request, res: Response) => {
   try {
     const {
       name,
@@ -7098,14 +7310,20 @@ router.delete('/templates/:id', authenticate, requireRole('super_admin'), async 
 
 // Fallback error-handling middleware for API router to guarantee JSON error responses
 router.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
+  if (err?.type === 'entity.too.large' || err?.status === 413) {
+    return res.status(413).json({ error: 'Request payload is too large.' });
+  }
+  if (err?.type === 'entity.parse.failed') {
+    return res.status(400).json({ error: 'Invalid JSON request body.' });
+  }
   if (err instanceof multer.MulterError) {
     if (err.code === 'LIMIT_FILE_SIZE') {
-      return res.status(400).json({ error: 'File too large. Maximum file size is 5 MB.' });
+      return res.status(413).json({ error: 'File too large. Maximum file size is 10 MiB.' });
     }
-    return res.status(400).json({ error: `Upload error: ${err.message}` });
+    return res.status(413).json({ error: 'Upload exceeds the allowed file, field, or part limits.' });
   }
   if (err) {
-    return res.status(err.status || 400).json({ error: err.message || 'Request processing failed' });
+    return res.status(err.status || 400).json({ error: err.status >= 500 ? 'Request processing failed.' : 'Invalid request.' });
   }
   _next();
 });

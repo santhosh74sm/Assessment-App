@@ -14,6 +14,14 @@ import {
   stopBackgroundMongoReconnect,
 } from './backend/database.ts';
 import { getJwtSecret, parseCookies } from './backend/middleware/auth.ts';
+import { createRateLimiter } from './backend/middleware/rateLimiter.ts';
+
+const apiIngressRateLimiter = createRateLimiter({
+  prefix: 'api_ingress',
+  windowMs: 60 * 1000,
+  max: 600,
+  message: 'Too many API requests. Please try again shortly.',
+});
 
 async function startServer() {
   const app = express();
@@ -106,7 +114,7 @@ async function startServer() {
       "font-src 'self' https://fonts.gstatic.com data:",
       "img-src 'self' data: blob: https:",
       "connect-src 'self' ws: wss:",
-      "frame-ancestors 'self' https://*.google.com https://*.run.app",
+      "frame-ancestors 'self'",
       "object-src 'none'",
       "base-uri 'self'",
       "form-action 'self'",
@@ -132,7 +140,9 @@ async function startServer() {
     next();
   });
 
-  app.use(express.json());
+  // Limit API traffic using req.ip (and the configured trusted-proxy setting)
+  // before any route-specific JSON parser can buffer a request body.
+  app.use('/api', apiIngressRateLimiter);
 
   // Root and API health check endpoints for Cloud Run / Nginx container probes
   // SEC-LOW-01: Public health endpoints must NOT expose hostnames, ports, URIs, or internal topology
@@ -179,6 +189,12 @@ async function startServer() {
 
   // Database connection error handler: Return clear error if MongoDB Atlas is unavailable
   app.use((err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (err?.type === 'entity.too.large' || err?.status === 413) {
+      return res.status(413).json({ error: 'Request payload is too large.' });
+    }
+    if (err?.type === 'entity.parse.failed') {
+      return res.status(400).json({ error: 'Invalid JSON request body.' });
+    }
     if (
       err?.name === 'MongooseError' ||
       err?.name === 'MongoNetworkError' ||
