@@ -398,6 +398,10 @@ export interface IStudentTestAssignmentDocument extends Document {
   totalTimeTakenSeconds: number;
   questions: QuestionAttemptLog[];
   startedAt?: Date;
+  activeQuestionId?: string | null;
+  activeQuestionStartedAt?: Date | null;
+  activeQuestionDeadlineAt?: Date | null;
+  timerVersion?: number;
   completedAt?: Date;
   lockedAt?: Date;
   createdAt: Date;
@@ -436,6 +440,10 @@ export const StudentTestAssignmentSchema = new Schema<IStudentTestAssignmentDocu
     totalTimeTakenSeconds: { type: Number, default: 0 },
     questions: [{ type: Schema.Types.Mixed }],
     startedAt: { type: Date },
+    activeQuestionId: { type: String },
+    activeQuestionStartedAt: { type: Date },
+    activeQuestionDeadlineAt: { type: Date },
+    timerVersion: { type: Number },
     completedAt: { type: Date },
     lockedAt: { type: Date },
   },

@@ -5192,6 +5192,90 @@ router.put('/published-tests/:publishId', authenticate, requireRole('super_admin
 // 6. STUDENT ASSESSMENT PORTAL & EXECUTION
 // ==========================================
 
+const getQuestionTimeLimitSeconds = (question: any): number | null => {
+  const rawLimit = question?.timeAllowedSeconds ?? question?.timeSeconds;
+  const limit = Number(rawLimit);
+  return Number.isFinite(limit) && limit > 0 ? limit : null;
+};
+
+const getQuestionTimerFields = (question: any, startedAt: Date) => {
+  const timeLimit = getQuestionTimeLimitSeconds(question);
+  return {
+    activeQuestionId: question ? String(question.questionId || question.id || question._id) : null,
+    activeQuestionStartedAt: question ? startedAt : null,
+    activeQuestionDeadlineAt: question && timeLimit != null
+      ? new Date(startedAt.getTime() + timeLimit * 1000)
+      : null,
+  };
+};
+
+const serializeQuestionTimer = (assignment: any, serverNow = new Date()) => {
+  const deadline = assignment.activeQuestionDeadlineAt
+    ? new Date(assignment.activeQuestionDeadlineAt)
+    : null;
+  return {
+    activeQuestionId: assignment.activeQuestionId || null,
+    activeQuestionStartedAt: assignment.activeQuestionStartedAt
+      ? new Date(assignment.activeQuestionStartedAt).toISOString()
+      : null,
+    activeQuestionDeadlineAt: deadline?.toISOString() || null,
+    timerVersion: Number(assignment.timerVersion) || 0,
+    serverNow: serverNow.toISOString(),
+    remainingSeconds: deadline
+      ? Math.max(0, Math.ceil((deadline.getTime() - serverNow.getTime()) / 1000))
+      : null,
+  };
+};
+
+const firstUnansweredQuestionIndex = (questions: any[]) => {
+  const index = questions.findIndex((question) => question.studentAnswer === undefined || question.studentAnswer === null);
+  return index >= 0 ? index : Math.max(0, questions.length - 1);
+};
+
+const expireActiveTimedQuestion = async (assignment: any, expiredAt: Date) => {
+  const activeQuestionId = String(assignment.activeQuestionId || '');
+  const questionIndex = assignment.questions.findIndex((question: any) => String(question.questionId) === activeQuestionId);
+  const question = assignment.questions[questionIndex];
+  const deadline = assignment.activeQuestionDeadlineAt ? new Date(assignment.activeQuestionDeadlineAt) : null;
+  if (
+    questionIndex < 0 ||
+    !deadline ||
+    deadline.getTime() > expiredAt.getTime() ||
+    questionIndex >= assignment.questions.length - 1
+  ) {
+    return { assignment, expiredQuestionId: null as string | null };
+  }
+
+  const nextQuestion = assignment.questions[questionIndex + 1];
+  const nextStartedAt = new Date();
+  const nextTimerFields = getQuestionTimerFields(nextQuestion, nextStartedAt);
+  const version = Number(assignment.timerVersion) || 0;
+  const updated = await StudentTestAssignmentModel.findOneAndUpdate(
+    {
+      _id: assignment._id,
+      status: 'IN_PROGRESS',
+      activeQuestionId,
+      timerVersion: version,
+      activeQuestionDeadlineAt: { $lte: expiredAt },
+    },
+    {
+      $set: {
+        [`questions.${questionIndex}.timeTakenSeconds`]: getQuestionTimeLimitSeconds(question),
+        ...nextTimerFields,
+      },
+      $inc: { timerVersion: 1 },
+    },
+    { new: true }
+  );
+  if (updated) {
+    return { assignment: updated, expiredQuestionId: activeQuestionId };
+  }
+  return {
+    assignment: await StudentTestAssignmentModel.findById(assignment._id) || assignment,
+    expiredQuestionId: null as string | null,
+  };
+};
+
 // Get All Tests Assigned to Current Student
 router.get('/student/tests', authenticate, async (req: Request, res: Response) => {
   try {
@@ -5332,6 +5416,7 @@ router.get('/student/tests', authenticate, async (req: Request, res: Response) =
 // Start or Resume an Assessment
 router.post('/student/tests/:assignmentId/start', authenticate, async (req: Request, res: Response) => {
   try {
+    const requestReceivedAt = new Date();
     if (req.user!.role !== 'student') {
       return res.status(403).json({ error: 'Access denied' });
     }
@@ -5339,7 +5424,7 @@ router.post('/student/tests/:assignmentId/start', authenticate, async (req: Requ
     const { assignmentId } = req.params;
     const studentId = req.user!.studentId || req.user!.username;
 
-    const assignment = await StudentTestAssignmentModel.findById(assignmentId);
+    let assignment = await StudentTestAssignmentModel.findById(assignmentId);
     if (!assignment) return res.status(404).json({ error: 'Test not found' });
     if (assignment.studentId !== studentId) return res.status(403).json({ error: 'Access denied' });
 
@@ -5398,6 +5483,60 @@ router.post('/student/tests/:assignmentId/start', authenticate, async (req: Requ
 
     // Finding 15 Fix: If test is already IN_PROGRESS, allow resuming the same attempt without restarting
     if (assignment.status === 'IN_PROGRESS') {
+      const existingActiveIndex = assignment.questions.findIndex(
+        (question: any) => String(question.questionId) === String(assignment.activeQuestionId)
+      );
+      const existingActiveQuestion = existingActiveIndex >= 0
+        ? assignment.questions[existingActiveIndex]
+        : null;
+      const existingLimit = getQuestionTimeLimitSeconds(existingActiveQuestion);
+      const hasDeadlineConsistentWithQuestion = existingLimit == null
+        ? assignment.activeQuestionDeadlineAt == null
+        : assignment.activeQuestionDeadlineAt != null;
+      const hasTimerMetadata = Boolean(
+        assignment.activeQuestionId &&
+        assignment.activeQuestionStartedAt &&
+        Number(assignment.timerVersion) > 0 &&
+        hasDeadlineConsistentWithQuestion
+      );
+      if (!hasTimerMetadata && assignment.questions.length > 0) {
+        const legacyIndex = firstUnansweredQuestionIndex(assignment.questions);
+        const legacyQuestion = assignment.questions[legacyIndex];
+        const legacyStartedAt = new Date();
+        const legacyTimerFields = getQuestionTimerFields(legacyQuestion, legacyStartedAt);
+        const legacyFilter: Record<string, any> = {
+          _id: assignment._id,
+          status: 'IN_PROGRESS',
+          activeQuestionId: assignment.activeQuestionId ?? { $in: [null] },
+          activeQuestionStartedAt: assignment.activeQuestionStartedAt ?? { $in: [null] },
+          activeQuestionDeadlineAt: assignment.activeQuestionDeadlineAt ?? { $in: [null] },
+          timerVersion: assignment.timerVersion === undefined ? { $exists: false } : assignment.timerVersion,
+        };
+        const initialized = await StudentTestAssignmentModel.findOneAndUpdate(
+          legacyFilter,
+          {
+            $set: { ...legacyTimerFields, timerVersion: 1 },
+          },
+          { new: true }
+        );
+        assignment = initialized || await StudentTestAssignmentModel.findById(assignment._id) || assignment;
+      }
+
+      let expiredQuestionId: string | null = null;
+      const currentIndex = assignment.questions.findIndex(
+        (question: any) => String(question.questionId) === String(assignment.activeQuestionId)
+      );
+      if (
+        currentIndex >= 0 &&
+        currentIndex < assignment.questions.length - 1 &&
+        assignment.activeQuestionDeadlineAt &&
+        new Date(assignment.activeQuestionDeadlineAt).getTime() <= requestReceivedAt.getTime()
+      ) {
+        const expiration = await expireActiveTimedQuestion(assignment, requestReceivedAt);
+        assignment = expiration.assignment;
+        expiredQuestionId = expiration.expiredQuestionId;
+      }
+
       const targetQuestionIds = Array.from(
         new Set(
           (assignment.questions || [])
@@ -5455,6 +5594,8 @@ router.post('/student/tests/:assignmentId/start', authenticate, async (req: Requ
         publishName: assignment.publishName,
         status: assignment.status,
         startedAt: assignment.startedAt,
+        ...serializeQuestionTimer(assignment),
+        expiredQuestionId,
         questions: sanitizedQuestions,
         isResumed: true,
       });
@@ -5495,14 +5636,28 @@ router.post('/student/tests/:assignmentId/start', authenticate, async (req: Requ
       });
     }
 
-    assignment.questions = activeQuestions;
-    assignment.totalQuestions = activeQuestions.length;
-
-    // Set startedAt and status to IN_PROGRESS on initial start (permanently saved in MongoDB Atlas)
-    assignment.status = 'IN_PROGRESS';
-    assignment.exitType = null;
-    assignment.startedAt = new Date();
-    await assignment.save();
+    const startedAt = new Date();
+    const firstQuestion = activeQuestions[0];
+    const timerFields = getQuestionTimerFields(firstQuestion, startedAt);
+    const startedAssignment = await StudentTestAssignmentModel.findOneAndUpdate(
+      { _id: assignment._id, status: 'NOT_STARTED' },
+      {
+        $set: {
+          questions: activeQuestions,
+          totalQuestions: activeQuestions.length,
+          status: 'IN_PROGRESS',
+          exitType: null,
+          startedAt,
+          ...timerFields,
+        },
+        $inc: { timerVersion: 1 },
+      },
+      { new: true }
+    );
+    if (!startedAssignment) {
+      return res.status(409).json({ error: 'This assessment changed while starting. Please refresh and resume it.' });
+    }
+    assignment = startedAssignment;
 
     // Update student status in publish history
     await PublishHistoryModel.updateOne(
@@ -5557,6 +5712,7 @@ router.post('/student/tests/:assignmentId/start', authenticate, async (req: Requ
       publishName: assignment.publishName,
       status: assignment.status,
       startedAt: assignment.startedAt,
+      ...serializeQuestionTimer(assignment),
       questions: sanitizedQuestions,
     });
   } catch (err: any) {
@@ -5735,8 +5891,9 @@ router.post('/student/logout', authenticate, async (req: Request, res: Response)
 // SEC-CRIT-03: No real-time answer correctness leakage and no repeated answer changes
 router.post('/student/tests/:assignmentId/answer', authenticate, answerRateLimiter, requireStudentRole('Access denied'), parseJson1MiB, async (req: Request, res: Response) => {
   try {
+    const requestReceivedAt = new Date();
     const { assignmentId } = req.params;
-    const { questionId, answer, writtenExplanation, timeTakenSeconds } = req.body;
+    const { questionId, answer, writtenExplanation } = req.body;
     const studentId = req.user!.studentId || req.user!.username;
 
     const assignment = await StudentTestAssignmentModel.findById(assignmentId);
@@ -5769,10 +5926,49 @@ router.post('/student/tests/:assignmentId/answer', authenticate, answerRateLimit
       });
     }
 
+    if (assignment.status !== 'IN_PROGRESS') {
+      return res.status(400).json({ error: 'This assessment is not in progress.' });
+    }
+
+    const activeQuestionId = String(assignment.activeQuestionId || '');
+    if (!activeQuestionId || String(questionId) !== activeQuestionId) {
+      return res.status(409).json({
+        error: 'This question is no longer active. Refresh the assessment to continue.',
+        ...serializeQuestionTimer(assignment),
+      });
+    }
+
     const questionIndex = assignment.questions.findIndex((q: QuestionAttemptLog) => q.questionId === questionId);
     if (questionIndex === -1) return res.status(404).json({ error: 'Question not found in this test' });
+    if (questionIndex >= assignment.questions.length - 1) {
+      return res.status(400).json({ error: 'Submit the final question through the assessment submission endpoint.' });
+    }
 
     const qItem: QuestionAttemptLog = assignment.questions[questionIndex];
+    const timeLimit = getQuestionTimeLimitSeconds(qItem);
+    const deadline = assignment.activeQuestionDeadlineAt
+      ? new Date(assignment.activeQuestionDeadlineAt)
+      : null;
+    if ((timeLimit != null && !deadline) || (timeLimit == null && deadline)) {
+      return res.status(409).json({ error: 'The active question timer is inconsistent. Resume the assessment.' });
+    }
+
+    if (deadline && requestReceivedAt.getTime() >= deadline.getTime()) {
+      const expiration = await expireActiveTimedQuestion(assignment, requestReceivedAt);
+      if (!expiration.expiredQuestionId) {
+        return res.status(409).json({
+          error: 'The question timer expired or the assessment changed. Refresh to continue.',
+          ...serializeQuestionTimer(expiration.assignment),
+        });
+      }
+      return res.json({
+        success: true,
+        answerAccepted: false,
+        expired: true,
+        expiredQuestionId: expiration.expiredQuestionId,
+        ...serializeQuestionTimer(expiration.assignment),
+      });
+    }
 
     // SEC-CRIT-03: Once a question answer is accepted, it must not be changed through repeated answer requests
     const alreadyAnswered = qItem.studentAnswer !== undefined && qItem.studentAnswer !== null;
@@ -5786,32 +5982,79 @@ router.post('/student/tests/:assignmentId/answer', authenticate, answerRateLimit
     const hasPoints = qItem.points != null && !isNaN(Number(qItem.points)) && Number(qItem.points) > 0;
     const pointsEarned = (hasCorrectAnswer && isCorrect && hasPoints) ? Number(qItem.points) : 0;
 
-    // Server-side validation and constraint on timeTakenSeconds
-    const qAllowedSeconds = qItem.timeAllowedSeconds != null && Number(qItem.timeAllowedSeconds) > 0 ? Number(qItem.timeAllowedSeconds) : null;
-    const rawTime = Number(timeTakenSeconds);
-    const validTime = isNaN(rawTime) || rawTime < 0 ? 0 : rawTime;
-    const sanitizedTime = qAllowedSeconds != null ? Math.min(validTime, qAllowedSeconds) : validTime;
+    const questionStartedAt = assignment.activeQuestionStartedAt
+      ? new Date(assignment.activeQuestionStartedAt)
+      : null;
+    if (!questionStartedAt || !Number.isFinite(questionStartedAt.getTime())) {
+      return res.status(409).json({ error: 'The active question timer is unavailable. Resume the assessment.' });
+    }
+    const elapsedSeconds = Math.max(1, Math.ceil((requestReceivedAt.getTime() - questionStartedAt.getTime()) / 1000));
+    const sanitizedTime = timeLimit == null ? elapsedSeconds : Math.min(timeLimit, elapsedSeconds);
+    const nextQuestion = assignment.questions[questionIndex + 1];
+    const nextStartedAt = new Date();
+    const nextTimerFields = getQuestionTimerFields(nextQuestion, nextStartedAt);
+    const version = Number(assignment.timerVersion) || 0;
 
-    // Use atomic update to prevent Mongoose document version conflicts
     const updatePayload: Record<string, any> = {
       [`questions.${questionIndex}.studentAnswer`]: answer,
       [`questions.${questionIndex}.isCorrect`]: hasCorrectAnswer ? (isCorrect ?? false) : false,
       [`questions.${questionIndex}.timeTakenSeconds`]: sanitizedTime,
       [`questions.${questionIndex}.earnedPoints`]: pointsEarned,
+      ...nextTimerFields,
     };
     if (writtenExplanation !== undefined) {
       updatePayload[`questions.${questionIndex}.writtenExplanation`] = writtenExplanation != null ? String(writtenExplanation) : '';
     }
 
-    await StudentTestAssignmentModel.findByIdAndUpdate(assignmentId, {
-      $set: updatePayload,
-    });
+    const timerMatch = deadline
+      ? { activeQuestionDeadlineAt: { $gt: requestReceivedAt } }
+      : { activeQuestionDeadlineAt: null };
+    const updatedAssignment = await StudentTestAssignmentModel.findOneAndUpdate(
+      {
+        _id: assignmentId,
+        studentId,
+        status: 'IN_PROGRESS',
+        activeQuestionId,
+        timerVersion: version,
+        ...timerMatch,
+      },
+      {
+        $set: updatePayload,
+        $inc: { timerVersion: 1 },
+      },
+      { new: true }
+    );
+    if (!updatedAssignment) {
+      const latest = await StudentTestAssignmentModel.findById(assignmentId);
+      if (
+        latest?.status === 'IN_PROGRESS' &&
+        latest.activeQuestionId === activeQuestionId &&
+        latest.activeQuestionDeadlineAt &&
+        new Date(latest.activeQuestionDeadlineAt).getTime() <= requestReceivedAt.getTime()
+      ) {
+        const expiration = await expireActiveTimedQuestion(latest, requestReceivedAt);
+        if (expiration.expiredQuestionId) {
+          return res.json({
+            success: true,
+            answerAccepted: false,
+            expired: true,
+            expiredQuestionId: expiration.expiredQuestionId,
+            ...serializeQuestionTimer(expiration.assignment),
+          });
+        }
+      }
+      return res.status(409).json({
+        error: 'The assessment advanced in another session. Refresh to continue.',
+        ...(latest ? serializeQuestionTimer(latest) : {}),
+      });
+    }
 
     // SEC-CRIT-03: Do NOT return isCorrect or earnedPoints immediately to the student
     return res.json({
       success: true,
       questionId,
       timeTakenSeconds: sanitizedTime,
+      ...serializeQuestionTimer(updatedAssignment),
     });
   } catch (err: any) {
     console.error('[Student Answer Error]:', err.message || err);
@@ -5822,6 +6065,7 @@ router.post('/student/tests/:assignmentId/answer', authenticate, answerRateLimit
 // Final Test Submission
 router.post('/student/tests/:assignmentId/submit', authenticate, requireStudentRole('Access denied'), parseJson5MiB, async (req: Request, res: Response) => {
   try {
+    const requestReceivedAt = new Date();
     const { assignmentId } = req.params;
     const studentId = req.user!.studentId || req.user!.username;
 
@@ -5854,6 +6098,39 @@ router.post('/student/tests/:assignmentId/submit', authenticate, requireStudentR
           : 'Assessment ended early and cannot be submitted.',
       });
     }
+
+    if (assignment.status !== 'IN_PROGRESS') {
+      return res.status(400).json({ error: 'This assessment is not in progress.' });
+    }
+
+    const activeQuestionId = String(assignment.activeQuestionId || '');
+    const activeQuestionIndex = assignment.questions.findIndex(
+      (question: QuestionAttemptLog) => String(question.questionId) === activeQuestionId
+    );
+    if (!activeQuestionId || activeQuestionIndex !== assignment.questions.length - 1) {
+      return res.status(409).json({ error: 'The final question is not active. Resume the assessment to continue.' });
+    }
+    const activeQuestion = assignment.questions[activeQuestionIndex];
+    const activeQuestionStartedAt = assignment.activeQuestionStartedAt
+      ? new Date(assignment.activeQuestionStartedAt)
+      : null;
+    if (!activeQuestionStartedAt || !Number.isFinite(activeQuestionStartedAt.getTime())) {
+      return res.status(409).json({ error: 'The final question timer is unavailable. Resume the assessment.' });
+    }
+    const activeQuestionTimeLimit = getQuestionTimeLimitSeconds(activeQuestion);
+    const activeQuestionDeadline = assignment.activeQuestionDeadlineAt
+      ? new Date(assignment.activeQuestionDeadlineAt)
+      : null;
+    if (
+      (activeQuestionTimeLimit != null && !activeQuestionDeadline) ||
+      (activeQuestionTimeLimit == null && activeQuestionDeadline)
+    ) {
+      return res.status(409).json({ error: 'The final question timer is inconsistent. Resume the assessment.' });
+    }
+    const finalQuestionExpired = Boolean(
+      activeQuestionDeadline &&
+      requestReceivedAt.getTime() >= activeQuestionDeadline.getTime()
+    );
 
     // Validate the complete submission before changing the assignment in memory.
     const isPlainObject = (value: unknown): value is Record<string, unknown> => {
@@ -5902,7 +6179,10 @@ router.post('/student/tests/:assignmentId/submit', authenticate, requireStudentR
       const question = questionById.get(questionId);
       if (!question) return invalidSubmission(`Question ${questionId} does not belong to this assessment.`);
 
-      if (typeof timeTakenSeconds !== 'number' || !Number.isFinite(timeTakenSeconds) || timeTakenSeconds < 0 || timeTakenSeconds > maxTimeTakenSeconds) {
+      if (
+        timeTakenSeconds !== undefined &&
+        (typeof timeTakenSeconds !== 'number' || !Number.isFinite(timeTakenSeconds) || timeTakenSeconds < 0 || timeTakenSeconds > maxTimeTakenSeconds)
+      ) {
         return invalidSubmission(`Answer at index ${index} has an invalid timeTakenSeconds value.`);
       }
       if (writtenExplanation !== undefined && (typeof writtenExplanation !== 'string' || writtenExplanation.length > maxTextLength)) {
@@ -5985,22 +6265,60 @@ router.post('/student/tests/:assignmentId/submit', authenticate, requireStudentR
       if (qIdx !== -1) {
         const qItem: QuestionAttemptLog = assignment.questions[qIdx];
         const alreadyAnswered = qItem.studentAnswer !== undefined && qItem.studentAnswer !== null;
-        const answerToUse = alreadyAnswered ? qItem.studentAnswer : ansItem.answer;
-        const timeToUse = alreadyAnswered ? qItem.timeTakenSeconds : Math.max(0, Number(ansItem.timeTakenSeconds) || 0);
+        const isActiveFinalQuestion = qItem.questionId === activeQuestionId;
+        const answerToUse = alreadyAnswered
+          ? qItem.studentAnswer
+          : isActiveFinalQuestion
+            ? (finalQuestionExpired ? null : ansItem.answer)
+            : (qItem.studentAnswer ?? null);
+        const elapsedSeconds = Math.max(
+          1,
+          Math.ceil((requestReceivedAt.getTime() - activeQuestionStartedAt.getTime()) / 1000)
+        );
+        const activeQuestionTimeTaken = activeQuestionTimeLimit == null
+          ? elapsedSeconds
+          : Math.min(activeQuestionTimeLimit, elapsedSeconds);
+        const timeToUse = alreadyAnswered
+          ? qItem.timeTakenSeconds
+          : isActiveFinalQuestion
+            ? activeQuestionTimeTaken
+            : Math.max(0, Number(qItem.timeTakenSeconds) || 0);
 
         const hasCorrectAnswer = hasAutomaticallyScorableAnswer(qItem);
         const isCorrect = evaluateQuestionCorrectness(qItem, answerToUse);
         const hasPoints = qItem.points != null && !isNaN(Number(qItem.points)) && Number(qItem.points) > 0;
         const pointsEarned = (hasCorrectAnswer && isCorrect && hasPoints) ? Number(qItem.points) : 0;
-        const explanationToUse = (ansItem.writtenExplanation !== undefined && ansItem.writtenExplanation !== null)
-          ? String(ansItem.writtenExplanation)
-          : (qItem.writtenExplanation || '');
+        const explanationToUse = isActiveFinalQuestion && finalQuestionExpired
+          ? (qItem.writtenExplanation || '')
+          : (ansItem.writtenExplanation !== undefined && ansItem.writtenExplanation !== null)
+            ? String(ansItem.writtenExplanation)
+            : (qItem.writtenExplanation || '');
 
         assignment.questions[qIdx].studentAnswer = answerToUse;
         assignment.questions[qIdx].writtenExplanation = explanationToUse;
         assignment.questions[qIdx].isCorrect = hasCorrectAnswer ? (isCorrect ?? false) : false;
         assignment.questions[qIdx].timeTakenSeconds = timeToUse;
         assignment.questions[qIdx].earnedPoints = pointsEarned;
+      }
+    }
+
+    const activeFinalAnswerWasProvided = submittedAnswers.some(
+      (submitted) => submitted.questionId === activeQuestionId
+    );
+    if (!activeFinalAnswerWasProvided) {
+      const finalQuestion = assignment.questions[activeQuestionIndex] as QuestionAttemptLog;
+      if (finalQuestion.studentAnswer === undefined || finalQuestion.studentAnswer === null) {
+        const elapsedSeconds = Math.max(
+          1,
+          Math.ceil((requestReceivedAt.getTime() - activeQuestionStartedAt.getTime()) / 1000)
+        );
+        finalQuestion.studentAnswer = null;
+        finalQuestion.writtenExplanation = finalQuestion.writtenExplanation || '';
+        finalQuestion.timeTakenSeconds = activeQuestionTimeLimit == null
+          ? elapsedSeconds
+          : Math.min(activeQuestionTimeLimit, elapsedSeconds);
+        finalQuestion.isCorrect = false;
+        finalQuestion.earnedPoints = 0;
       }
     }
 
@@ -6038,19 +6356,41 @@ router.post('/student/tests/:assignmentId/submit', authenticate, requireStudentR
     // Finding 1 Fix: Check whether THIS specific student was previously incomplete before completing
     const wasPreviouslyIncomplete = assignment.status === 'INCOMPLETE' || assignment.status === 'LOCKED_INCOMPLETE';
 
-    // Atomic direct update in MongoDB Atlas to avoid Mongoose VersionError and parallel save issues
-    await StudentTestAssignmentModel.findByIdAndUpdate(assignmentId, {
-      $set: {
-        questions: assignment.questions,
-        status: 'COMPLETED',
-        completedAt,
-        totalPointsEarned: earnedPointsTotal,
-        correctCount,
-        wrongCount,
-        totalTimeTakenSeconds: totalTime,
-        scoreOutOf100: finalScore,
+    const submitTimerMatch = activeQuestionDeadline
+      ? finalQuestionExpired
+        ? { activeQuestionDeadlineAt: { $lte: requestReceivedAt } }
+        : { activeQuestionDeadlineAt: { $gt: requestReceivedAt } }
+      : { activeQuestionDeadlineAt: null };
+    const completedAssignment = await StudentTestAssignmentModel.findOneAndUpdate(
+      {
+        _id: assignmentId,
+        studentId,
+        status: 'IN_PROGRESS',
+        activeQuestionId,
+        timerVersion: Number(assignment.timerVersion) || 0,
+        ...submitTimerMatch,
       },
-    });
+      {
+        $set: {
+          questions: assignment.questions,
+          status: 'COMPLETED',
+          completedAt,
+          activeQuestionId: null,
+          activeQuestionStartedAt: null,
+          activeQuestionDeadlineAt: null,
+          totalPointsEarned: earnedPointsTotal,
+          correctCount,
+          wrongCount,
+          totalTimeTakenSeconds: totalTime,
+          scoreOutOf100: finalScore,
+        },
+        $inc: { timerVersion: 1 },
+      },
+      { new: true }
+    );
+    if (!completedAssignment) {
+      return res.status(409).json({ error: 'The assessment changed in another session. Refresh to see its latest status.' });
+    }
 
     // Update publish history in Atlas
     try {

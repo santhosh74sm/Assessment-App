@@ -39,8 +39,8 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
 
   // Per-question timer
   const [timeRemaining, setTimeRemaining] = useState<number>(30);
-  const questionStartTimeRef = useRef<number>(Date.now());
   const timerIntervalRef = useRef<any>(null);
+  const timerExpiryTriggeredRef = useRef<string | null>(null);
 
   const [testResult, setTestResult] = useState<any | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -141,36 +141,50 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
     }
   }, [user]);
 
-  // Timer runner for current question
+  // Display the server-authoritative deadline; the backend enforces expiry.
   useEffect(() => {
     if (!activeTest) return;
 
     const currentQ = activeTest.questions[currentQuestionIndex];
     if (!currentQ) return;
 
-    questionStartTimeRef.current = Date.now();
-
     if (timerIntervalRef.current) clearInterval(timerIntervalRef.current);
 
-    // Only run timer if timeAllowedSeconds is explicitly configured (> 0)
     if (currentQ.timeAllowedSeconds != null && currentQ.timeAllowedSeconds > 0) {
-      setTimeRemaining(currentQ.timeAllowedSeconds);
-      timerIntervalRef.current = setInterval(() => {
-        setTimeRemaining((prev) => {
-          if (prev <= 1) {
-            if (timerIntervalRef.current) {
-              clearInterval(timerIntervalRef.current);
-              timerIntervalRef.current = null;
-            }
-            // Timer expired! Execute auto-advance capturing fresh selected answer
-            setTimeout(() => {
-              handleAutoAdvanceOnTimerExpireRef.current();
-            }, 0);
-            return 0;
+      const deadlineMs = activeTest.activeQuestionDeadlineAt
+        ? new Date(activeTest.activeQuestionDeadlineAt).getTime()
+        : NaN;
+      const serverNowMs = activeTest.serverNow
+        ? new Date(activeTest.serverNow).getTime()
+        : NaN;
+      const initialRemainingMs = Number.isFinite(deadlineMs) && Number.isFinite(serverNowMs)
+        ? Math.max(0, deadlineMs - serverNowMs)
+        : 0;
+      const anchor = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const expiryKey = `${activeTest.activeQuestionId}:${activeTest.timerVersion}`;
+
+      const updateCountdown = () => {
+        const currentAnchor = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        const elapsedMs = Math.max(0, currentAnchor - anchor);
+        const remainingMs = Math.max(0, initialRemainingMs - elapsedMs);
+        const nextRemaining = Math.ceil(remainingMs / 1000);
+        setTimeRemaining(nextRemaining);
+        if (remainingMs <= 0) {
+          if (timerIntervalRef.current) {
+            clearInterval(timerIntervalRef.current);
+            timerIntervalRef.current = null;
           }
-          return prev - 1;
-        });
-      }, 1000);
+          if (timerExpiryTriggeredRef.current !== expiryKey) {
+            timerExpiryTriggeredRef.current = expiryKey;
+            setTimeout(() => handleAutoAdvanceOnTimerExpireRef.current(), 0);
+          }
+        }
+      };
+
+      updateCountdown();
+      if (initialRemainingMs > 0) {
+        timerIntervalRef.current = setInterval(updateCountdown, 200);
+      }
     } else {
       setTimeRemaining(0);
     }
@@ -215,7 +229,12 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
           }
         });
       }
-      const startIndex = Math.min(firstUnansweredIdx, Math.max(0, (testData.questions?.length || 1) - 1));
+      const serverActiveIndex = testData.questions?.findIndex(
+        (q: any) => String(q.questionId) === String(testData.activeQuestionId)
+      ) ?? -1;
+      const startIndex = serverActiveIndex >= 0
+        ? serverActiveIndex
+        : Math.min(firstUnansweredIdx, Math.max(0, (testData.questions?.length || 1) - 1));
       const firstQ = testData.questions?.[startIndex];
       const isFirstQRanking = Boolean(
         firstQ?.isRanking ||
@@ -233,6 +252,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
 
       setActiveTest(testData);
       activeTestRef.current = testData;
+      timerExpiryTriggeredRef.current = null;
       setCurrentQuestionIndex(startIndex);
       currentQuestionIndexRef.current = startIndex;
       setAnswersMap(initialAnswers);
@@ -303,11 +323,6 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
     const currentQ = test.questions[qIndex];
     if (!currentQ) return;
 
-    const elapsedSeconds = Math.max(1, Math.round((Date.now() - questionStartTimeRef.current) / 1000));
-    const timeSpent = (currentQ.timeAllowedSeconds != null && currentQ.timeAllowedSeconds > 0)
-      ? Math.min(currentQ.timeAllowedSeconds, elapsedSeconds)
-      : elapsedSeconds;
-
     const answerToRecord = answer !== undefined ? answer : currentSelectedAnswerRef.current;
     const explanationToRecord = currentWrittenExplanationRef.current || '';
     const updatedAnswers: Record<string, { answer: any; writtenExplanation?: string; timeTaken: number }> = {
@@ -315,7 +330,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
       [currentQ.questionId]: {
         answer: answerToRecord,
         writtenExplanation: explanationToRecord,
-        timeTaken: timeSpent || 1,
+        timeTaken: Number(currentQ.timeTakenSeconds) || 0,
       },
     };
     answersMapRef.current = updatedAnswers;
@@ -343,7 +358,6 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
               questionId: currentQ.questionId,
               answer: answerToRecord,
               writtenExplanation: explanationToRecord,
-              timeTakenSeconds: timeSpent || 1,
             }),
             signal: controller.signal,
           });
@@ -351,9 +365,67 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
           throw new Error(answerSaveFailureMessage);
         }
 
+        const responseData = await response.json().catch(() => ({}));
+        if (response.status === 409) {
+          await handleStartTest(testId);
+          return;
+        }
         if (!response.ok) {
           throw new Error(answerSaveFailureMessage);
         }
+        const expired = responseData.expired === true;
+        if (expired) {
+          const timedOutAnswers = {
+            ...answersMapRef.current,
+            [currentQ.questionId]: {
+              answer: null,
+              writtenExplanation: '',
+              timeTaken: Number(currentQ.timeAllowedSeconds) || 0,
+            },
+          };
+          answersMapRef.current = timedOutAnswers;
+          setAnswersMap(timedOutAnswers);
+        }
+
+        const nextIndex = test.questions.findIndex(
+          (question: any) => String(question.questionId) === String(responseData.activeQuestionId)
+        );
+        if (nextIndex < 0) {
+          throw new Error('The next question could not be restored. Please resume the assessment.');
+        }
+
+        const nextTestState = {
+          ...test,
+          activeQuestionId: responseData.activeQuestionId,
+          activeQuestionStartedAt: responseData.activeQuestionStartedAt,
+          activeQuestionDeadlineAt: responseData.activeQuestionDeadlineAt,
+          timerVersion: responseData.timerVersion,
+          serverNow: responseData.serverNow,
+          remainingSeconds: responseData.remainingSeconds,
+        };
+        activeTestRef.current = nextTestState;
+        setActiveTest(nextTestState);
+        currentQuestionIndexRef.current = nextIndex;
+        setCurrentQuestionIndex(nextIndex);
+
+        const nextQ = test.questions[nextIndex];
+        const isNextQRanking = Boolean(
+          nextQ?.isRanking ||
+          nextQ?.isRankingQuestion ||
+          String(nextQ?.questionType || '').toLowerCase() === 'ranking'
+        );
+        const nextAns =
+          answersMapRef.current[nextQ?.questionId]?.answer ??
+          (isNextQRanking
+            ? (Array.isArray(nextQ?.options) ? nextQ.options.map((opt: string, i: number) => ({ id: `stmt-${i}`, text: opt, rank: i + 1 })) : [])
+            : (nextQ?.answerType === 'multiple' ? [] : null));
+        const nextExplanation =
+          answersMapRef.current[nextQ?.questionId]?.writtenExplanation ??
+          (nextQ?.writtenExplanation || '');
+        currentSelectedAnswerRef.current = nextAns;
+        setCurrentSelectedAnswer(nextAns);
+        currentWrittenExplanationRef.current = nextExplanation;
+        setCurrentWrittenExplanation(nextExplanation);
       })();
       pendingAnswerSavesRef.current.add(saveOperation);
 
@@ -374,27 +446,6 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
       answerSaveFailedRef.current = false;
       setAnswerSaveFailed(false);
 
-      const nextIndex = qIndex + 1;
-      currentQuestionIndexRef.current = nextIndex;
-      setCurrentQuestionIndex(nextIndex);
-      const nextQ = test.questions[nextIndex];
-      const isNextQRanking = Boolean(
-        nextQ?.isRanking ||
-        nextQ?.isRankingQuestion ||
-        String(nextQ?.questionType || '').toLowerCase() === 'ranking'
-      );
-      const nextAns =
-        updatedAnswers[nextQ?.questionId]?.answer ??
-        (isNextQRanking
-          ? (Array.isArray(nextQ?.options) ? nextQ.options.map((opt: string, i: number) => ({ id: `stmt-${i}`, text: opt, rank: i + 1 })) : [])
-          : (nextQ?.answerType === 'multiple' ? [] : null));
-      const nextExplanation =
-        updatedAnswers[nextQ?.questionId]?.writtenExplanation ??
-        (nextQ?.writtenExplanation || '');
-      currentSelectedAnswerRef.current = nextAns;
-      setCurrentSelectedAnswer(nextAns);
-      currentWrittenExplanationRef.current = nextExplanation;
-      setCurrentWrittenExplanation(nextExplanation);
     } else {
       // Last question completed -> submit test
       submitFullTest(updatedAnswers);
@@ -425,7 +476,6 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
         questionId: q.questionId,
         answer: entry?.answer !== undefined ? entry.answer : (q.studentAnswer ?? null),
         writtenExplanation: entry?.writtenExplanation !== undefined ? entry.writtenExplanation : (q.writtenExplanation || ''),
-        timeTakenSeconds: Math.max(0, Number(entry?.timeTaken ?? q.timeTakenSeconds) || 0),
       };
     });
 
