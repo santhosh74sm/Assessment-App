@@ -1,71 +1,107 @@
-# System Architecture & Technical Design
+# System Architecture
 
-## 1. High-Level Architecture
+## Application at a glance
 
-```
-+-----------------------------------------------------------------------------------+
-|                                  Client Layers                                    |
-|   +------------------------------------+    +---------------------------------+   |
-|   |    Flutter Web / PWA               |    |    Flutter Android App          |   |
-|   |    (Flame Game/Puzzle Engine)      |    |    (Flame Game/Puzzle Engine)   |   |
-|   +------------------------------------+    +---------------------------------+   |
-+------------------------------------------+----------------------------------------+
-                                           | HTTPS / REST API (JWT)
-                                           v
-+-----------------------------------------------------------------------------------+
-|                             Node.js + Express REST API                            |
-|  +-----------------------------------------------------------------------------+  |
-|  | Middleware: Auth (JWT verification), Role Enforcement (SuperAdmin, Admin,   |  |
-|  |             Student), Forced Password Change Guard, School Tenant Isolation |  |
-|  +-----------------------------------------------------------------------------+  |
-|  | Core Controllers & Services:                                                |  |
-|  | - Auth & User Service (Bcrypt, JWT, First-login forced change)              |  |
-|  | - School & Tenant Management Service                                        |  |
-|  | - Question Bank & Groups Manager                                            |  |
-|  | - Publishing Engine (Selected vs. Random)                                   |  |
-|  | - Rule-Based Adaptive Question Engine (Performance history & repetition)    |  |
-|  | - Attempt State Machine (Start, Answer, Auto-expire, Lock, Complete)          |  |
-|  | - Scoring & Points Aggregator (100-point base scale)                        |  |
-|  | - Publish History & Auditing Logger                                         |  |
-|  | - Reporting & Analytics Query Service (School, class, student timeline)    |  |
-|  +-----------------------------------------------------------------------------+  |
-+------------------------------------------+----------------------------------------+
-                                           | Mongoose ODM
-                                           v
-+-----------------------------------------------------------------------------------+
-|                              MongoDB Atlas Database                               |
-| Collections:                                                                      |
-| - users (SuperAdmin, SchoolAdmin, Student with credentials & forcePasswordChange) |
-| - schools (Name, Code, Timestamp)                                                |
-| - questionGroups (Name, Description)                                              |
-| - questions (Group, Difficulty, Type, Content, AnswerData, TimeSec, Points)       |
-| - publishedTests (Name, Mode, Targets, Start/End Window, QuestionList, Shuffle)  |
-| - studentTestAssignments (Recipient, Status: NOT_STARTED, IN_PROGRESS, etc.)     |
-| - testAttempts (Answers, TimeTaken, QuestionResults, Score, Status)               |
-| - publishHistory (Immutable audit snapshots)                                      |
-+-----------------------------------------------------------------------------------+
+The checked-in browser application uses React, TypeScript, and Vite. An Express server provides the `/api` HTTP API, connects to MongoDB through Mongoose, and serves the frontend. In development, Express runs Vite in middleware mode; after a build, it serves the frontend from `dist/` when running in production mode.
+
+```text
+Browser
+  │
+  ├── React + TypeScript UI
+  │     index.html → src/main.tsx → src/App.tsx
+  │
+  └── HTTP requests to /api
+          │
+          ▼
+      Express server (server.ts)
+          ├── API router (backend/routes.ts)
+          ├── Middleware and backend services (backend/)
+          └── Mongoose models (database/models.ts)
+                    │
+                    ▼
+                 MongoDB
 ```
 
-## 2. Directory Layout
-```
+The API is implemented as HTTP routes and is not tied in its route definitions to a specific UI framework. The checked-in client is React. Older documentation mentions Flutter Web and Android, but this repository does not include Flutter source or build configuration; that does not determine whether a Flutter client is maintained or supported elsewhere.
+
+## Responsibilities
+
+### Frontend
+
+- `index.html` is the Vite HTML entry and loads `src/main.tsx`.
+- `src/main.tsx` mounts the React app; `src/App.tsx` manages the application shell, session flow, and role-based portal selection.
+- `src/components/` contains the Super Admin and School Admin dashboards, Student portal, publishing and question-bank interfaces, previews, reports, and shared interface components.
+- `src/context/` contains React context, and `src/utils/` contains frontend utilities.
+- The browser UI calls the backend API using `/api` paths.
+
+### Backend
+
+- `server.ts` configures Express, security and rate-limit middleware, static file serving, API mounting, and Vite integration in development.
+- `backend/routes.ts` defines the API router. Authentication and role checks are supported by `backend/middleware/`; reusable backend behavior is in `backend/services/`.
+- `backend/database.ts` manages the MongoDB connection. `database/models.ts` defines the Mongoose models and schemas.
+- In production mode, `server.ts` serves the built frontend from `dist/` as well as the API.
+
+### Database and scripts
+
+- `database/models.ts` defines persisted application entities, including users, schools, questions, assessments, assignments, sessions, history, and templates.
+- `scripts/provision-mongodb-indexes.ts` is invoked by the `db:provision-indexes` package script to provision MongoDB indexes.
+
+## Repository layout
+
+```text
 project-root/
-|-- backend/
-|   |-- config/          # DB connection, env config
-|   |-- controllers/     # Route handlers
-|   |-- middleware/      # Auth, RBAC, tenant isolation
-|   |-- models/          # MongoDB / Mongoose schemas
-|   |-- routes/          # Express route definitions
-|   |-- services/        # Rule engine, scoring, publish logic
-|   `-- server.ts        # Express entry point
-|-- frontend/
-|   |-- lib/             # Flutter architecture (models, providers, screens, widgets)
-|   |-- flame/           # Flame puzzle components & mini-game canvases
-|   |-- web/             # Flutter Web shell
-|   `-- android/         # Flutter Android project config
-|-- database/
-|   `-- schema.ts        # Database schema definitions & indexing
-|-- docs/
-|   |-- requirements.md
-|   `-- architecture.md
-`-- README.md
+├── backend/
+│   ├── middleware/
+│   │   ├── auth.ts
+│   │   └── rateLimiter.ts
+│   ├── services/
+│   │   ├── authSessions.ts
+│   │   ├── questionScoring.ts
+│   │   ├── randomEngine.ts
+│   │   ├── s3Service.ts
+│   │   ├── sharedStore.ts
+│   │   └── studentQuestionSerializer.ts
+│   ├── database.ts
+│   ├── routes.ts
+│   └── types.ts
+├── database/
+│   └── models.ts
+├── docs/
+│   ├── architecture.md
+│   ├── requirements.md
+│   └── FLUTTER_BACKEND_SETUP.md
+├── public/
+├── scripts/
+│   └── provision-mongodb-indexes.ts
+├── src/
+│   ├── components/
+│   ├── context/
+│   ├── utils/
+│   ├── App.tsx
+│   ├── index.css
+│   ├── main.tsx
+│   └── types.ts
+├── index.html
+├── server.ts
+├── package.json
+├── tsconfig.json
+└── vite.config.ts
 ```
+
+## Development and build flow
+
+The commands below match the scripts in the root `package.json`:
+
+| Command | Script behavior |
+| --- | --- |
+| `npm run dev` | Runs `tsx server.ts`. The server starts Express and attaches Vite middleware for the frontend. |
+| `npm run build` | Runs `vite build`, then bundles `server.ts` with esbuild to `dist/server.js`. |
+| `npm start` | Runs `node dist/server.js`. Build first so the bundled server and frontend output exist. |
+| `npm run preview` | Runs `vite preview` for the built frontend. |
+| `npm run db:provision-indexes` | Runs `tsx scripts/provision-mongodb-indexes.ts`. |
+
+The production-serving branch in `server.ts` requires `dist/index.html`, `NODE_ENV` to be `production`, and the process not to be running as the `dev` npm script. The production start command is therefore intended to follow `npm run build`.
+
+## Client and platform scope
+
+The current repository contains the React/Vite web client and the Express API. The API uses HTTP routes and can be called by a compatible client, but this repository alone cannot confirm support status for a separately maintained Flutter Web or Android client. `docs/FLUTTER_BACKEND_SETUP.md` contains Flutter-oriented setup guidance; its presence is historical documentation evidence, not proof of current external support status.

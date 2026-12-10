@@ -1,6 +1,6 @@
 import mongoose, { Schema } from 'mongoose';
 import type { Document } from 'mongoose';
-import type { QuestionAttemptLog, QuestionImage } from '../src/types.ts';
+import type { QuestionAttemptLog, QuestionImage } from '../shared/types/question.ts';
 
 // ==========================================
 // 1. USER SCHEMA & MODEL
