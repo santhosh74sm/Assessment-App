@@ -2,11 +2,29 @@ import mongoose from 'mongoose';
 import { AuthSessionModel, UserModel } from '../database/models.ts';
 import bcrypt from 'bcryptjs';
 
-// CRITICAL: fail fast, do not hang on buffered commands when MongoDB is not connected
+// Fail fast rather than buffering commands while MongoDB is unavailable.
 mongoose.set('bufferCommands', false);
 
-export function getTargetDatabaseName(): string {
-  return (process.env.MONGO_DB_NAME || 'puzzles_assessment_dev').trim();
+export const REQUIRED_DATABASE_NAME = 'puzzles_assessment_dev' as const;
+
+export class DatabaseConfigurationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'DatabaseConfigurationError';
+  }
+}
+
+const MONGO_URI_PATTERN = /^mongodb(?:\+srv)?:\/\/[^/?#]+(?:\/[^?#]*)?(?:\?[^#]*)?$/i;
+
+/** Return the sole supported database, rejecting any legacy override that disagrees. */
+export function getTargetDatabaseName(): typeof REQUIRED_DATABASE_NAME {
+  const configuredName = process.env.MONGO_DB_NAME?.trim();
+  if (configuredName && configuredName !== REQUIRED_DATABASE_NAME) {
+    throw new DatabaseConfigurationError(
+      `MONGO_DB_NAME must be ${REQUIRED_DATABASE_NAME}; refusing to select another database.`
+    );
+  }
+  return REQUIRED_DATABASE_NAME;
 }
 
 export function sanitizeMongoUri(raw?: string): string {
@@ -21,103 +39,118 @@ export function sanitizeMongoUri(raw?: string): string {
   return uri;
 }
 
+/** Read only MONGO_URI. Errors intentionally omit the URI, host, and credentials. */
 export function resolveMongoUri(): string {
-  const candidates = [
-    sanitizeMongoUri(process.env.MONGO_URI),
-    sanitizeMongoUri(process.env.MONGODB_URI),
-  ].filter(Boolean);
-
-  const validCandidate = candidates.find(
-    (c) =>
-      (c.startsWith('mongodb://') || c.startsWith('mongodb+srv://')) &&
-      !c.includes('<db_password>') &&
-      !c.includes('<password>')
-  );
-
-  return validCandidate || candidates[0] || '';
-}
-
-export function buildTargetUri(baseUri: string, targetDb: string): string {
-  let finalUri = baseUri;
-  if (finalUri.includes('/?')) {
-    finalUri = finalUri.replace(/\/[^/?]*\?/, `/${targetDb}?`);
-  } else if (finalUri.endsWith('/')) {
-    finalUri = finalUri + targetDb;
-  } else {
-    const parts = finalUri.split('?');
-    const basePath = parts[0];
-    const lastSlashIdx = basePath.lastIndexOf('/');
-    const queryString = parts[1] ? `?${parts[1]}` : '';
-    if (lastSlashIdx > 0 && !basePath.slice(lastSlashIdx + 1).includes(':')) {
-      finalUri = `${basePath.substring(0, lastSlashIdx)}/${targetDb}${queryString}`;
-    } else {
-      finalUri = `${basePath}/${targetDb}${queryString}`;
-    }
+  const uri = sanitizeMongoUri(process.env.MONGO_URI);
+  if (!uri) return '';
+  if (
+    !MONGO_URI_PATTERN.test(uri) ||
+    /[\s\u0000-\u001f]/.test(uri) ||
+    uri.includes('<db_password>') ||
+    uri.includes('<password>')
+  ) {
+    throw new DatabaseConfigurationError(
+      'MONGO_URI is invalid or incomplete. Use a valid mongodb:// or mongodb+srv:// URI.'
+    );
   }
-  return finalUri;
+  return uri;
 }
 
-export async function connectMongoDB(): Promise<{ isConnected: boolean; dbName: string }> {
+/** Validate any URI path, then force the connection URI to the sole supported database. */
+export function buildTargetUri(baseUri: string): string {
+  const uri = sanitizeMongoUri(baseUri);
+  if (!MONGO_URI_PATTERN.test(uri) || /[\s\u0000-\u001f]/.test(uri)) {
+    throw new DatabaseConfigurationError(
+      'MONGO_URI is invalid. Use a valid mongodb:// or mongodb+srv:// URI.'
+    );
+  }
+
+  const parts = uri.match(/^(mongodb(?:\+srv)?:\/\/[^/?#]+)(\/[^?#]*)?(\?[^#]*)?$/i);
+  if (!parts) {
+    throw new DatabaseConfigurationError(
+      'MONGO_URI is invalid. Use a valid mongodb:// or mongodb+srv:// URI.'
+    );
+  }
+  const uriDatabaseName = parts[2]?.slice(1) || '';
+  if (uriDatabaseName && uriDatabaseName !== REQUIRED_DATABASE_NAME) {
+    throw new DatabaseConfigurationError(
+      `MONGO_URI names a database other than ${REQUIRED_DATABASE_NAME}; refusing to connect.`
+    );
+  }
+  return `${parts[1]}/${REQUIRED_DATABASE_NAME}${parts[3] || ''}`;
+}
+
+function databaseErrorCode(error: any): string {
+  return typeof error?.code === 'string' || typeof error?.code === 'number'
+    ? ` (code ${error.code})`
+    : '';
+}
+
+async function disconnectSilently(): Promise<void> {
   try {
-    const rawUri = resolveMongoUri();
+    if (mongoose.connection.readyState !== 0) await mongoose.disconnect();
+  } catch {
+    // Never log a driver error that could contain connection details.
+  }
+}
 
-    if (!rawUri || (!rawUri.startsWith('mongodb://') && !rawUri.startsWith('mongodb+srv://'))) {
-      console.warn(
-        '[Database] Notice: No valid MONGO_URI or MONGODB_URI configured. Operating in offline/preview mode.'
-      );
-      return { isConnected: false, dbName: 'none' };
-    }
+function assertConnectedToRequiredDatabase(): void {
+  const actualName = mongoose.connection.name;
+  if (mongoose.connection.readyState !== 1 || actualName !== REQUIRED_DATABASE_NAME) {
+    throw new DatabaseConfigurationError(
+      `Database provisioning requires an active connection to ${REQUIRED_DATABASE_NAME}.`
+    );
+  }
+}
 
-    const targetDb = getTargetDatabaseName();
+/** Connect only to the fixed target. Provisioning is deliberately not part of connection. */
+export async function connectMongoDB(): Promise<{ isConnected: boolean; dbName: string }> {
+  const targetDb = getTargetDatabaseName();
+  const rawUri = resolveMongoUri();
 
-    // Build final URI ensuring target database is applied
-    const finalUri = buildTargetUri(rawUri, targetDb);
+  if (!rawUri) {
+    console.warn(`[Database] MONGO_URI is not configured. Offline mode; permitted target remains ${targetDb}.`);
+    return { isConnected: false, dbName: 'none' };
+  }
 
-    console.log(`[Database] Connecting to configured MongoDB deployment (target database: ${targetDb}).`);
-
+  const finalUri = buildTargetUri(rawUri);
+  try {
     await mongoose.connect(finalUri, {
       dbName: targetDb,
       serverSelectionTimeoutMS: 8000,
       connectTimeoutMS: 10000,
       socketTimeoutMS: 45000,
-      autoIndex: process.env.NODE_ENV !== 'production',
+      autoIndex: false,
+      autoCreate: false,
     });
 
     const connectedDbName = mongoose.connection.name;
+    if (connectedDbName !== targetDb) {
+      await disconnectSilently();
+      throw new DatabaseConfigurationError(
+        `Connected database did not match the required target ${targetDb}; connection was closed.`
+      );
+    }
 
-    console.log(`[Database] Successfully connected to dedicated database: ${connectedDbName}`);
+    console.log(`[Database] Connection verified for permitted database: ${targetDb}.`);
+    return { isConnected: true, dbName: targetDb };
+  } catch (error: any) {
+    if (error instanceof DatabaseConfigurationError) throw error;
 
-    // Ensure required collection and schema structures exist in the database without inserting sample data
-    await ensureCollectionStructures();
-
-    await ensureInitialSuperAdmin();
-
-    return { isConnected: true, dbName: connectedDbName };
-  } catch (err: any) {
-    const errorName = typeof err?.name === 'string' ? err.name : 'UnknownError';
-    const errorCode = typeof err?.code === 'string' || typeof err?.code === 'number' ? `, code: ${err.code}` : '';
-    console.warn(`[Database] MongoDB connection notice (${errorName}${errorCode}):`, err.message || err);
-    try {
-      if (mongoose.connection.readyState !== 0) {
-        await mongoose.disconnect();
-      }
-    } catch (_) {}
+    const errorName = typeof error?.name === 'string' ? error.name : 'UnknownError';
+    console.warn(`[Database] Connection unavailable (${errorName}${databaseErrorCode(error)}).`);
+    await disconnectSilently();
     return { isConnected: false, dbName: 'none' };
   }
 }
 
-/**
- * Ensures all required collections exist in the dedicated database puzzles_assessment_dev
- * but DOES NOT insert any demo, sample, or seed data. All collections remain clean for real production entry.
- */
-export async function ensureCollectionStructures() {
+/** Explicit provisioning only: create missing collections and provision critical indexes. */
+export async function ensureCollectionStructures(): Promise<void> {
+  assertConnectedToRequiredDatabase();
   const db = mongoose.connection.db;
-  if (!db) {
-    console.warn('[Database] Mongoose database object not available');
-    return;
-  }
+  if (!db) throw new Error('MongoDB database handle is unavailable for provisioning.');
 
-  const existingCollections = (await db.listCollections().toArray()).map((c) => c.name);
+  const existingCollections = new Set((await db.listCollections().toArray()).map((collection) => collection.name));
   const requiredCollections = [
     'users',
     'schools',
@@ -130,37 +163,27 @@ export async function ensureCollectionStructures() {
     'authsessions',
   ];
 
-  for (const coll of requiredCollections) {
-    if (!existingCollections.includes(coll)) {
-      try {
-        await db.createCollection(coll);
-        console.log(`[Database] Verified empty collection '${coll}' in puzzles_assessment_dev`);
-      } catch (err: any) {
-        // collection already exists
-      }
+  for (const collectionName of requiredCollections) {
+    if (existingCollections.has(collectionName)) continue;
+    try {
+      await db.createCollection(collectionName);
+      console.log(`[Database Provisioning] Created collection '${collectionName}' in ${REQUIRED_DATABASE_NAME}.`);
+    } catch (error: any) {
+      // Another explicit provisioner may have created it after listCollections.
+      if (error?.code !== 48) throw new Error(`Could not create collection '${collectionName}'.`);
     }
   }
 
-  try {
-    await UserModel.createIndexes();
-    console.log('[Database] Verified UserModel compound unique indexes in puzzles_assessment_dev');
-  } catch (err: any) {
-    console.warn('[Database] UserModel createIndexes notice:', err.message);
-  }
-
-  // Authentication session indexes are security-critical. Do not continue startup
-  // with missing uniqueness or expiry guarantees.
+  await UserModel.createIndexes();
+  console.log(`[Database Provisioning] User indexes provisioned in ${REQUIRED_DATABASE_NAME}.`);
   await AuthSessionModel.createIndexes();
-  console.log('[Database] Verified AuthSession unique and expiry indexes.');
-
-  console.log('[Database] puzzles_assessment_dev collections verified ready with zero sample data.');
+  console.log(`[Database Provisioning] Authentication-session indexes provisioned in ${REQUIRED_DATABASE_NAME}.`);
+  console.log(`[Database Provisioning] Collection and critical-index provisioning completed for ${REQUIRED_DATABASE_NAME}.`);
 }
 
-/**
- * Ensures ONLY the designated initial Super Admin ('san') exists if no Super Admin is registered.
- * Enforces mustChangePassword: true. No other credentials (admin, Rolecall, etc.) or demo entities are added.
- */
-export async function ensureInitialSuperAdmin() {
+/** Explicit provisioning only. Existing administrator accounts and credentials are preserved. */
+export async function ensureInitialSuperAdmin(): Promise<void> {
+  assertConnectedToRequiredDatabase();
   try {
     const existingSuperAdmin = await UserModel.findOne({
       $or: [{ role: 'super_admin' }, { username: 'san' }],
@@ -168,7 +191,6 @@ export async function ensureInitialSuperAdmin() {
     if (!existingSuperAdmin) {
       const username = 'san';
       const password = 'san';
-      // SEC-04: Asynchronous non-blocking password hashing
       const salt = await bcrypt.genSalt(10);
       const passwordHash = await bcrypt.hash(password, salt);
 
@@ -178,18 +200,18 @@ export async function ensureInitialSuperAdmin() {
         passwordHash,
         mustChangePassword: true,
       });
-
-      console.log(`[Database] Initial Super Admin 'san' initialized in Atlas puzzles_assessment_dev with mustChangePassword: true.`);
+      console.log(`[Database Provisioning] Initial administrator created in ${REQUIRED_DATABASE_NAME}.`);
     } else {
-      console.log(`[Database] Verified existing Super Admin '${existingSuperAdmin.username}' in Atlas (mustChangePassword: ${existingSuperAdmin.mustChangePassword}). Existing credentials preserved.`);
+      console.log(`[Database Provisioning] Existing administrator account found in ${REQUIRED_DATABASE_NAME}; credentials preserved.`);
     }
-  } catch (err: any) {
-    console.error('[Database] Failed to verify/initialize initial Super Admin:', err.message);
+  } catch {
+    console.error(`[Database Provisioning] Administrator provisioning failed for ${REQUIRED_DATABASE_NAME}; details withheld.`);
+    throw new Error('Initial administrator provisioning failed.');
   }
 }
 
 export function isMongoReady(): boolean {
-  return mongoose.connection.readyState === 1;
+  return mongoose.connection.readyState === 1 && mongoose.connection.name === REQUIRED_DATABASE_NAME;
 }
 
 let hasRegisteredListeners = false;
@@ -198,13 +220,19 @@ export function registerConnectionListeners(): void {
   hasRegisteredListeners = true;
 
   mongoose.connection.on('disconnected', () => {
-    console.warn('[Database] Notice: MongoDB connection lost. Database operating in offline/preview mode.');
+    console.warn(`[Database] Connection to ${REQUIRED_DATABASE_NAME} lost.`);
   });
   mongoose.connection.on('reconnected', () => {
-    console.log('[Database] MongoDB connection re-established.');
+    if (mongoose.connection.name === REQUIRED_DATABASE_NAME) {
+      console.log(`[Database] Connection re-established for ${REQUIRED_DATABASE_NAME}.`);
+    } else {
+      void disconnectSilently();
+      console.error(`[Database] Reconnection target mismatch; connection closed. Required target: ${REQUIRED_DATABASE_NAME}.`);
+    }
   });
-  mongoose.connection.on('error', (err: any) => {
-    console.warn('[Database] MongoDB connection event notice:', err?.message || err);
+  mongoose.connection.on('error', (error: any) => {
+    const errorName = typeof error?.name === 'string' ? error.name : 'UnknownError';
+    console.warn(`[Database] Connection event error (${errorName}${databaseErrorCode(error)}); details withheld.`);
   });
 }
 
@@ -212,21 +240,21 @@ let reconnectTimer: NodeJS.Timeout | null = null;
 export function startBackgroundMongoReconnect(intervalMs = 15000): void {
   if (reconnectTimer) return;
   reconnectTimer = setInterval(async () => {
-    if (mongoose.connection.readyState === 0) {
-      console.log('[Database] Attempting background MongoDB reconnection...');
-      const res = await connectMongoDB();
-      if (res.isConnected) {
-        console.log(`[Database] Background reconnection successful (database: ${res.dbName}).`);
-        if (reconnectTimer) {
-          clearInterval(reconnectTimer);
-          reconnectTimer = null;
-        }
+    if (mongoose.connection.readyState !== 0) return;
+    console.log(`[Database] Retrying connection to permitted database ${REQUIRED_DATABASE_NAME}.`);
+    try {
+      const result = await connectMongoDB();
+      if (result.isConnected) {
+        console.log(`[Database] Reconnection verified for ${REQUIRED_DATABASE_NAME}.`);
+        stopBackgroundMongoReconnect();
       }
+    } catch (error: any) {
+      const errorName = typeof error?.name === 'string' ? error.name : 'UnknownError';
+      console.error(`[Database] Reconnection stopped (${errorName}); required target is ${REQUIRED_DATABASE_NAME}.`);
+      stopBackgroundMongoReconnect();
     }
   }, intervalMs);
-  if (reconnectTimer.unref) {
-    reconnectTimer.unref();
-  }
+  if (reconnectTimer.unref) reconnectTimer.unref();
 }
 
 export function stopBackgroundMongoReconnect(): void {
@@ -237,7 +265,7 @@ export function stopBackgroundMongoReconnect(): void {
 }
 
 export function getMongoConnectionInfo() {
-  const isConnected = mongoose.connection.readyState === 1;
+  const isConnected = isMongoReady();
   return {
     isConnected,
     readyState: mongoose.connection.readyState,
@@ -247,7 +275,5 @@ export function getMongoConnectionInfo() {
 
 export async function closeMongoDB(): Promise<void> {
   stopBackgroundMongoReconnect();
-  if (mongoose.connection.readyState !== 0) {
-    await mongoose.disconnect();
-  }
+  await disconnectSilently();
 }

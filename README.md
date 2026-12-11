@@ -58,6 +58,22 @@ npm start
 
 `npm run preview` runs Vite's frontend preview command. The production start script is `npm start`, which runs the bundled Express server. The optional `npm run db:provision-indexes` script runs `scripts/provision-mongodb-indexes.ts`.
 
+## Database configuration
+
+`puzzles_assessment_dev` is the only database supported by this application. Set the MongoDB connection URI with `MONGO_URI`; the application forces the URI path and Mongoose database option to `puzzles_assessment_dev`. `MONGODB_URI` is not supported. A legacy `MONGO_DB_NAME` value is accepted only when it exactly matches the required database; a different value stops startup before connecting. Keep connection credentials in the private `.env` file and out of logs.
+
+Normal server startup and background reconnection only connect to the required database. They do not create collections, create indexes, or create the initial administrator. Those operations are explicit and are not run automatically:
+
+```bash
+# Provisions missing collections, critical indexes, and the initial administrator if absent.
+npm run db:provision
+
+# Provisions declared indexes for all application models.
+npm run db:provision-indexes
+```
+
+These commands connect to `puzzles_assessment_dev` and can write database structures or, for the full provisioning command, create an initial administrator if one is absent. Run them only when provisioning is intentionally required.
+
 ## Roles and capabilities
 
 - **Super Admin:** Manage schools and school administrators, question groups and questions, assessment publishing, templates, and reports/history.

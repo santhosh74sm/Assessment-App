@@ -2,6 +2,10 @@ import mongoose, { Schema } from 'mongoose';
 import type { Document } from 'mongoose';
 import type { QuestionAttemptLog, QuestionImage } from '../shared/types/question.ts';
 
+// Indexes are provisioned only by the explicit database provisioning commands.
+mongoose.set('autoIndex', false);
+mongoose.set('autoCreate', false);
+
 // ==========================================
 // 1. USER SCHEMA & MODEL
 // ==========================================

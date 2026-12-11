@@ -44,7 +44,13 @@ The API is implemented as HTTP routes and is not tied in its route definitions t
 ### Database and scripts
 
 - `database/models.ts` defines persisted application entities, including users, schools, questions, assessments, assignments, sessions, history, and templates.
-- `scripts/provision-mongodb-indexes.ts` is invoked by the `db:provision-indexes` package script to provision MongoDB indexes.
+- `backend/database.ts` accepts `MONGO_URI` as the only connection URI and enforces `puzzles_assessment_dev` as the only database. A conflicting legacy `MONGO_DB_NAME` causes startup to fail before connecting.
+- Normal startup and reconnection only connect; they do not create collections, indexes, or administrator records. Automatic Mongoose collection and index creation are disabled.
+- `scripts/provision-mongodb.ts` is invoked only by `npm run db:provision` to explicitly create missing collections and critical indexes, then create the initial administrator only if none exists.
+- `scripts/provision-mongodb-indexes.ts` is invoked only by `npm run db:provision-indexes` to explicitly provision declared model indexes.
+- Both explicit scripts validate the active connection against `puzzles_assessment_dev`; neither script is part of server startup.
+
+The application does not support a separate local-test, staging, or alternate database name. Database credentials and the URI host belong in the private `.env` file and must not be logged.
 
 ## Repository layout
 
@@ -72,6 +78,7 @@ project-root/
 │   └── FLUTTER_BACKEND_SETUP.md
 ├── public/
 ├── scripts/
+│   ├── provision-mongodb.ts
 │   └── provision-mongodb-indexes.ts
 ├── src/
 │   ├── components/
@@ -98,6 +105,7 @@ The commands below match the scripts in the root `package.json`:
 | `npm run build` | Runs `vite build`, then bundles `server.ts` with esbuild to `dist/server.js`. |
 | `npm start` | Runs `node dist/server.js`. Build first so the bundled server and frontend output exist. |
 | `npm run preview` | Runs `vite preview` for the built frontend. |
+| `npm run db:provision` | Explicitly provisions missing collections, critical indexes, and the initial administrator in `puzzles_assessment_dev`; server startup does not run it. |
 | `npm run db:provision-indexes` | Runs `tsx scripts/provision-mongodb-indexes.ts`. |
 
 The production-serving branch in `server.ts` requires `dist/index.html`, `NODE_ENV` to be `production`, and the process not to be running as the `dev` npm script. The production start command is therefore intended to follow `npm run build`.

@@ -21,11 +21,10 @@ puzzles_app/
     ├── server.ts              # Express HTTP server & API mounting
     ├── package.json           # Backend dependencies (express, mongoose, bcryptjs, jsonwebtoken, etc.)
     ├── tsconfig.json          # TypeScript config
-    ├── .env                   # Local environment file (port, local mongo uri, jwt secret)
+    ├── .env                   # Private environment file including MONGO_URI and JWT settings
     │
-    ├── database/
-    │   ├── connection.ts      # Local MongoDB connection logic (Strictly mongodb://127.0.0.1:27017/puzzles_assessment_dev)
-    │   └── models.ts          # Mongoose Schemas (User, School, QuestionGroup, Question, PublishedTest, StudentTestAssignment, PublishHistory)
+    ├── backend/database.ts    # MongoDB connection; fixed target: puzzles_assessment_dev
+    ├── database/models.ts     # Mongoose schemas and models
     │
     ├── middleware/
     │   └── auth.ts            # JWT authentication and school isolation middleware
@@ -40,9 +39,7 @@ puzzles_app/
 
 ## 2. Requirements & Prerequisites
 
-1. **MongoDB Server**: Ensure your local MongoDB Community Server or Atlas Cluster is running:
-   - Port: `27017`
-   - Connection URI: `mongodb://127.0.0.1:27017/puzzles_assessment_dev`
+1. **MongoDB Server**: Configure `MONGO_URI` in the private `.env` file for the intended MongoDB deployment. The application always targets `puzzles_assessment_dev`; it does not select another database from the URI path or a database-name setting. `MONGODB_URI` is not supported. A conflicting legacy `MONGO_DB_NAME` value is rejected before connecting.
 2. **Node.js**: Node.js 18+ or 20+ installed.
 
 ---
@@ -59,6 +56,8 @@ npm install
 npm run dev
 ```
 Server starts on: `http://localhost:3000` (or `http://10.0.2.2:3000` when accessed from the Android Emulator).
+
+Normal server startup connects only. Collection, index, and initial-administrator provisioning are explicit operations (`npm run db:provision` or `npm run db:provision-indexes`) and are not run automatically.
 
 ---
 

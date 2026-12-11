@@ -314,20 +314,14 @@ async function startServer() {
   // Register database connection lifecycle listeners
   registerConnectionListeners();
 
-  // Establish and verify MongoDB Connection before opening HTTP listener
+  // Establish a connection only; collection, index, and administrator provisioning
+  // is available separately and is never run by normal startup or reconnection.
   console.log('[System] Initializing MongoDB database connection...');
-  try {
-    const dbInfo = await connectMongoDB();
-    if (dbInfo.isConnected) {
-      console.log(`[System] Verified MongoDB connection to database: ${dbInfo.dbName}`);
-    } else {
-      console.warn('[System] MongoDB operating in offline/preview resilience mode. Database-dependent endpoints (login, persistent auth, publish) will return 503 until connection is established.');
-      startBackgroundMongoReconnect(15000);
-    }
-  } catch (err: any) {
-    const errorName = typeof err?.name === 'string' ? err.name : 'UnknownError';
-    const errorCode = typeof err?.code === 'string' || typeof err?.code === 'number' ? `, code: ${err.code}` : '';
-    console.warn(`[System] MongoDB connection unavailable (${errorName}${errorCode}). Operating in offline/preview mode. Database-dependent endpoints will return 503 until connection is established.`);
+  const dbInfo = await connectMongoDB();
+  if (dbInfo.isConnected) {
+    console.log(`[System] MongoDB connection verified for ${dbInfo.dbName}.`);
+  } else {
+    console.warn('[System] MongoDB unavailable or MONGO_URI is unset. Database-dependent endpoints will return 503 until the permitted database is reachable.');
     startBackgroundMongoReconnect(15000);
   }
 
