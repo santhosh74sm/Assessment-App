@@ -17,7 +17,7 @@ import {
   formatDoc,
   formatDocs,
   generateSecureTemporaryPassword,
-  getServerAuthoritativeDateTimeStr,
+  getServerAuthoritativeNow,
   handleExcelUpload,
   handleMultipleImagesUpload,
   handleSingleImageUpload,
@@ -59,7 +59,7 @@ router.use(createPublishingRouter({ parseJson2MiB, parseJson5MiB, parseStudentLi
 // ==========================================
 // 6. STUDENT ASSESSMENT PORTAL & EXECUTION
 // ==========================================
-router.use(createStudentAssessmentsRouter({ parseJson1MiB, parseJson5MiB, answerRateLimiter, requireStudentRole, getServerAuthoritativeDateTimeStr, escapeRegExp }));
+router.use(createStudentAssessmentsRouter({ parseJson1MiB, parseJson5MiB, answerRateLimiter, requireStudentRole, getServerAuthoritativeNow, escapeRegExp }));
 
 // ==========================================
 // 7. PUBLISH HISTORY & DRILL-DOWN

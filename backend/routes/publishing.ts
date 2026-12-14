@@ -17,6 +17,7 @@ import {
   selectRandomQuestionsForRuleEngine,
 } from '../services/randomEngine.ts';
 import { to12Hour, to24Hour, toISODate } from '../../shared/date-time/format.ts';
+import { istScheduleToUtc } from '../../shared/date-time/schedule.ts';
 import type { Question, QuestionAttemptLog } from '../types.ts';
 
 export interface RawTargetInput {
@@ -972,6 +973,8 @@ router.post('/publish', authenticate, requireRole('super_admin'), parseJson5MiB,
         startTime: to12Hour(startTime || '12:00 AM'),
         endDate,
         endTime: to12Hour(endTime || '11:59 PM'),
+        startAtUtc: istScheduleToUtc(startDate, to12Hour(startTime || '12:00 AM')),
+        endAtUtc: istScheduleToUtc(endDate, to12Hour(endTime || '11:59 PM')),
         questionIds: selectedQuestionIds || [],
         questionsSnapshot: eligibleQuestionsSnapshot,
         randomCount: randomCount ? Number(randomCount) : undefined,
@@ -1482,6 +1485,8 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response) => {
     pubTest.startTime = to12Hour(startTime || '12:00 AM');
     pubTest.endDate = endDate;
     pubTest.endTime = to12Hour(endTime || '11:59 PM');
+    pubTest.startAtUtc = istScheduleToUtc(startDate, pubTest.startTime);
+    pubTest.endAtUtc = istScheduleToUtc(endDate, pubTest.endTime);
     pubTest.questionIds = selectedQuestionIds || [];
     pubTest.questionsSnapshot = eligibleQuestionsSnapshot;
     pubTest.randomCount = randomCount ? Number(randomCount) : undefined;

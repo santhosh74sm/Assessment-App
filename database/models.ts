@@ -298,6 +298,8 @@ export interface IPublishedTestDocument extends Document {
   startTime: string;
   endDate: string;
   endTime: string;
+  startAtUtc?: Date | null;
+  endAtUtc?: Date | null;
   shuffle: boolean;
   questionIds: string[];
   questionsSnapshot?: QuestionAttemptLog[];
@@ -347,6 +349,8 @@ export const PublishedTestSchema = new Schema<IPublishedTestDocument>(
     startTime: { type: String, required: true },
     endDate: { type: String, required: true },
     endTime: { type: String, required: true },
+    startAtUtc: { type: Date, default: null },
+    endAtUtc: { type: Date, default: null },
     shuffle: { type: Boolean, default: false },
     questionIds: { type: [String], default: [] },
     questionsSnapshot: [{ type: Schema.Types.Mixed }],

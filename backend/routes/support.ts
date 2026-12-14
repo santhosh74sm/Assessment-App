@@ -239,28 +239,9 @@ export function generateSecureTemporaryPassword(length: number = 8): string {
   return pass;
 }
 
-// SEC-CRIT-04: Server-authoritative time generation for security-critical validation.
-// Strips security reliance on client-controlled 'x-client-now' headers.
-export function getServerAuthoritativeDateTimeStr(req?: Request): string {
-  const nowMs = Date.now();
-  let offsetMs = 0;
-  if (req) {
-    const clientOffsetHeader = req.headers['x-timezone-offset'];
-    if (clientOffsetHeader !== undefined && clientOffsetHeader !== '') {
-      const parsedOffset = Number(clientOffsetHeader);
-      // Valid timezone offsets globally range between UTC-12 (-720 min) and UTC+14 (+840 min)
-      if (!isNaN(parsedOffset) && parsedOffset >= -840 && parsedOffset <= 840) {
-        offsetMs = parsedOffset * 60000;
-      }
-    }
-  }
-  const dateObj = new Date(nowMs - offsetMs);
-  const year = dateObj.getUTCFullYear();
-  const month = String(dateObj.getUTCMonth() + 1).padStart(2, '0');
-  const day = String(dateObj.getUTCDate()).padStart(2, '0');
-  const hour = String(dateObj.getUTCHours()).padStart(2, '0');
-  const min = String(dateObj.getUTCMinutes()).padStart(2, '0');
-  return `${year}-${month}-${day}T${hour}:${min}`;
+// The server clock is the sole source of current time; request headers never affect it.
+export function getServerAuthoritativeNow(): Date {
+  return new Date();
 }
 
 export const routeErrorHandler = (err: any, _req: Request, res: Response, _next: NextFunction) => {

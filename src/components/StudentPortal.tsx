@@ -11,7 +11,7 @@ import {
 import { FlameMiniGameCanvas } from './FlameMiniGameCanvas.tsx';
 import { ProfileMenu } from './ProfileMenu.tsx';
 import confetti from 'canvas-confetti';
-import { to24Hour, toISODate, formatAvailabilityWindow } from '../utils/dateTime.ts';
+import { formatAvailabilityWindow } from '../utils/dateTime.ts';
 import { getAuthHeaders, getCsrfToken } from '../utils/csrf.ts';
 
 interface StudentPortalProps {
@@ -97,7 +97,6 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
     const clientDateTime = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}`;
     return getAuthHeaders(token, {
       'x-client-now': clientDateTime,
-      'x-timezone-offset': String(now.getTimezoneOffset()),
     });
   };
 
@@ -735,22 +734,12 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                   const assignmentId = card.assignmentId || card._id || card.id;
                   const isCompleted = card.status === 'COMPLETED';
                   const isIncomplete = card.status === 'INCOMPLETE' || card.status === 'LOCKED_INCOMPLETE';
+                  const isScheduleInvalid = card.isScheduleInvalid === true;
 
-                  // Compute availability using client local time
-                  const now = new Date();
-                  const pad = (n: number) => String(n).padStart(2, '0');
-                  const nowStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}`;
-
-                  const hasStart = card.startDate && card.startDate !== 'Today';
-                  const isoStart = hasStart ? toISODate(card.startDate) : null;
-                  const startStr = isoStart ? `${isoStart}T${to24Hour(card.startTime || '00:00')}` : null;
-                  const hasEnd = card.endDate && card.endDate !== 'Open';
-                  const isoEnd = hasEnd ? toISODate(card.endDate) : null;
-                  const endStr = isoEnd ? `${isoEnd}T${to24Hour(card.endTime || '23:59')}` : null;
-
-                  const isUpcoming = startStr ? nowStr < startStr : (card.isUpcoming ?? false);
-                  const isExpired = endStr ? nowStr > endStr : (card.isExpired ?? false);
-                  const canStart = card.status === 'NOT_STARTED' && !isUpcoming && !isExpired && !card.isPaused;
+                  // The server's schedule evaluation is authoritative for status and eligibility.
+                  const isUpcoming = card.isUpcoming ?? false;
+                  const isExpired = card.isExpired ?? false;
+                  const canStart = card.canStart === true;
 
                   return (
                     <div
@@ -772,6 +761,10 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                                   ? 'text-rose-700 dark:text-rose-400'
                                   : card.isPaused
                                   ? 'text-amber-700 dark:text-amber-400'
+                                  : isScheduleInvalid
+                                  ? 'text-rose-700 dark:text-rose-400'
+                                  : (canStart || card.canResume) && (isUpcoming || isExpired)
+                                  ? 'text-amber-700 dark:text-amber-400'
                                   : isExpired
                                   ? 'text-slate-500 dark:text-slate-500'
                                   : isUpcoming
@@ -785,6 +778,10 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                                 ? 'Incomplete'
                                 : card.isPaused
                                 ? 'Paused'
+                                : isScheduleInvalid
+                                ? 'Schedule Unavailable'
+                                : (canStart || card.canResume) && isExpired
+                                ? 'End Grace Available'
                                 : isExpired
                                 ? 'Expired'
                                 : isUpcoming
@@ -800,8 +797,13 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
 
                         <div className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400 font-mono">
                           <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                          <span>Window: {formatAvailabilityWindow(card.startDate, card.startTime, card.endDate, card.endTime)}</span>
+                          <span>Window: {formatAvailabilityWindow(card.startDate, card.startTime, card.endDate, card.endTime)} IST</span>
                         </div>
+                        {isScheduleInvalid && (
+                          <p className="text-xs font-medium text-rose-700 dark:text-rose-400">
+                            Assessment schedule is invalid. Contact your administrator; assessment actions are disabled.
+                          </p>
+                        )}
                       </div>
 
                       {/* Action status */}
@@ -844,7 +846,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                             {isExpired && (
                               <div className="px-3 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-rose-800 dark:text-rose-200 text-xs flex items-center gap-1.5">
                                 <AlertOctagon className="w-3.5 h-3.5 shrink-0" />
-                                <span>Assessment window has closed.</span>
+                                <span>{canStart ? 'The end grace rule still permits you to start now.' : 'Assessment window has closed.'}</span>
                               </div>
                             )}
                             <button
@@ -853,7 +855,9 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                               disabled={!canStart}
                               className="w-full py-2.5 px-4 rounded-lg font-semibold bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 disabled:bg-slate-100 dark:disabled:bg-slate-800 disabled:text-slate-400 dark:disabled:text-slate-500 text-white text-xs sm:text-sm transition-all shadow-xs cursor-pointer disabled:cursor-not-allowed"
                             >
-                              {isUpcoming
+                              {canStart
+                                ? 'Start Assessment'
+                                : isUpcoming
                                 ? 'Upcoming Assessment'
                                 : isExpired
                                 ? 'Assessment Closed'
@@ -864,18 +868,23 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
 
                         {!isCompleted && !isIncomplete && !card.isPaused && card.status === 'IN_PROGRESS' && (
                           card.canResume ? (
-                            <button
-                              type="button"
-                              onClick={() => handleStartTest(assignmentId)}
-                              className="w-full py-2.5 px-4 rounded-lg font-semibold bg-amber-600 hover:bg-amber-700 text-white text-xs sm:text-sm transition-colors shadow-xs cursor-pointer flex items-center justify-center gap-2"
-                            >
-                              <Clock className="w-3.5 h-3.5 shrink-0" />
-                              <span>Resume Assessment</span>
-                            </button>
+                            <div className="w-full space-y-2">
+                              {isExpired && (
+                                <p className="text-xs text-rose-700 dark:text-rose-400">The end grace rule still permits resuming or submitting this attempt.</p>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleStartTest(assignmentId)}
+                                className="w-full py-2.5 px-4 rounded-lg font-semibold bg-amber-600 hover:bg-amber-700 text-white text-xs sm:text-sm transition-colors shadow-xs cursor-pointer flex items-center justify-center gap-2"
+                              >
+                                <Clock className="w-3.5 h-3.5 shrink-0" />
+                                <span>Resume Assessment</span>
+                              </button>
+                            </div>
                           ) : (
                             <div className="flex items-center gap-1.5 text-xs text-amber-700 dark:text-amber-400 font-medium">
                               <Clock className="w-3.5 h-3.5 shrink-0" />
-                              <span>Assessment currently in progress.</span>
+                              <span>{isScheduleInvalid ? 'Schedule unavailable. Contact your administrator.' : 'Assessment currently in progress.'}</span>
                             </div>
                           )
                         )}

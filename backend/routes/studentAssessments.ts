@@ -20,43 +20,29 @@ import { hasAutomaticallyScorableAnswer } from '../services/questionScoring.ts';
 import { evaluateQuestionCorrectness } from './questions.ts';
 import { serializeStudentQuestion } from '../services/studentQuestionSerializer.ts';
 import { isStudentTargetedByPublishedTest } from '../services/publishTargeting.ts';
-import { to12Hour, to24Hour, toISODate } from '../../shared/date-time/format.ts';
-import { isAssessmentExpired, isScheduledForFuture } from '../../shared/date-time/availability.ts';
+import { to12Hour } from '../../shared/date-time/format.ts';
+import { evaluateAssessmentSchedule, type AssessmentScheduleLike } from '../../shared/date-time/schedule.ts';
 import type { Question, QuestionAttemptLog, StudentAnswerValue } from '../types.ts';
+
+export type ExpiringAssessmentLike = AssessmentScheduleLike;
 
 interface StudentAssessmentRouteHelpers {
   parseJson1MiB: express.RequestHandler;
   parseJson5MiB: express.RequestHandler;
   answerRateLimiter: express.RequestHandler;
   requireStudentRole: (message: string) => express.RequestHandler;
-  getServerAuthoritativeDateTimeStr: (req?: Request) => string;
+  getServerAuthoritativeNow: () => Date;
   escapeRegExp: (value: string) => string;
 }
-export interface ExpiringAssessmentLike {
-  endDate?: string;
-  endTime?: string;
-  [key: string]: unknown;
-}
-
 export function createStudentAssessmentsRouter({
   parseJson1MiB,
   parseJson5MiB,
   answerRateLimiter,
   requireStudentRole,
-  getServerAuthoritativeDateTimeStr,
+  getServerAuthoritativeNow,
   escapeRegExp,
 }: StudentAssessmentRouteHelpers) {
   const router = express.Router();
-
-function isRequestAssessmentExpired(req: Request, pubTest: ExpiringAssessmentLike | null | undefined): boolean {
-  if (!pubTest?.endDate || pubTest.endDate === 'Open') {
-    return false;
-  }
-  const currentDateTimeStr = getServerAuthoritativeDateTimeStr(req);
-  const end24 = to24Hour(pubTest.endTime || '23:59');
-  const endStr = `${toISODate(pubTest.endDate)}T${end24}`;
-  return isAssessmentExpired(currentDateTimeStr, endStr, 1);
-}
 
 // ==========================================
 // 6. STUDENT ASSESSMENT PORTAL & EXECUTION
@@ -174,8 +160,8 @@ router.get('/student/tests', authenticate, async (req: Request, res: Response) =
         ],
       }).lean();
 
-    // SEC-CRIT-04: Determine current date-time using server-authoritative time source
-    const currentDateTimeStr = getServerAuthoritativeDateTimeStr(req);
+    // SEC-CRIT-04: Determine current time from the server clock only.
+    const currentTime = getServerAuthoritativeNow();
 
     // Pre-fetch active question IDs only for question IDs present in student's NOT_STARTED tests
     const unstartedQuestionIds = Array.from(
@@ -209,27 +195,12 @@ router.get('/student/tests', authenticate, async (req: Request, res: Response) =
         }
       }
 
-      let isUpcoming = false;
-      let isExpired = false;
-
-      if (pub?.startDate && pub.startDate !== 'Today') {
-        const start24 = to24Hour(pub.startTime || '00:00');
-        const startStr = `${toISODate(pub.startDate)}T${start24}`;
-        if (isScheduledForFuture(currentDateTimeStr, startStr, 0)) {
-          isUpcoming = true;
-        }
-      }
-
-      if (pub?.endDate && pub.endDate !== 'Open') {
-        const end24 = to24Hour(pub.endTime || '23:59');
-        const endStr = `${toISODate(pub.endDate)}T${end24}`;
-        if (isAssessmentExpired(currentDateTimeStr, endStr, 0)) {
-          isExpired = true;
-        }
-      }
+      const scheduleState = evaluateAssessmentSchedule(pub as AssessmentScheduleLike, currentTime);
+      const isUpcoming = scheduleState.isUpcoming;
+      const isExpired = scheduleState.isExpired;
 
       // Finding 9 Fix: Clean transition for abandoned/expired in-progress attempts
-      if (a.status === 'IN_PROGRESS' && isExpired) {
+      if (a.status === 'IN_PROGRESS' && scheduleState.valid && !scheduleState.canContinue) {
         await markAssignmentIncomplete(a._id.toString(), a.studentId, 'EXIT', 'Assessment testing window has expired');
         a.status = 'INCOMPLETE';
         a.exitType = 'EXIT';
@@ -246,9 +217,9 @@ router.get('/student/tests', authenticate, async (req: Request, res: Response) =
 
       const isPaused = pub?.isPaused === true || pub?.status === 'PAUSED';
       const hasActiveQuestions = a.status !== 'NOT_STARTED' || activeQuestionsCount > 0;
-      const canStart = a.status === 'NOT_STARTED' && !isUpcoming && !isExpired && !isPaused && hasActiveQuestions;
+      const canStart = a.status === 'NOT_STARTED' && scheduleState.canStart && !isPaused && hasActiveQuestions;
       // Finding 15 Fix: Support test resumption for in-progress tests
-      const canResume = a.status === 'IN_PROGRESS' && !isPaused && !isExpired;
+      const canResume = a.status === 'IN_PROGRESS' && scheduleState.canContinue && !isPaused;
 
       result.push({
         id: a._id.toString(),
@@ -267,6 +238,7 @@ router.get('/student/tests', authenticate, async (req: Request, res: Response) =
         endTime: to12Hour(pub?.endTime || a.endTime || '11:59 PM'),
         isUpcoming,
         isExpired,
+        isScheduleInvalid: !scheduleState.valid,
         isPaused,
         canStart,
         canResume,
@@ -308,22 +280,16 @@ router.post('/student/tests/:assignmentId/start', authenticate, async (req: Requ
     }
 
     // SEC-CRIT-04: Server-authoritative assessment date & time validation
-    const currentDateTimeStr = getServerAuthoritativeDateTimeStr(req);
-
-    if (pubTest?.startDate && pubTest.startDate !== 'Today') {
-      const start24 = to24Hour(pubTest.startTime || '00:00');
-      const startStr = `${toISODate(pubTest.startDate)}T${start24}`;
-      if (isScheduledForFuture(currentDateTimeStr, startStr, 2)) {
-        return res.status(400).json({ error: 'This assessment is scheduled for a future date and time and cannot be started yet.' });
-      }
+    const currentTime = getServerAuthoritativeNow();
+    const scheduleState = evaluateAssessmentSchedule(pubTest, currentTime);
+    if (!scheduleState.valid) {
+      return res.status(400).json({ error: 'Assessment schedule is invalid. Please contact your administrator.' });
     }
-
-    if (pubTest?.endDate && pubTest.endDate !== 'Open') {
-      const end24 = to24Hour(pubTest.endTime || '23:59');
-      const endStr = `${toISODate(pubTest.endDate)}T${end24}`;
-      if (isAssessmentExpired(currentDateTimeStr, endStr, 1)) {
-        return res.status(400).json({ error: 'This assessment has expired and can no longer be started.' });
-      }
+    if (scheduleState.isUpcoming) {
+      return res.status(400).json({ error: 'This assessment is scheduled for a future date and time and cannot be started yet.' });
+    }
+    if (scheduleState.expiredForActions) {
+      return res.status(400).json({ error: 'This assessment has expired and can no longer be started.' });
     }
 
     // Verify student is still targeted under updated target configuration
@@ -772,12 +738,21 @@ router.post('/student/tests/:assignmentId/answer', authenticate, answerRateLimit
 
     // Block answers if assessment is temporarily paused
     const pubTest = await PublishedTestModel.findById(assignment.publishedTestId);
+    if (!pubTest) {
+      return res.status(404).json({ error: 'Assessment schedule could not be found.' });
+    }
     if (pubTest?.isPaused || pubTest?.status === 'PAUSED') {
       return res.status(403).json({ error: 'This test is temporarily paused. Please check back later.' });
     }
 
-    if (pubTest && isRequestAssessmentExpired(req, pubTest)) {
-      return res.status(400).json({ error: 'Assessment has expired and can no longer accept answers.' });
+    if (pubTest) {
+      const scheduleState = evaluateAssessmentSchedule(pubTest, getServerAuthoritativeNow());
+      if (!scheduleState.valid) {
+        return res.status(400).json({ error: 'Assessment schedule is invalid. Please contact your administrator.' });
+      }
+      if (scheduleState.expiredForActions) {
+        return res.status(400).json({ error: 'Assessment has expired and can no longer accept answers.' });
+      }
     }
 
     if (assignment.status === 'COMPLETED') {
@@ -945,12 +920,21 @@ router.post('/student/tests/:assignmentId/submit', authenticate, requireStudentR
 
     // Block submit if assessment is temporarily paused
     const pubTest = await PublishedTestModel.findById(assignment.publishedTestId);
+    if (!pubTest) {
+      return res.status(404).json({ error: 'Assessment schedule could not be found.' });
+    }
     if (pubTest?.isPaused || pubTest?.status === 'PAUSED') {
       return res.status(403).json({ error: 'This test is temporarily paused. Please check back later.' });
     }
 
-    if (pubTest && isRequestAssessmentExpired(req, pubTest)) {
-      return res.status(400).json({ error: 'Assessment has expired and can no longer be submitted.' });
+    if (pubTest) {
+      const scheduleState = evaluateAssessmentSchedule(pubTest, getServerAuthoritativeNow());
+      if (!scheduleState.valid) {
+        return res.status(400).json({ error: 'Assessment schedule is invalid. Please contact your administrator.' });
+      }
+      if (scheduleState.expiredForActions) {
+        return res.status(400).json({ error: 'Assessment has expired and can no longer be submitted.' });
+      }
     }
 
     if (assignment.status === 'COMPLETED') {
