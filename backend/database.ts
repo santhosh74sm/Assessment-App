@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
-import { AuthSessionModel, UserModel } from '../database/models.ts';
+import { AuthSessionModel, FirstAdminSetupStateModel, UserModel } from '../database/models.ts';
 import bcrypt from 'bcryptjs';
+import { provisionFirstSuperAdmin } from './services/firstAdminBootstrap.ts';
 
 // Fail fast rather than buffering commands while MongoDB is unavailable.
 mongoose.set('bufferCommands', false);
@@ -161,6 +162,7 @@ export async function ensureCollectionStructures(): Promise<void> {
     'publishhistories',
     'assessmenttemplates',
     'authsessions',
+    'firstadminsetupstates',
   ];
 
   for (const collectionName of requiredCollections) {
@@ -178,6 +180,8 @@ export async function ensureCollectionStructures(): Promise<void> {
   console.log(`[Database Provisioning] User indexes provisioned in ${REQUIRED_DATABASE_NAME}.`);
   await AuthSessionModel.createIndexes();
   console.log(`[Database Provisioning] Authentication-session indexes provisioned in ${REQUIRED_DATABASE_NAME}.`);
+  await FirstAdminSetupStateModel.createIndexes();
+  console.log(`[Database Provisioning] Setup-state indexes provisioned in ${REQUIRED_DATABASE_NAME}.`);
   console.log(`[Database Provisioning] Collection and critical-index provisioning completed for ${REQUIRED_DATABASE_NAME}.`);
 }
 
@@ -185,28 +189,23 @@ export async function ensureCollectionStructures(): Promise<void> {
 export async function ensureInitialSuperAdmin(): Promise<void> {
   assertConnectedToRequiredDatabase();
   try {
-    const existingSuperAdmin = await UserModel.findOne({
-      $or: [{ role: 'super_admin' }, { username: 'san' }],
+    // This helper is invoked only by the explicit provisioning command.
+    const salt = await bcrypt.genSalt(10);
+    const passwordHash = await bcrypt.hash('san', salt);
+    const result = await provisionFirstSuperAdmin({
+      username: 'san',
+      passwordHash,
+      mustChangePassword: true,
     });
-    if (!existingSuperAdmin) {
-      const username = 'san';
-      const password = 'san';
-      const salt = await bcrypt.genSalt(10);
-      const passwordHash = await bcrypt.hash(password, salt);
-
-      await UserModel.create({
-        username,
-        role: 'super_admin',
-        passwordHash,
-        mustChangePassword: true,
-      });
+    if (result.status === 'created') {
       console.log(`[Database Provisioning] Initial administrator created in ${REQUIRED_DATABASE_NAME}.`);
     } else {
-      console.log(`[Database Provisioning] Existing administrator account found in ${REQUIRED_DATABASE_NAME}; credentials preserved.`);
+      console.log(`[Database Provisioning] Existing users or completed setup found in ${REQUIRED_DATABASE_NAME}; accounts preserved.`);
     }
-  } catch {
-    console.error(`[Database Provisioning] Administrator provisioning failed for ${REQUIRED_DATABASE_NAME}; details withheld.`);
-    throw new Error('Initial administrator provisioning failed.');
+  } catch (error: any) {
+    const errorName = typeof error?.name === 'string' ? error.name : 'UnknownError';
+    console.error(`[Database Provisioning] Administrator provisioning failed (${errorName}) for ${REQUIRED_DATABASE_NAME}; details withheld.`);
+    throw error;
   }
 }
 

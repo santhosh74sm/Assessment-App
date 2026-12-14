@@ -5,6 +5,7 @@ import mongoose from 'mongoose';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { UserModel } from '../../database/models.ts';
+import { bootstrapFirstSuperAdmin, FirstAdminBootstrapError } from '../services/firstAdminBootstrap.ts';
 import {
   generateAccessToken,
   generateRefreshToken,
@@ -80,24 +81,22 @@ router.post('/auth/setup-first-admin', firstAdminSetupRateLimiter, parseJson1MiB
 
   try {
     const { username, password } = req.body;
-    if (!username || !password) {
+    if (!username || !password || typeof username !== 'string' || typeof password !== 'string' || !username.trim()) {
       return res.status(400).json({ error: 'Username and password are required' });
-    }
-
-    const count = await UserModel.countDocuments();
-    if (count > 0) {
-      return res.status(403).json({ error: 'Setup is already completed. Please sign in.' });
     }
 
     // SEC-04: Asynchronous non-blocking password hashing
     const salt = await bcrypt.genSalt(10);
     const passwordHash = await bcrypt.hash(password, salt);
-    const firstSuperAdmin = await UserModel.create({
+    const bootstrapResult = await bootstrapFirstSuperAdmin({
       username: username.trim(),
-      role: 'super_admin',
       passwordHash,
       mustChangePassword: false,
     });
+    if (bootstrapResult.status === 'already-completed') {
+      return res.status(409).json({ error: 'Setup is already completed. Please sign in.' });
+    }
+    const firstSuperAdmin = bootstrapResult.user;
 
     const userPayload = {
       userId: firstSuperAdmin._id.toString(),
@@ -133,6 +132,15 @@ router.post('/auth/setup-first-admin', firstAdminSetupRateLimiter, parseJson1MiB
       },
     });
   } catch (err: any) {
+    if (err instanceof FirstAdminBootstrapError) {
+      if (err.code === 'SETUP_ALREADY_COMPLETED') {
+        return res.status(409).json({ error: 'Setup is already completed. Please sign in.' });
+      }
+      if (err.code === 'SETUP_STATE_MISSING') {
+        return res.status(503).json({ error: err.message, code: err.code });
+      }
+      return res.status(503).json({ error: err.message, code: err.code });
+    }
     if (err instanceof AuthSessionStoreUnavailableError) {
       return res.status(503).json({ error: 'Authentication session service is temporarily unavailable. Please try again shortly.' });
     }

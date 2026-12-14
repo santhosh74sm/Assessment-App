@@ -107,6 +107,23 @@ export const AuthSessionSchema = new Schema<IAuthSessionDocument>(
 
 AuthSessionSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
+export interface IFirstAdminSetupStateDocument extends Document<'first-admin'> {
+  _id: 'first-admin';
+  status: 'uninitialized' | 'completed';
+  completedAt?: Date;
+  initialAdminId?: mongoose.Types.ObjectId;
+}
+
+export const FirstAdminSetupStateSchema = new Schema<IFirstAdminSetupStateDocument>(
+  {
+    _id: { type: String, required: true },
+    status: { type: String, required: true, enum: ['uninitialized', 'completed'] },
+    completedAt: { type: Date },
+    initialAdminId: { type: Schema.Types.ObjectId },
+  },
+  { collection: 'firstadminsetupstates', versionKey: false },
+);
+
 // ==========================================
 // 2. SCHOOL SCHEMA & MODEL
 // ==========================================
@@ -592,6 +609,7 @@ export const PublishHistorySchema = new Schema<IPublishHistoryDocument>(
 PublishHistorySchema.index({ updatedAt: -1, createdAt: -1 });
 export const UserModel = mongoose.models.User || mongoose.model<IUserDocument>('User', UserSchema);
 export const AuthSessionModel = mongoose.models.AuthSession || mongoose.model<IAuthSessionDocument>('AuthSession', AuthSessionSchema);
+export const FirstAdminSetupStateModel = mongoose.models.FirstAdminSetupState || mongoose.model<IFirstAdminSetupStateDocument>('FirstAdminSetupState', FirstAdminSetupStateSchema);
 export const SchoolModel = mongoose.models.School || mongoose.model<ISchoolDocument>('School', SchoolSchema);
 export const QuestionGroupModel = mongoose.models.QuestionGroup || mongoose.model<IQuestionGroupDocument>('QuestionGroup', QuestionGroupSchema);
 export const QuestionModel = mongoose.models.Question || mongoose.model<IQuestionDocument>('Question', QuestionSchema);
