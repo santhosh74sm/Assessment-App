@@ -1,6 +1,7 @@
 import express from 'express';
 import type { Request, Response } from 'express';
 import mongoose from 'mongoose';
+import type { ClientSession } from 'mongoose';
 import jwt from 'jsonwebtoken';
 import {
   UserModel,
@@ -34,6 +35,139 @@ interface StudentAssessmentRouteHelpers {
   getServerAuthoritativeNow: () => Date;
   escapeRegExp: (value: string) => string;
 }
+
+export interface AssignmentHistoryFinalizationDependencies {
+  startSession: () => Promise<ClientSession>;
+  assignmentModel: any;
+  historyModel: any;
+}
+
+const defaultFinalizationDependencies: AssignmentHistoryFinalizationDependencies = {
+  startSession: () => mongoose.startSession(),
+  assignmentModel: StudentTestAssignmentModel,
+  historyModel: PublishHistoryModel,
+};
+
+async function withAssignmentHistoryTransaction<T>(
+  execute: (session: ClientSession) => Promise<T>,
+  startSession: () => Promise<ClientSession>,
+): Promise<T> {
+  const session = await startSession();
+  try {
+    const result = await session.withTransaction(
+      () => execute(session),
+      { readConcern: { level: 'local' }, writeConcern: { w: 'majority' } },
+    );
+    return result as T;
+  } finally {
+    await session.endSession();
+  }
+}
+
+function assertHistoryMatched(result: { matchedCount?: number } | null | undefined): void {
+  if (result?.matchedCount !== 1) {
+    throw new Error('Publish History record or student status entry is missing; finalization was aborted.');
+  }
+}
+
+export async function finalizeCompletedAssignmentWithHistory(
+  assignmentFilter: Record<string, any>,
+  assignmentUpdate: Record<string, any>,
+  historyFilter: Record<string, any>,
+  historyUpdate: Record<string, any>,
+  dependencies: AssignmentHistoryFinalizationDependencies = defaultFinalizationDependencies,
+): Promise<any | null> {
+  return withAssignmentHistoryTransaction(async (session) => {
+    const completedAssignment = await dependencies.assignmentModel.findOneAndUpdate(
+      assignmentFilter,
+      assignmentUpdate,
+      { new: true, session },
+    );
+    if (!completedAssignment) return null;
+
+    const historyResult = await dependencies.historyModel.updateOne(
+      historyFilter,
+      historyUpdate,
+      { session },
+    );
+    assertHistoryMatched(historyResult);
+    return completedAssignment;
+  }, dependencies.startSession);
+}
+
+export async function markAssignmentIncomplete(
+  assignmentId: string,
+  studentId: string,
+  exitType: 'EXIT' | 'LOGOUT',
+  reason?: string,
+  dependencies: AssignmentHistoryFinalizationDependencies = defaultFinalizationDependencies,
+) {
+  return withAssignmentHistoryTransaction(async (session) => {
+    const assignment = await dependencies.assignmentModel.findById(assignmentId).session(session);
+    if (!assignment) return { error: 'Assessment not found', code: 404 };
+    if (assignment.studentId !== studentId) return { error: 'Access forbidden', code: 403 };
+
+    if (assignment.status === 'COMPLETED') {
+      return { error: 'Assessment is already submitted and completed.', code: 400 };
+    }
+
+    let earnedTotal = 0;
+    let possibleTotal = 0;
+    let correctCount = 0;
+    let wrongCount = 0;
+    let totalTime = 0;
+
+    for (const q of assignment.questions) {
+      const hasCorrectAnswer = hasAutomaticallyScorableAnswer(q);
+      const hasPoints = q.points != null && !isNaN(Number(q.points)) && Number(q.points) > 0;
+      if (hasCorrectAnswer && hasPoints) possibleTotal += Number(q.points);
+      totalTime += q.timeTakenSeconds || 0;
+      if (hasCorrectAnswer) {
+        if (q.isCorrect) {
+          earnedTotal += q.earnedPoints || (hasPoints ? Number(q.points) : 0);
+          correctCount++;
+        } else {
+          wrongCount++;
+        }
+      }
+    }
+
+    const wasAlreadyIncomplete = assignment.status === 'INCOMPLETE' || assignment.status === 'LOCKED_INCOMPLETE';
+    assignment.status = 'INCOMPLETE';
+    assignment.exitType = exitType;
+    assignment.lockedAt = new Date();
+    assignment.totalPointsEarned = earnedTotal;
+    assignment.correctCount = correctCount;
+    assignment.wrongCount = wrongCount;
+    assignment.totalTimeTakenSeconds = totalTime;
+    assignment.scoreOutOf100 = possibleTotal > 0 ? Math.round((earnedTotal / possibleTotal) * 100) : 0;
+    await assignment.save({ session });
+
+    const historyUpdate: Record<string, any> = {
+      $set: {
+        'studentsStatus.$.status': 'INCOMPLETE',
+        'studentsStatus.$.exitType': exitType,
+        'studentsStatus.$.scoreOutOf100': assignment.scoreOutOf100,
+      },
+    };
+    if (!wasAlreadyIncomplete) historyUpdate.$inc = { incompleteCount: 1 };
+
+    const historyResult = await dependencies.historyModel.updateOne(
+      { publishId: assignment.publishedTestId, 'studentsStatus.studentId': studentId },
+      historyUpdate,
+      { session },
+    );
+    assertHistoryMatched(historyResult);
+
+    return {
+      status: 'INCOMPLETE',
+      exitType,
+      message: reason || `Assessment marked INCOMPLETE (${exitType}).`,
+      scoreOutOf100: assignment.scoreOutOf100,
+    };
+  }, dependencies.startSession);
+}
+
 export function createStudentAssessmentsRouter({
   parseJson1MiB,
   parseJson5MiB,
@@ -555,89 +689,6 @@ router.post('/student/tests/:assignmentId/start', authenticate, async (req: Requ
     return res.status(500).json({ error: 'Unable to start test. Please try again.' });
   }
 });
-
-// Helper to transition assessment to INCOMPLETE with distinct EXIT or LOGOUT tracking
-async function markAssignmentIncomplete(
-  assignmentId: string,
-  studentId: string,
-  exitType: 'EXIT' | 'LOGOUT',
-  reason?: string
-) {
-  const assignment = await StudentTestAssignmentModel.findById(assignmentId);
-  if (!assignment) return { error: 'Assessment not found', code: 404 };
-  if (assignment.studentId !== studentId) return { error: 'Access forbidden', code: 403 };
-
-  if (assignment.status === 'COMPLETED') {
-    return { error: 'Assessment is already submitted and completed.', code: 400 };
-  }
-
-  // Calculate points and stats up to exit/lockout
-  let earnedTotal = 0;
-  let possibleTotal = 0;
-  let correctCount = 0;
-  let wrongCount = 0;
-  let totalTime = 0;
-
-  for (const q of assignment.questions) {
-    // Finding 8 Fix: Non-evaluative questions without correctAnswer must not distort possible total
-    const hasCorrectAnswer = hasAutomaticallyScorableAnswer(q);
-    const hasPoints = q.points != null && !isNaN(Number(q.points)) && Number(q.points) > 0;
-    if (hasCorrectAnswer && hasPoints) {
-      possibleTotal += Number(q.points);
-    }
-    totalTime += q.timeTakenSeconds || 0;
-    if (hasCorrectAnswer) {
-      if (q.isCorrect) {
-        earnedTotal += q.earnedPoints || (hasPoints ? Number(q.points) : 0);
-        correctCount++;
-      } else {
-        wrongCount++;
-      }
-    }
-  }
-
-  const wasAlreadyIncomplete = assignment.status === 'INCOMPLETE' || assignment.status === 'LOCKED_INCOMPLETE';
-
-  assignment.status = 'INCOMPLETE';
-  assignment.exitType = exitType;
-  assignment.lockedAt = new Date();
-  assignment.totalPointsEarned = earnedTotal;
-  assignment.correctCount = correctCount;
-  assignment.wrongCount = wrongCount;
-  assignment.totalTimeTakenSeconds = totalTime;
-  assignment.scoreOutOf100 = possibleTotal > 0 ? Math.round((earnedTotal / possibleTotal) * 100) : 0;
-  await assignment.save();
-
-  // Update permanent publish history record in MongoDB Atlas
-  try {
-    if (!wasAlreadyIncomplete) {
-      await PublishHistoryModel.updateOne(
-        { publishId: assignment.publishedTestId },
-        { $inc: { incompleteCount: 1 } }
-      );
-    }
-
-    await PublishHistoryModel.updateOne(
-      { publishId: assignment.publishedTestId, 'studentsStatus.studentId': studentId },
-      {
-        $set: {
-          'studentsStatus.$.status': 'INCOMPLETE',
-          'studentsStatus.$.exitType': exitType,
-          'studentsStatus.$.scoreOutOf100': assignment.scoreOutOf100,
-        },
-      }
-    );
-  } catch (histErr: any) {
-    console.error('[History Incomplete Update Error]:', histErr.message);
-  }
-
-  return {
-    status: 'INCOMPLETE',
-    exitType,
-    message: reason || `Assessment marked INCOMPLETE (${exitType}).`,
-    scoreOutOf100: assignment.scoreOutOf100,
-  };
-}
 
 // Student Assessment Explicit Exit (Recorded as INCOMPLETE with Exit Type: EXIT)
 router.post('/student/tests/:assignmentId/exit', authenticate, requireStudentRole('Access denied'), parseJson1MiB, async (req: Request, res: Response) => {
@@ -1215,7 +1266,7 @@ router.post('/student/tests/:assignmentId/submit', authenticate, requireStudentR
         ? { activeQuestionDeadlineAt: { $lte: requestReceivedAt } }
         : { activeQuestionDeadlineAt: { $gt: requestReceivedAt } }
       : { activeQuestionDeadlineAt: null };
-    const completedAssignment = await StudentTestAssignmentModel.findOneAndUpdate(
+    const completedAssignment = await finalizeCompletedAssignmentWithHistory(
       {
         _id: assignmentId,
         studentId,
@@ -1240,40 +1291,22 @@ router.post('/student/tests/:assignmentId/submit', authenticate, requireStudentR
         },
         $inc: { timerVersion: 1 },
       },
-      { new: true }
+      { publishId: assignment.publishedTestId, 'studentsStatus.studentId': studentId },
+      {
+        $inc: {
+          completedCount: 1,
+          ...(wasPreviouslyIncomplete ? { incompleteCount: -1 } : {}),
+        },
+        $set: {
+          'studentsStatus.$.status': 'COMPLETED',
+          'studentsStatus.$.completionDate': completedAt.toISOString().split('T')[0],
+          'studentsStatus.$.completionTime': completedAt.toLocaleTimeString(),
+          'studentsStatus.$.scoreOutOf100': finalScore,
+        },
+      },
     );
     if (!completedAssignment) {
       return res.status(409).json({ error: 'The assessment changed in another session. Refresh to see its latest status.' });
-    }
-
-    // Update publish history in Atlas
-    try {
-      const publishHistory = await PublishHistoryModel.findOne({ publishId: assignment.publishedTestId });
-      if (publishHistory) {
-        await PublishHistoryModel.updateOne(
-          { publishId: assignment.publishedTestId },
-          {
-            $inc: {
-              completedCount: 1,
-              ...(wasPreviouslyIncomplete ? { incompleteCount: -1 } : {}),
-            },
-          }
-        );
-        await PublishHistoryModel.updateOne(
-          { publishId: assignment.publishedTestId, 'studentsStatus.studentId': studentId },
-          {
-            $set: {
-              'studentsStatus.$.status': 'COMPLETED',
-              'studentsStatus.$.completionDate': new Date().toISOString().split('T')[0],
-              'studentsStatus.$.completionTime': new Date().toLocaleTimeString(),
-              'studentsStatus.$.scoreOutOf100': finalScore,
-            },
-          }
-        );
-      }
-    } catch (historyErr: any) {
-      console.error('[Submit] Warning: Failed to update publish history record:', historyErr.message);
-      // Non-blocking: student assignment is already safely completed in MongoDB Atlas
     }
 
     return res.json({
