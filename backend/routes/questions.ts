@@ -262,24 +262,51 @@ router.post('/question-groups', authenticate, requireRole('super_admin'), parseJ
 router.get('/question-groups', authenticate, requireRole('super_admin'), async (req: Request, res: Response) => {
   try {
     const groups = await QuestionGroupModel.find().sort({ createdAt: 1 });
-    const questions = await QuestionModel.find();
-    const formatQuestionsList = (qList: unknown[]) => {
-      return qList.map((q) => serializeQuestionForRole(q as ScorableQuestionLike, req.user?.role));
-    };
+    const questionCounts = await QuestionModel.aggregate([
+      {
+        $project: {
+          groupId: {
+            $trim: {
+              input: { $convert: { input: '$groupId', to: 'string', onNull: '', onError: '' } },
+            },
+          },
+          groupName: {
+            $toLower: {
+              $trim: {
+                input: { $convert: { input: '$groupName', to: 'string', onNull: '', onError: '' } },
+              },
+            },
+          },
+          difficulty: {
+            $toLower: {
+              $trim: {
+                input: { $convert: { input: '$difficulty', to: 'string', onNull: '', onError: '' } },
+              },
+            },
+          },
+        },
+      },
+      {
+        $group: {
+          _id: { groupId: '$groupId', groupName: '$groupName', difficulty: '$difficulty' },
+          count: { $sum: 1 },
+        },
+      },
+    ]);
 
     const withCounts = groups.map((g) => {
       const gIdStr = g._id.toString();
       const gNameLower = (g.name || '').trim().toLowerCase();
-
-      const groupQuestions = questions.filter((q) => {
-        const qGroupId = (q.groupId || '').toString().trim();
-        const qGroupName = (q.groupName || '').toString().trim().toLowerCase();
-        return qGroupId === gIdStr || (qGroupName && qGroupName === gNameLower);
-      });
-
-      const easyQuestions = groupQuestions.filter((q) => (q.difficulty || '').trim().toLowerCase() === 'easy');
-      const mediumQuestions = groupQuestions.filter((q) => (q.difficulty || '').trim().toLowerCase() === 'medium');
-      const hardQuestions = groupQuestions.filter((q) => (q.difficulty || '').trim().toLowerCase() === 'hard');
+      const groupCounts = questionCounts.filter((entry: any) =>
+        entry._id.groupId === gIdStr || (entry._id.groupName && entry._id.groupName === gNameLower)
+      );
+      const countForDifficulty = (difficulty: string) => groupCounts
+        .filter((entry: any) => entry._id.difficulty === difficulty)
+        .reduce((total: number, entry: any) => total + entry.count, 0);
+      const easyCount = countForDifficulty('easy');
+      const mediumCount = countForDifficulty('medium');
+      const hardCount = countForDifficulty('hard');
+      const questionCount = groupCounts.reduce((total: number, entry: any) => total + entry.count, 0);
 
       return {
         id: gIdStr,
@@ -287,23 +314,14 @@ router.get('/question-groups', authenticate, requireRole('super_admin'), async (
         name: g.name,
         description: g.description,
         createdAt: g.createdAt,
-        questionCount: groupQuestions.length,
-        easyCount: easyQuestions.length,
-        mediumCount: mediumQuestions.length,
-        hardCount: hardQuestions.length,
+        questionCount,
+        easyCount,
+        mediumCount,
+        hardCount,
         breakdown: {
-          Easy: {
-            count: easyQuestions.length,
-            questions: formatQuestionsList(easyQuestions),
-          },
-          Medium: {
-            count: mediumQuestions.length,
-            questions: formatQuestionsList(mediumQuestions),
-          },
-          Hard: {
-            count: hardQuestions.length,
-            questions: formatQuestionsList(hardQuestions),
-          },
+          Easy: { count: easyCount, questions: [] },
+          Medium: { count: mediumCount, questions: [] },
+          Hard: { count: hardCount, questions: [] },
         },
       };
     });
@@ -1071,18 +1089,93 @@ router.put('/questions/:id', authenticate, requireRole('super_admin'), parseJson
 // SEC-06: List Questions (Filtered by groupId, difficulty) - Super Admin Only
 router.get('/questions', authenticate, requireRole('super_admin'), async (req: Request, res: Response) => {
   try {
-    const { groupId, difficulty } = req.query as {
+    const { groupId, groupName, difficulty, search } = req.query as {
       groupId?: string;
+      groupName?: string;
       difficulty?: string;
+      search?: string;
     };
 
+    const parsePositiveInteger = (value: unknown, fallback: number, field: string): number | null => {
+      if (value === undefined) return fallback;
+      if (typeof value !== 'string' || !/^[1-9]\d*$/.test(value)) {
+        res.status(400).json({ error: `${field} must be a positive integer.` });
+        return null;
+      }
+      const parsed = Number(value);
+      if (!Number.isSafeInteger(parsed)) {
+        res.status(400).json({ error: `${field} must be a positive safe integer.` });
+        return null;
+      }
+      return parsed;
+    };
+    const page = parsePositiveInteger(req.query.page, 1, 'page');
+    if (page === null) return;
+    const limit = parsePositiveInteger(req.query.limit, 50, 'limit');
+    if (limit === null) return;
+    if (limit > 100) {
+      return res.status(400).json({ error: 'limit must not exceed 100.' });
+    }
+    if (search !== undefined && (typeof search !== 'string' || search.length > 200)) {
+      return res.status(400).json({ error: 'search must be a string no longer than 200 characters.' });
+    }
+
     const query: any = {};
-    if (groupId) query.groupId = groupId;
-    if (difficulty) query.difficulty = difficulty;
+    if (groupId?.trim() && groupName?.trim()) {
+      query.$or = [
+        { groupId: groupId.trim() },
+        { groupName: new RegExp(`^${escapeRegExp(groupName.trim())}$`, 'i') },
+      ];
+    } else if (groupId?.trim()) {
+      query.groupId = groupId.trim();
+    } else if (groupName?.trim()) {
+      query.groupName = new RegExp(`^${escapeRegExp(groupName.trim())}$`, 'i');
+    }
+    if (difficulty?.trim()) query.difficulty = difficulty.trim();
+    const normalizedSearch = search?.trim();
+    if (normalizedSearch) {
+      const searchExpression = new RegExp(escapeRegExp(normalizedSearch), 'i');
+      const searchFilter = { $or: [
+        { content: searchExpression },
+        { options: searchExpression },
+        { correctAnswer: searchExpression },
+        { groupName: searchExpression },
+        { difficulty: searchExpression },
+      ] };
+      if (query.$or) {
+        query.$and = [{ $or: query.$or }, searchFilter];
+        delete query.$or;
+      } else {
+        query.$or = searchFilter.$or;
+      }
+    }
 
-    const list = await QuestionModel.find(query).sort({ createdAt: -1 });
+    const offset = (page - 1) * limit;
+    if (!Number.isSafeInteger(offset)) {
+      return res.status(400).json({ error: 'Requested page offset is too large.' });
+    }
+    const [list, total, difficultyCounts] = await Promise.all([
+      QuestionModel.find(query)
+        .sort({ createdAt: -1, _id: -1 })
+        .skip(offset)
+        .limit(limit),
+      QuestionModel.countDocuments(query),
+      groupId?.trim()
+        ? Promise.all(['Easy', 'Medium', 'Hard'].map((value) =>
+          QuestionModel.countDocuments({ ...query, difficulty: value })
+        )).then(([easy, medium, hard]) => ({ Easy: easy, Medium: medium, Hard: hard }))
+        : Promise.resolve(undefined),
+    ]);
 
-    return res.json(formatDocs(list));
+    const result = {
+      questions: formatDocs(list),
+      total,
+      page,
+      limit,
+      totalPages: Math.ceil(total / limit),
+      ...(difficultyCounts ? { difficultyCounts } : {}),
+    };
+    return res.json(result);
   } catch (err: any) {
     return res.status(500).json({ error: 'Failed to list questions' });
   }

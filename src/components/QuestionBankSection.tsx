@@ -21,11 +21,12 @@ import {
   Maximize2,
 } from 'lucide-react';
 import { getAuthHeaders, getCsrfToken } from '../utils/csrf.ts';
+import { requestQuestionPage } from '../utils/questionBankApi.ts';
 
 interface QuestionBankSectionProps {
   token: string;
   questionGroups: any[];
-  allQuestions: any[];
+  questionTotal: number;
   onRefreshData: () => Promise<void>;
 }
 
@@ -288,7 +289,7 @@ function ReadOnlyQuestionDetailCard({
 export function QuestionBankSection({
   token,
   questionGroups,
-  allQuestions,
+  questionTotal,
   onRefreshData,
 }: QuestionBankSectionProps) {
   // Question groups sorted A to Z by name (matches the displayed dropdown options)
@@ -312,6 +313,13 @@ export function QuestionBankSection({
   // Group View Modal
   const [viewGroupModal, setViewGroupModal] = useState<any | null>(null);
   const [modalSearch, setModalSearch] = useState('');
+  const [groupQuestions, setGroupQuestions] = useState<any[]>([]);
+  const [groupQuestionsTotal, setGroupQuestionsTotal] = useState(0);
+  const [groupQuestionsPage, setGroupQuestionsPage] = useState(1);
+  const [groupQuestionsTotalPages, setGroupQuestionsTotalPages] = useState(0);
+  const [groupDifficultyCounts, setGroupDifficultyCounts] = useState<Record<string, number>>({});
+  const [isLoadingGroupQuestions, setIsLoadingGroupQuestions] = useState(false);
+  const [groupQuestionsError, setGroupQuestionsError] = useState('');
 
   // Single Question View Modal (Read Only)
   const [viewSingleQuestion, setViewSingleQuestion] = useState<any | null>(null);
@@ -869,67 +877,49 @@ export function QuestionBankSection({
     }
   };
 
-  // Pre-calculate single-pass difficulty breakdown per group
-  const groupBreakdownsMap = React.useMemo(() => {
-    const map = new Map<string, { Easy: any[]; Medium: any[]; Hard: any[] }>();
-
-    for (const q of allQuestions) {
-      const gId = (q.groupId || '').toString().trim();
-      const gName = (q.groupName || '').toString().trim().toLowerCase();
-      const diff = (q.difficulty || '').trim().toLowerCase();
-      const normalizedDiff: 'Easy' | 'Medium' | 'Hard' =
-        diff === 'easy' ? 'Easy' : diff === 'hard' ? 'Hard' : 'Medium';
-
-      const keys = [gId, gName].filter(Boolean);
-      for (const k of keys) {
-        if (!map.has(k)) {
-          map.set(k, { Easy: [], Medium: [], Hard: [] });
-        }
-        map.get(k)![normalizedDiff].push(q);
-      }
-    }
-
-    return map;
-  }, [allQuestions]);
-
   const getGroupBreakdown = React.useCallback(
     (grp: any) => {
-      const grpIdStr = (grp.id || grp._id || '').toString().trim();
-      const grpNameLower = (grp.name || '').trim().toLowerCase();
-
-      const bucket =
-        (grpIdStr && groupBreakdownsMap.get(grpIdStr)) ||
-        (grpNameLower && groupBreakdownsMap.get(grpNameLower)) || { Easy: [], Medium: [], Hard: [] };
-
-      const getDifficultyTier = (level: 'Easy' | 'Medium' | 'Hard') => {
-        const questions = bucket[level];
-        const fallbackTier = grp.breakdown?.[level];
-        const fallbackQuestions = fallbackTier?.questions || [];
-        const fallbackCount =
-          fallbackTier?.count ??
-          (level === 'Easy' ? grp.easyCount : level === 'Medium' ? grp.mediumCount : grp.hardCount);
-
-        return {
-          count: questions.length > 0 ? questions.length : fallbackCount || 0,
-          questions: questions.length > 0 ? questions : fallbackQuestions,
-        };
-      };
-
-      const easyTier = getDifficultyTier('Easy');
-      const mediumTier = getDifficultyTier('Medium');
-      const hardTier = getDifficultyTier('Hard');
-
       return {
-        Easy: easyTier,
-        Medium: mediumTier,
-        Hard: hardTier,
-        total: easyTier.count + mediumTier.count + hardTier.count,
+        Easy: { count: Number(grp.easyCount) || 0, questions: [] },
+        Medium: { count: Number(grp.mediumCount) || 0, questions: [] },
+        Hard: { count: Number(grp.hardCount) || 0, questions: [] },
+        total: Number(grp.questionCount) || 0,
       };
     },
-    [groupBreakdownsMap]
+    []
   );
 
-  // Dynamically derive the view group data and questions from the latest allQuestions and questionGroups
+  useEffect(() => {
+    if (!viewGroupModal) return;
+    const groupId = String(viewGroupModal.id || viewGroupModal._id || '');
+    const groupName = String(viewGroupModal.name || '');
+    let canceled = false;
+    const timer = setTimeout(async () => {
+      setIsLoadingGroupQuestions(true);
+      setGroupQuestionsError('');
+      try {
+        const result = await requestQuestionPage({
+          page: groupQuestionsPage,
+          limit: 50,
+          groupId,
+          groupName,
+          search: modalSearch,
+        }, getAuthHeaders(token));
+        if (canceled) return;
+        setGroupQuestions(result.questions);
+        setGroupQuestionsTotal(result.total);
+        setGroupQuestionsTotalPages(result.totalPages);
+        setGroupDifficultyCounts((result as any).difficultyCounts || {});
+      } catch {
+        if (!canceled) setGroupQuestionsError('Unable to load group questions. Please try again.');
+      } finally {
+        if (!canceled) setIsLoadingGroupQuestions(false);
+      }
+    }, modalSearch ? 250 : 0);
+    return () => { canceled = true; clearTimeout(timer); };
+  }, [viewGroupModal, groupQuestionsPage, modalSearch, token]);
+
+  // Derive group review details from the current server page and global count metadata.
   const activeViewGroup = useMemo(() => {
     if (!viewGroupModal) return null;
     const gId = (viewGroupModal.id || viewGroupModal._id || '').toString().trim();
@@ -939,12 +929,29 @@ export function QuestionBankSection({
         (g) => (g.id || g._id || '').toString().trim() === gId || (g.name || '').trim().toLowerCase() === gName
       ) || viewGroupModal;
 
-    const breakdown = getGroupBreakdown(currentGrp);
+    const pageQuestionsByDifficulty = (difficulty: string) => groupQuestions.filter((question) =>
+      String(question.difficulty || '').trim().toLowerCase() === difficulty.toLowerCase()
+    );
+    const breakdown = {
+      Easy: {
+        count: groupDifficultyCounts.Easy ?? (Number(currentGrp.easyCount) || 0),
+        questions: pageQuestionsByDifficulty('Easy'),
+      },
+      Medium: {
+        count: groupDifficultyCounts.Medium ?? (Number(currentGrp.mediumCount) || 0),
+        questions: pageQuestionsByDifficulty('Medium'),
+      },
+      Hard: {
+        count: groupDifficultyCounts.Hard ?? (Number(currentGrp.hardCount) || 0),
+        questions: pageQuestionsByDifficulty('Hard'),
+      },
+      total: modalSearch.trim() ? groupQuestionsTotal : (Number(currentGrp.questionCount) || 0),
+    };
     return {
       ...currentGrp,
       breakdown,
     };
-  }, [viewGroupModal, questionGroups, getGroupBreakdown]);
+  }, [viewGroupModal, questionGroups, groupQuestions, groupDifficultyCounts, modalSearch, groupQuestionsTotal]);
 
   return (
     <div className="space-y-8 max-w-7xl">
@@ -1436,7 +1443,7 @@ export function QuestionBankSection({
             <p className="text-xs text-slate-500 dark:text-slate-400">Total collection breakdown across active groups</p>
           </div>
           <span className="text-sm font-semibold font-mono text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 px-3 py-1 rounded-md border border-slate-200 dark:border-slate-700 tabular-nums">
-            Total Questions: {allQuestions.length}
+            Total Questions: {questionTotal}
           </span>
         </div>
         {sortedQuestionGroups.length > 0 ? (
@@ -1476,6 +1483,10 @@ export function QuestionBankSection({
                       onClick={() => {
                         setViewGroupModal(grp);
                         setModalSearch('');
+                        setGroupQuestionsPage(1);
+                        setGroupQuestions([]);
+                        setGroupQuestionsTotal(0);
+                        setGroupQuestionsTotalPages(0);
                       }}
                       className="text-xs px-2.5 py-1.5 rounded-md bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 flex items-center justify-center gap-1 transition-colors flex-1 font-medium cursor-pointer"
                     >
@@ -1563,13 +1574,16 @@ export function QuestionBankSection({
                     type="text"
                     placeholder="Search questions..."
                     value={modalSearch}
-                    onChange={(e) => setModalSearch(e.target.value)}
+                    onChange={(e) => {
+                      setModalSearch(e.target.value);
+                      setGroupQuestionsPage(1);
+                    }}
                     className="w-full pl-8 pr-8 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:bg-white dark:focus:bg-slate-800 focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 outline-none transition-colors"
                   />
                   {modalSearch && (
                     <button
                       type="button"
-                      onClick={() => setModalSearch('')}
+                      onClick={() => { setModalSearch(''); setGroupQuestionsPage(1); }}
                       className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-600 dark:hover:text-white text-xs cursor-pointer"
                       title="Clear search"
                     >
@@ -1593,6 +1607,12 @@ export function QuestionBankSection({
 
             {/* Modal Body: Grouped by Difficulty */}
             <div className="flex-1 overflow-y-auto pr-1 space-y-6">
+              {isLoadingGroupQuestions && (
+                <p className="text-xs text-slate-500 dark:text-slate-400">Loading questions…</p>
+              )}
+              {groupQuestionsError && (
+                <p role="alert" className="text-xs text-rose-600 dark:text-rose-400">{groupQuestionsError}</p>
+              )}
               {(() => {
                 const searchLower = modalSearch.trim().toLowerCase();
                 const filterQuestion = (q: any) => {
@@ -1618,7 +1638,7 @@ export function QuestionBankSection({
                       </p>
                       <button
                         type="button"
-                        onClick={() => setModalSearch('')}
+                        onClick={() => { setModalSearch(''); setGroupQuestionsPage(1); }}
                         className="mt-2 text-xs px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-300 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer shadow-2xs font-medium"
                       >
                         Clear search
@@ -1629,7 +1649,7 @@ export function QuestionBankSection({
 
                 return (['Easy', 'Medium', 'Hard'] as const).map((diff) => {
                   const questions = diff === 'Easy' ? easyList : diff === 'Medium' ? mediumList : hardList;
-                  const totalInTier = (activeViewGroup?.breakdown?.[diff]?.questions || []).length;
+                  const totalInTier = activeViewGroup?.breakdown?.[diff]?.count ?? questions.length;
                   return (
                     <div key={diff} className="space-y-3">
                       <div className="flex items-center gap-2">
@@ -1673,6 +1693,27 @@ export function QuestionBankSection({
                   );
                 });
               })()}
+              {groupQuestionsTotalPages > 1 && (
+                <div className="flex items-center justify-between gap-3 border-t border-slate-100 dark:border-slate-800 pt-3">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Page {groupQuestionsPage} of {groupQuestionsTotalPages} · {groupQuestionsTotal} matching questions
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={groupQuestionsPage <= 1 || isLoadingGroupQuestions}
+                      onClick={() => setGroupQuestionsPage((page) => Math.max(1, page - 1))}
+                      className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 text-xs disabled:opacity-40"
+                    >Previous</button>
+                    <button
+                      type="button"
+                      disabled={groupQuestionsPage >= groupQuestionsTotalPages || isLoadingGroupQuestions}
+                      onClick={() => setGroupQuestionsPage((page) => page + 1)}
+                      className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 text-xs disabled:opacity-40"
+                    >Next</button>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Modal Footer */}

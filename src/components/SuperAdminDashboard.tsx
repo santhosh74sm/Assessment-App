@@ -11,6 +11,7 @@ import { ProfileMenu } from './ProfileMenu.tsx';
 import type { PublishAssessmentFormState } from './PublishAssessmentSection.tsx';
 import { to12Hour, getLocalTodayDate, getLocalCurrentTime12H, getLocalFutureDate } from '../utils/dateTime.ts';
 import { getAuthHeaders } from '../utils/csrf.ts';
+import { requestQuestionPage } from '../utils/questionBankApi.ts';
 
 // Code splitting for large workspace sub-sections (PERF-LOW-01)
 const SchoolsSection = lazy(() =>
@@ -56,7 +57,7 @@ export function SuperAdminDashboard({ token, currentUser, onLogout }: SuperAdmin
   // Shared shared data
   const [schools, setSchools] = useState<any[]>([]);
   const [questionGroups, setQuestionGroups] = useState<any[]>([]);
-  const [allQuestions, setAllQuestions] = useState<any[]>([]);
+  const [questionTotal, setQuestionTotal] = useState(0);
   const [historyList, setHistoryList] = useState<any[]>([]);
   const [selectedHistoryDetail, setSelectedHistoryDetail] = useState<any | null>(null);
 
@@ -84,12 +85,11 @@ export function SuperAdminDashboard({ token, currentUser, onLogout }: SuperAdmin
     try {
       const [resGrp, resQ] = await Promise.all([
         fetch('/api/question-groups', { headers }),
-        fetch('/api/questions', { headers }),
+        requestQuestionPage({ page: 1, limit: 1 }, headers),
       ]);
       const dataGrp = await resGrp.json();
-      const dataQ = await resQ.json();
       setQuestionGroups(Array.isArray(dataGrp) ? dataGrp : []);
-      setAllQuestions(Array.isArray(dataQ) ? dataQ : []);
+      setQuestionTotal(resQ.total);
     } catch (e) {
       console.error('Failed to load question bank', e);
     }
@@ -431,7 +431,7 @@ export function SuperAdminDashboard({ token, currentUser, onLogout }: SuperAdmin
               <QuestionBankSection
                 token={token}
                 questionGroups={questionGroups}
-                allQuestions={allQuestions}
+                questionTotal={questionTotal}
                 onRefreshData={loadQuestionBank}
               />
             )}
@@ -440,7 +440,6 @@ export function SuperAdminDashboard({ token, currentUser, onLogout }: SuperAdmin
               <PublishAssessmentSection
                 token={token}
                 schools={schools}
-                allQuestions={allQuestions}
                 formState={publishFormState}
                 onFormStateChange={setPublishFormState}
                 editingPublishId={editingPublishId}

@@ -281,7 +281,8 @@ export const QuestionSchema = new Schema<IQuestionDocument>(
   }
 );
 
-QuestionSchema.index({ groupId: 1, difficulty: 1, createdAt: -1 });
+QuestionSchema.index({ createdAt: -1, _id: -1 });
+QuestionSchema.index({ groupId: 1, difficulty: 1, createdAt: -1, _id: -1 });
 
 // ==========================================
 // 5. PUBLISHED TEST SCHEMA & MODEL

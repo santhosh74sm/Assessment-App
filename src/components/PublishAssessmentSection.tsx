@@ -38,6 +38,7 @@ import {
   formatAvailabilityWindow,
 } from '../utils/dateTime.ts';
 import { getAuthHeaders } from '../utils/csrf.ts';
+import { filterQuestionsForRandomPool, mergeOrderedQuestionIds, requestAllQuestionPages, toggleQuestionIds } from '../utils/questionBankApi.ts';
 
 export interface TargetItem {
   id: string;
@@ -75,7 +76,6 @@ export interface PublishAssessmentFormState {
 export interface PublishAssessmentSectionProps {
   token: string;
   schools: any[];
-  allQuestions: any[];
   onPublishSuccess: () => Promise<void>;
   formState?: PublishAssessmentFormState;
   onFormStateChange?: (state: PublishAssessmentFormState) => void;
@@ -1659,7 +1659,6 @@ function TargetCard({
 export function PublishAssessmentSection({
   token,
   schools,
-  allQuestions,
   onPublishSuccess,
   formState,
   onFormStateChange,
@@ -1667,6 +1666,29 @@ export function PublishAssessmentSection({
   editingPublishId,
   onCancelEdit,
 }: PublishAssessmentSectionProps) {
+  const [questionBankQuestions, setQuestionBankQuestions] = useState<any[]>([]);
+  const [questionBankTotal, setQuestionBankTotal] = useState(0);
+  const [isLoadingQuestionBank, setIsLoadingQuestionBank] = useState(true);
+  const [questionBankLoadError, setQuestionBankLoadError] = useState('');
+  useEffect(() => {
+    let active = true;
+    setIsLoadingQuestionBank(true);
+    setQuestionBankLoadError('');
+    requestAllQuestionPages({}, getAuthHeaders(token))
+      .then(({ questions, total }) => {
+        if (!active) return;
+        setQuestionBankQuestions(questions);
+        setQuestionBankTotal(total);
+      })
+      .catch(() => {
+        if (active) setQuestionBankLoadError('Unable to load the complete Question Bank. Please try again.');
+      })
+      .finally(() => {
+        if (active) setIsLoadingQuestionBank(false);
+      });
+    return () => { active = false; };
+  }, [token]);
+
   const currentEditId = editingPublishId || formState?.editingPublishId || null;
   const isEditMode = Boolean(currentEditId);
 
@@ -1842,7 +1864,7 @@ export function PublishAssessmentSection({
   const [templateToDelete, setTemplateToDelete] = useState<{ id: string; name: string } | null>(null);
   const [isDeletingTemplate, setIsDeletingTemplate] = useState(false);
 
-  // Dynamically group allQuestions into Group -> Difficulty -> Questions hierarchy
+  // Dynamically group the paginated API results into the existing selection hierarchy.
   const groupsHierarchy = React.useMemo(() => {
     const groupMap = new Map<
       string,
@@ -1854,7 +1876,7 @@ export function PublishAssessmentSection({
       }
     >();
 
-    for (const q of allQuestions) {
+    for (const q of questionBankQuestions) {
       const gName = (q.groupName || 'General').trim();
       const gId = q.groupId ? String(q.groupId) : gName;
       if (!groupMap.has(gName)) {
@@ -1904,7 +1926,7 @@ export function PublishAssessmentSection({
           allGroupQuestions: g.allQuestions,
         };
       });
-  }, [allQuestions]);
+  }, [questionBankQuestions]);
 
   // Synchronize randomSelectedDifficulties if in edit mode or formState has initial question IDs
   useEffect(() => {
@@ -1912,11 +1934,11 @@ export function PublishAssessmentSection({
       publishMode === 'Random Questions' &&
       randomSelectedDifficulties.size === 0 &&
       selectedQuestionsForPublish.length > 0 &&
-      allQuestions.length > 0
+      questionBankQuestions.length > 0
     ) {
       const inferred = new Set<string>();
       for (const qId of selectedQuestionsForPublish) {
-        const q = allQuestions.find((item) => item.id === qId);
+        const q = questionBankQuestions.find((item) => item.id === qId);
         if (q) {
           const g = (q.groupName || 'General').trim();
           const d = (q.difficulty || 'Medium').trim();
@@ -1928,41 +1950,32 @@ export function PublishAssessmentSection({
         setRandomSelectedDifficulties(inferred);
       }
     }
-  }, [publishMode, selectedQuestionsForPublish, allQuestions]);
+  }, [publishMode, selectedQuestionsForPublish, questionBankQuestions]);
 
   // Calculate eligible question pool for Random Questions mode strictly from selected difficulties
   const randomEligibleQuestions = React.useMemo(() => {
-    if (randomSelectedDifficulties.size === 0) return [];
-    return allQuestions.filter((q) => {
-      const gName = (q.groupName || 'General').trim();
-      const rawDiff = (q.difficulty || 'Medium').trim();
-      const normalizedDiff = rawDiff.charAt(0).toUpperCase() + rawDiff.slice(1).toLowerCase();
-      const diffKey = ['Easy', 'Medium', 'Hard'].includes(normalizedDiff) ? normalizedDiff : rawDiff;
-      return (
-        randomSelectedDifficulties.has(`${gName}::${diffKey}`) ||
-        randomSelectedDifficulties.has(`${gName}::${rawDiff}`)
-      );
-    });
-  }, [allQuestions, randomSelectedDifficulties]);
+    return filterQuestionsForRandomPool(questionBankQuestions, randomSelectedDifficulties);
+  }, [questionBankQuestions, randomSelectedDifficulties]);
 
   const randomEligiblePoolCount = randomEligibleQuestions.length;
 
   // Prune any deleted question IDs from selectedQuestionsForPublish when Question Bank updates
   useEffect(() => {
-    if (Array.isArray(allQuestions)) {
-      const liveIds = new Set(allQuestions.map((q) => String(q.id || q._id)));
+    if (isLoadingQuestionBank || questionBankLoadError) return;
+    if (Array.isArray(questionBankQuestions)) {
+      const liveIds = new Set(questionBankQuestions.map((q) => String(q.id || q._id)));
       setSelectedQuestionsForPublish((prev) => {
         const filtered = prev.filter((id) => liveIds.has(String(id)));
         return filtered.length !== prev.length ? filtered : prev;
       });
     }
-  }, [allQuestions]);
+  }, [questionBankQuestions, isLoadingQuestionBank, questionBankLoadError]);
 
   // Questions prepared for student-style preview based on current publish mode and shuffle
   const previewQuestionsList: AssessmentPreviewQuestion[] = React.useMemo(() => {
     if (publishMode === 'Selected Questions') {
       const qMap = new Map<string, any>();
-      for (const q of allQuestions) {
+      for (const q of questionBankQuestions) {
         if (q.id) qMap.set(String(q.id), q);
         if (q._id) qMap.set(String(q._id), q);
       }
@@ -2071,7 +2084,7 @@ export function PublishAssessmentSection({
     }
   }, [
     publishMode,
-    allQuestions,
+    questionBankQuestions,
     selectedQuestionsForPublish,
     questionsSnapshot,
     isEditMode,
@@ -2326,13 +2339,7 @@ export function PublishAssessmentSection({
     allVisibleQuestionIds.some((id) => selectedQuestionsSet.has(id));
 
   const handleToggleAllGroups = () => {
-    if (isAllGroupsChecked) {
-      const toRemove = new Set(allVisibleQuestionIds);
-      setSelectedQuestionsForPublish((prev) => prev.filter((id) => !toRemove.has(id)));
-    } else {
-      const newSelected = new Set([...selectedQuestionsForPublish, ...allVisibleQuestionIds]);
-      setSelectedQuestionsForPublish(Array.from(newSelected));
-    }
+    setSelectedQuestionsForPublish((prev) => toggleQuestionIds(prev, allVisibleQuestionIds, !isAllGroupsChecked));
   };
 
   const handleToggleGroup = (groupQuestions: any[]) => {
@@ -2340,13 +2347,7 @@ export function PublishAssessmentSection({
     const isGroupAllSelected =
       groupQIds.length > 0 && groupQIds.every((id) => selectedQuestionsSet.has(id));
 
-    if (isGroupAllSelected) {
-      const toRemove = new Set(groupQIds);
-      setSelectedQuestionsForPublish((prev) => prev.filter((id) => !toRemove.has(id)));
-    } else {
-      const newSelected = new Set([...selectedQuestionsForPublish, ...groupQIds]);
-      setSelectedQuestionsForPublish(Array.from(newSelected));
-    }
+    setSelectedQuestionsForPublish((prev) => toggleQuestionIds(prev, groupQIds, !isGroupAllSelected));
   };
 
   const handleToggleDifficulty = (diffQuestions: any[]) => {
@@ -2354,20 +2355,14 @@ export function PublishAssessmentSection({
     const isDiffAllSelected =
       diffQIds.length > 0 && diffQIds.every((id) => selectedQuestionsSet.has(id));
 
-    if (isDiffAllSelected) {
-      const toRemove = new Set(diffQIds);
-      setSelectedQuestionsForPublish((prev) => prev.filter((id) => !toRemove.has(id)));
-    } else {
-      const newSelected = new Set([...selectedQuestionsForPublish, ...diffQIds]);
-      setSelectedQuestionsForPublish(Array.from(newSelected));
-    }
+    setSelectedQuestionsForPublish((prev) => toggleQuestionIds(prev, diffQIds, !isDiffAllSelected));
   };
 
   const handleToggleQuestion = (qId: string) => {
     if (selectedQuestionsSet.has(qId)) {
       setSelectedQuestionsForPublish((prev) => prev.filter((id) => id !== qId));
     } else {
-      setSelectedQuestionsForPublish((prev) => [...prev, qId]);
+      setSelectedQuestionsForPublish((prev) => mergeOrderedQuestionIds(prev, [qId]));
     }
   };
 
@@ -2552,7 +2547,7 @@ export function PublishAssessmentSection({
 
     if (targetMode === 'Selected Questions') {
       const validQIds = Array.isArray(tpl.selectedQuestionIds)
-        ? tpl.selectedQuestionIds.filter((id: string) => allQuestions.some((q) => q.id === id))
+        ? tpl.selectedQuestionIds.filter((id: string) => questionBankQuestions.some((q) => q.id === id))
         : [];
       setSelectedQuestionsForPublish(validQIds);
       setShuffleQuestions(Boolean(tpl.shuffleQuestions));
@@ -2566,7 +2561,7 @@ export function PublishAssessmentSection({
         // Legacy template migration: infer group::difficulty from saved question IDs
         const inferred = new Set<string>();
         for (const qId of tpl.selectedQuestionIds) {
-          const q = allQuestions.find((item) => item.id === qId);
+          const q = questionBankQuestions.find((item) => item.id === qId);
           if (q) {
             const g = (q.groupName || 'General').trim();
             const d = (q.difficulty || 'Medium').trim();
@@ -3212,6 +3207,12 @@ export function PublishAssessmentSection({
             </div>
 
             {/* Search Bar + Expand / Collapse Controls */}
+            {isLoadingQuestionBank && (
+              <p className="text-xs text-slate-500 dark:text-slate-400">Loading all Question Bank pages…</p>
+            )}
+            {questionBankLoadError && (
+              <p role="alert" className="text-xs text-rose-600 dark:text-rose-400">{questionBankLoadError}</p>
+            )}
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
               <div className="relative flex-1">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -3569,9 +3570,9 @@ export function PublishAssessmentSection({
                     title="Select or deselect all groups and levels"
                   />
                   <span>Select All Groups</span>
-                  {allQuestions.length > 0 && (
+                  {questionBankTotal > 0 && (
                     <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 font-normal">
-                      ({allQuestions.length} Total questions in bank)
+                      ({questionBankTotal} Total questions in bank)
                     </span>
                   )}
                 </label>
@@ -3777,7 +3778,7 @@ export function PublishAssessmentSection({
 
           <button
             type="submit"
-            disabled={isSubmitting || schools.length === 0}
+            disabled={isSubmitting || isLoadingQuestionBank || Boolean(questionBankLoadError) || schools.length === 0}
             className="flex-1 py-3 rounded-lg font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow-2xs transition-colors text-sm disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer"
           >
             <Send className="w-4 h-4" />
