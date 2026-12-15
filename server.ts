@@ -8,11 +8,11 @@ import fs from 'fs';
 import crypto from 'crypto';
 import {
   connectMongoDB,
-  getMongoConnectionInfo,
   registerConnectionListeners,
   startBackgroundMongoReconnect,
   stopBackgroundMongoReconnect,
 } from './backend/database.ts';
+import { createHealthRouter } from './backend/routes/health.ts';
 import { getJwtSecret, parseCookies } from './backend/middleware/auth.ts';
 import { createRateLimiter } from './backend/middleware/rateLimiter.ts';
 
@@ -144,33 +144,8 @@ async function startServer() {
   // before any route-specific JSON parser can buffer a request body.
   app.use('/api', apiIngressRateLimiter);
 
-  // Root and API health check endpoints for Cloud Run / Nginx container probes
-  // SEC-LOW-01: Public health endpoints must NOT expose hostnames, ports, URIs, or internal topology
-  app.get('/health', (_req, res) => {
-    res.status(200).json({ status: 'ok', service: 'Puzzles Assessment Engine' });
-  });
-
-  app.get('/api/health', (_req, res) => {
-    const info = getMongoConnectionInfo();
-    res.status(200).json({
-      status: 'ok',
-      service: 'Puzzles Assessment Engine (Node.js + Express)',
-      uptime: process.uptime(),
-      database: {
-        status: info.isConnected ? 'connected' : 'disconnected',
-        readyState: info.readyState,
-      },
-    });
-  });
-
-  // Database status and verification endpoint (Sanitized against info leakage)
-  app.get('/api/database/status', (_req, res) => {
-    const info = getMongoConnectionInfo();
-    res.json({
-      status: info.isConnected ? 'connected' : 'disconnected',
-      readyState: info.readyState,
-    });
-  });
+  // Root liveness and API readiness probes; public responses omit connection details.
+  app.use(createHealthRouter());
 
   // Serve downloadable static assets
   app.use(express.static(path.resolve(process.cwd(), 'public')));
