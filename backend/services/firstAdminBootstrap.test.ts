@@ -1,3 +1,4 @@
+import '../testRuntime.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { bootstrapFirstSuperAdmin, FirstAdminBootstrapError, initializeFirstAdminSetupState, provisionFirstSuperAdmin } from './firstAdminBootstrap.ts';

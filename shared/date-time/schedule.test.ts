@@ -1,3 +1,4 @@
+import '../../backend/testRuntime.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { isAssessmentExpired, isScheduledForFuture } from './availability.ts';

@@ -7,6 +7,8 @@ import { provisionFirstSuperAdmin } from './services/firstAdminBootstrap.ts';
 mongoose.set('bufferCommands', false);
 
 export const REQUIRED_DATABASE_NAME = 'puzzles_assessment_dev' as const;
+export const TEST_DATABASE_ENV_NAME = 'MONGO_TEST_DB_NAME' as const;
+const DATABASE_NAME_PATTERN = /^[A-Za-z0-9_-]{1,63}$/;
 
 export class DatabaseConfigurationError extends Error {
   constructor(message: string) {
@@ -17,14 +19,76 @@ export class DatabaseConfigurationError extends Error {
 
 const MONGO_URI_PATTERN = /^mongodb(?:\+srv)?:\/\/[^/?#]+(?:\/[^?#]*)?(?:\?[^#]*)?$/i;
 
-/** Return the sole supported database, rejecting any legacy override that disagrees. */
-export function getTargetDatabaseName(): typeof REQUIRED_DATABASE_NAME {
+function assertNonLocalIsolatedMongoUri(uri: string): void {
+  if (!isIsolatedDatabaseRuntime()) return;
+  const authority = uri.match(/^mongodb(?:\+srv)?:\/\/([^/?#]+)/i)?.[1];
+  const hostname = authority?.slice(authority.lastIndexOf('@') + 1).split(':')[0]
+    .replace(/^\[|\]$/g, '').toLowerCase();
+  const isLocalIpv4 = Boolean(hostname && /^127(?:\.\d{1,3}){3}$/.test(hostname));
+  const isLocalHost = !hostname || hostname === 'localhost' || hostname.endsWith('.localhost') ||
+    hostname === '::1' || hostname === '0.0.0.0' || hostname === '::' || isLocalIpv4;
+  if (isLocalHost) {
+    throw new DatabaseConfigurationError(
+      'Isolated database runtime requires the configured non-local MONGO_URI cluster; local MongoDB targets are not permitted.'
+    );
+  }
+}
+
+function mongoUriHosts(uri: string): { srvHost?: string; hosts?: string[] } {
+  const authority = uri.match(/^mongodb(?:\+srv)?:\/\/([^/?#]+)/i)?.[1] || '';
+  const hostList = authority.slice(authority.lastIndexOf('@') + 1).split(',').map((entry) => {
+    if (entry.startsWith('[')) {
+      const closeBracket = entry.indexOf(']');
+      const host = entry.slice(1, closeBracket).toLowerCase();
+      const port = entry.slice(closeBracket + 1).replace(/^:/, '') || '27017';
+      return `${host}:${port}`;
+    }
+    const separator = entry.lastIndexOf(':');
+    const host = (separator < 0 ? entry : entry.slice(0, separator)).toLowerCase();
+    const port = separator < 0 ? '27017' : entry.slice(separator + 1);
+    return `${host}:${port}`;
+  }).sort();
+  if (/^mongodb\+srv:/i.test(uri)) {
+    return { srvHost: hostList[0]?.replace(/:\d+$/, '') };
+  }
+  return { hosts: hostList };
+}
+
+export function isTestRuntime(): boolean {
+  return process.env.APP_ENV === 'test' || process.env.NODE_ENV === 'test' || Boolean(process.env.NODE_TEST_CONTEXT);
+}
+
+function isIsolatedDatabaseRuntime(): boolean {
+  return isTestRuntime() || process.env.MONGO_TEST_DB_NAME !== undefined;
+}
+
+/** Select the primary database normally and require an explicit isolated database in tests. */
+export function getTargetDatabaseName(): string {
   const configuredName = process.env.MONGO_DB_NAME?.trim();
   if (configuredName && configuredName !== REQUIRED_DATABASE_NAME) {
     throw new DatabaseConfigurationError(
       `MONGO_DB_NAME must be ${REQUIRED_DATABASE_NAME}; refusing to select another database.`
     );
   }
+
+  const configuredTestDatabaseName = process.env[TEST_DATABASE_ENV_NAME];
+  if (isTestRuntime() || configuredTestDatabaseName !== undefined) {
+    const testDatabaseName = configuredTestDatabaseName?.trim();
+    if (!testDatabaseName || !DATABASE_NAME_PATTERN.test(testDatabaseName)) {
+      throw new DatabaseConfigurationError(
+        isTestRuntime()
+          ? `${TEST_DATABASE_ENV_NAME} is required in test runtime and must be a valid MongoDB database name.`
+          : `${TEST_DATABASE_ENV_NAME} must be a valid MongoDB database name when configured.`
+      );
+    }
+    if (testDatabaseName === REQUIRED_DATABASE_NAME) {
+      throw new DatabaseConfigurationError(
+        `${TEST_DATABASE_ENV_NAME} must not match the primary database ${REQUIRED_DATABASE_NAME}.`
+      );
+    }
+    return testDatabaseName;
+  }
+
   return REQUIRED_DATABASE_NAME;
 }
 
@@ -54,11 +118,12 @@ export function resolveMongoUri(): string {
       'MONGO_URI is invalid or incomplete. Use a valid mongodb:// or mongodb+srv:// URI.'
     );
   }
+  assertNonLocalIsolatedMongoUri(uri);
   return uri;
 }
 
-/** Validate any URI path, then force the connection URI to the sole supported database. */
-export function buildTargetUri(baseUri: string): string {
+/** Keep the configured cluster and URI options while selecting the runtime's verified database. */
+export function buildTargetUri(baseUri: string, targetDb = getTargetDatabaseName()): string {
   const uri = sanitizeMongoUri(baseUri);
   if (!MONGO_URI_PATTERN.test(uri) || /[\s\u0000-\u001f]/.test(uri)) {
     throw new DatabaseConfigurationError(
@@ -73,12 +138,166 @@ export function buildTargetUri(baseUri: string): string {
     );
   }
   const uriDatabaseName = parts[2]?.slice(1) || '';
-  if (uriDatabaseName && uriDatabaseName !== REQUIRED_DATABASE_NAME) {
+  if (uriDatabaseName && uriDatabaseName !== REQUIRED_DATABASE_NAME && uriDatabaseName !== targetDb) {
     throw new DatabaseConfigurationError(
-      `MONGO_URI names a database other than ${REQUIRED_DATABASE_NAME}; refusing to connect.`
+      `MONGO_URI names a database other than the permitted target; refusing to connect.`
     );
   }
-  return `${parts[1]}/${REQUIRED_DATABASE_NAME}${parts[3] || ''}`;
+  return `${parts[1]}/${targetDb}${parts[3] || ''}`;
+}
+
+export function prepareIsolatedMongoConnection(
+  _requestedUri: string,
+  options: Record<string, any> = {},
+): { uri: string; options: Record<string, any> } {
+  const targetDb = getTargetDatabaseName();
+  if (options.dbName && options.dbName !== targetDb) {
+    throw new DatabaseConfigurationError(
+      'Isolated database runtime rejected a MongoDB connection requesting a different database.'
+    );
+  }
+  const configuredUri = resolveMongoUri();
+  if (!configuredUri) {
+    throw new DatabaseConfigurationError('Isolated database runtime requires MONGO_URI before any MongoDB connection.');
+  }
+  return {
+    uri: buildTargetUri(configuredUri, targetDb),
+    options: { ...options, dbName: targetDb },
+  };
+}
+
+/** Fail before test files run when test isolation has not been configured. */
+if (isTestRuntime()) getTargetDatabaseName();
+
+const TEST_GUARDS_INSTALLED = Symbol.for('puzzles-assessment.test-mongo-guards');
+
+export function assertTestDatabaseOperationAllowed(databaseName: string | undefined, operation: string): void {
+  if (!isIsolatedDatabaseRuntime()) return;
+  const targetDb = getTargetDatabaseName();
+  if (databaseName !== targetDb) {
+    throw new DatabaseConfigurationError(
+      `Isolated database runtime blocked MongoDB ${operation} outside its verified target database.`
+    );
+  }
+}
+
+function installTestDatabaseGuards(): void {
+  const mongooseAny = mongoose as any;
+  if (mongooseAny[TEST_GUARDS_INSTALLED]) return;
+  mongooseAny[TEST_GUARDS_INSTALLED] = true;
+
+  const connectionPrototype = mongooseAny.Connection.prototype;
+  const originalOpenUri = connectionPrototype.openUri;
+  connectionPrototype.openUri = function guardedOpenUri(uri: string, options: Record<string, any> = {}) {
+    if (!isIsolatedDatabaseRuntime()) return originalOpenUri.call(this, uri, options);
+    const safeConnection = prepareIsolatedMongoConnection(uri, options);
+    return originalOpenUri.call(this, safeConnection.uri, safeConnection.options);
+  };
+
+  const guardConnectionMethods = ['createCollection', 'createCollections', 'dropDatabase', 'bulkWrite', 'syncIndexes'];
+  for (const methodName of guardConnectionMethods) {
+    const original = connectionPrototype[methodName];
+    if (typeof original !== 'function') continue;
+    connectionPrototype[methodName] = function guardedConnectionMutation(...args: any[]) {
+      assertTestDatabaseOperationAllowed(this.name, methodName);
+      return original.apply(this, args);
+    };
+  }
+
+  const driver = mongooseAny.mongo;
+  const originalClientDb = driver.MongoClient.prototype.db;
+  driver.MongoClient.prototype.db = function guardedClientDb(databaseName?: string, options?: Record<string, any>) {
+    if (!isIsolatedDatabaseRuntime()) return originalClientDb.call(this, databaseName, options);
+    const targetDb = getTargetDatabaseName();
+    if (databaseName && databaseName !== targetDb) {
+      throw new DatabaseConfigurationError(
+        'Isolated database runtime rejected MongoDB client selection outside its configured target.'
+      );
+    }
+    return originalClientDb.call(this, targetDb, options);
+  };
+
+  const originalClientConnect = driver.MongoClient.prototype.connect;
+  driver.MongoClient.prototype.connect = function guardedClientConnect(...args: any[]) {
+    if (isIsolatedDatabaseRuntime()) {
+      const expected = mongoUriHosts(resolveMongoUri());
+      const actual = this.options?.srvHost
+        ? { srvHost: String(this.options.srvHost).toLowerCase() }
+        : { hosts: (this.options?.hosts || []).map((host: any) => `${String(host.host).toLowerCase()}:${host.port || 27017}`).sort() };
+      if ((expected.srvHost && actual.srvHost !== expected.srvHost) ||
+          (!expected.srvHost && JSON.stringify(actual.hosts) !== JSON.stringify(expected.hosts))) {
+        throw new DatabaseConfigurationError(
+          'Isolated database runtime blocked a MongoDB client using a cluster other than the configured MONGO_URI.'
+        );
+      }
+    }
+    return originalClientConnect.apply(this, args);
+  };
+
+  const collectionMethods = [
+    'insertOne', 'insertMany', 'bulkWrite', 'updateOne', 'updateMany', 'replaceOne',
+    'deleteOne', 'deleteMany', 'findOneAndUpdate', 'findOneAndReplace', 'findOneAndDelete',
+    'findAndModify', 'createIndex', 'createIndexes', 'dropIndex', 'dropIndexes', 'drop', 'rename',
+    'initializeOrderedBulkOp', 'initializeUnorderedBulkOp', 'createSearchIndex', 'createSearchIndexes',
+    'updateSearchIndex', 'dropSearchIndex', 'dropSearchIndexes',
+  ];
+  for (const methodName of collectionMethods) {
+    const original = driver.Collection.prototype[methodName];
+    if (typeof original !== 'function') continue;
+    driver.Collection.prototype[methodName] = function guardedCollectionMutation(...args: any[]) {
+      assertTestDatabaseOperationAllowed(this.dbName, methodName);
+      return original.apply(this, args);
+    };
+  }
+  const originalAggregate = driver.Collection.prototype.aggregate;
+  if (typeof originalAggregate === 'function') {
+    driver.Collection.prototype.aggregate = function guardedAggregate(pipeline: Array<Record<string, any>>, ...args: any[]) {
+      if (pipeline?.some((stage) => stage?.$out !== undefined || stage?.$merge !== undefined)) {
+        assertTestDatabaseOperationAllowed(this.dbName, 'aggregate write');
+      }
+      return originalAggregate.call(this, pipeline, ...args);
+    };
+  }
+  const originalDbAggregate = driver.Db.prototype.aggregate;
+  if (typeof originalDbAggregate === 'function') {
+    driver.Db.prototype.aggregate = function guardedDbAggregate(pipeline: Array<Record<string, any>>, ...args: any[]) {
+      if (pipeline?.some((stage) => stage?.$out !== undefined || stage?.$merge !== undefined)) {
+        assertTestDatabaseOperationAllowed(this.databaseName, 'database aggregate write');
+      }
+      return originalDbAggregate.call(this, pipeline, ...args);
+    };
+  }
+
+  const dbMethods = ['createCollection', 'createIndex', 'dropCollection', 'dropDatabase', 'renameCollection'];
+  for (const methodName of dbMethods) {
+    const original = driver.Db.prototype[methodName];
+    if (typeof original !== 'function') continue;
+    driver.Db.prototype[methodName] = function guardedDatabaseMutation(...args: any[]) {
+      assertTestDatabaseOperationAllowed(this.databaseName, methodName);
+      return original.apply(this, args);
+    };
+  }
+
+  const originalCommand = driver.Db.prototype.command;
+  driver.Db.prototype.command = function guardedDatabaseCommand(command: Record<string, unknown>, ...args: any[]) {
+    const mutatingCommands = new Set([
+      'insert', 'update', 'delete', 'findAndModify', 'create', 'createIndexes', 'dropIndexes', 'drop',
+      'dropDatabase', 'renameCollection', 'collMod', 'applyOps', 'createUser', 'dropUser', 'updateUser',
+      'grantRolesToUser', 'revokeRolesFromUser', 'createRole', 'dropRole', 'updateRole', 'grantRolesToRole',
+      'revokeRolesFromRole', 'dropAllUsersFromDatabase', 'mapReduce', 'convertToCapped', 'emptycapped',
+    ]);
+    const commandName = Object.keys(command || {}).find((key) => mutatingCommands.has(key));
+    if (commandName) assertTestDatabaseOperationAllowed(this.databaseName, commandName);
+    return originalCommand.call(this, command, ...args);
+  };
+}
+
+installTestDatabaseGuards();
+
+if (isTestRuntime()) {
+  const { acquireTestRunLock } = await import('../scripts/testRunLock.mjs');
+  const testRunLock = await acquireTestRunLock({ inheritedToken: process.env.PUZZLES_TEST_RUN_LOCK_TOKEN });
+  process.once('exit', testRunLock.releaseSync);
 }
 
 function databaseErrorCode(error: any): string {
@@ -104,7 +323,7 @@ function assertConnectedToRequiredDatabase(): void {
   }
 }
 
-/** Connect only to the fixed target. Provisioning is deliberately not part of connection. */
+/** Connect only to the runtime's validated target. Provisioning is deliberately not part of connection. */
 export async function connectMongoDB(): Promise<{ isConnected: boolean; dbName: string }> {
   const targetDb = getTargetDatabaseName();
   const rawUri = resolveMongoUri();
@@ -210,7 +429,11 @@ export async function ensureInitialSuperAdmin(): Promise<void> {
 }
 
 export function isMongoReady(): boolean {
-  return mongoose.connection.readyState === 1 && mongoose.connection.name === REQUIRED_DATABASE_NAME;
+  try {
+    return mongoose.connection.readyState === 1 && mongoose.connection.name === getTargetDatabaseName();
+  } catch {
+    return false;
+  }
 }
 
 let hasRegisteredListeners = false;
@@ -219,14 +442,22 @@ export function registerConnectionListeners(): void {
   hasRegisteredListeners = true;
 
   mongoose.connection.on('disconnected', () => {
-    console.warn(`[Database] Connection to ${REQUIRED_DATABASE_NAME} lost.`);
+    console.warn(`[Database] Connection to the permitted database lost.`);
   });
   mongoose.connection.on('reconnected', () => {
-    if (mongoose.connection.name === REQUIRED_DATABASE_NAME) {
-      console.log(`[Database] Connection re-established for ${REQUIRED_DATABASE_NAME}.`);
+    let targetDb: string;
+    try {
+      targetDb = getTargetDatabaseName();
+    } catch {
+      void disconnectSilently();
+      console.error('[Database] Reconnection target could not be verified; connection closed.');
+      return;
+    }
+    if (mongoose.connection.name === targetDb) {
+      console.log(`[Database] Connection re-established for the permitted database: ${targetDb}.`);
     } else {
       void disconnectSilently();
-      console.error(`[Database] Reconnection target mismatch; connection closed. Required target: ${REQUIRED_DATABASE_NAME}.`);
+      console.error('[Database] Reconnection target mismatch; connection closed.');
     }
   });
   mongoose.connection.on('error', (error: any) => {
@@ -240,16 +471,16 @@ export function startBackgroundMongoReconnect(intervalMs = 15000): void {
   if (reconnectTimer) return;
   reconnectTimer = setInterval(async () => {
     if (mongoose.connection.readyState !== 0) return;
-    console.log(`[Database] Retrying connection to permitted database ${REQUIRED_DATABASE_NAME}.`);
+    console.log('[Database] Retrying connection to the permitted database.');
     try {
       const result = await connectMongoDB();
       if (result.isConnected) {
-        console.log(`[Database] Reconnection verified for ${REQUIRED_DATABASE_NAME}.`);
+        console.log(`[Database] Reconnection verified for ${result.dbName}.`);
         stopBackgroundMongoReconnect();
       }
     } catch (error: any) {
       const errorName = typeof error?.name === 'string' ? error.name : 'UnknownError';
-      console.error(`[Database] Reconnection stopped (${errorName}); required target is ${REQUIRED_DATABASE_NAME}.`);
+      console.error(`[Database] Reconnection stopped (${errorName}); refusing an unverified database target.`);
       stopBackgroundMongoReconnect();
     }
   }, intervalMs);
