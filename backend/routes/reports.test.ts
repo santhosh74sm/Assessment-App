@@ -2,7 +2,75 @@ import '../testRuntime.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { ClientSession } from 'mongoose';
-import { persistAssignmentScoreAndStatus } from './reports.ts';
+import mongoose from 'mongoose';
+import { StudentTestAssignmentModel } from '../../database/models.ts';
+import type { QuestionAttemptLog } from '../types.ts';
+import { calculateReviewedTotals, createReportsRouter, persistAssignmentScoreAndStatus } from './reports.ts';
+
+function item(fields: Partial<QuestionAttemptLog>): QuestionAttemptLog {
+  return { questionId: 'q', groupName: 'A', difficulty: 'Easy', content: 'Q',
+    studentAnswer: null, timeTakenSeconds: 0, ...fields };
+}
+
+const auto = item({ questionId: 'auto', points: 10, correctAnswer: 'A', isCorrect: true, earnedPoints: 10 });
+
+test('manual recalculation excludes ungraded awards and preserves automatic scoring without overrides', () => {
+  const ungraded = item({ assessorScore: 5 });
+  assert.deepEqual(calculateReviewedTotals([auto, ungraded]), {
+    earnedPointsTotal: 10, finalScore: 100, correctCount: 1, wrongCount: 0,
+  });
+  assert.equal(calculateReviewedTotals([ungraded])?.finalScore, 0);
+  assert.equal(calculateReviewedTotals([{ ...auto, assessorScore: 0 }])?.finalScore, 0);
+  assert.equal(calculateReviewedTotals([{ ...auto, assessorScore: null }])?.finalScore, 100);
+  assert.equal(calculateReviewedTotals([{ ...auto, assessorScore: 11 }]), null);
+  assert.equal(calculateReviewedTotals([{ ...auto, earnedPoints: 11 }]), null);
+});
+
+test('manual score handler rejects invalid awards before persistence and accepts zero through full credit', async (t) => {
+  const router = createReportsRouter({
+    parseJson1MiB: (_req, _res, next) => next(),
+    parseStudentListPagination: () => null, escapeRegExp: s => s, formatDocs: () => [],
+  });
+  const handler = router.stack.find(layer => String(layer.route?.path).endsWith('/score'))?.route?.stack.at(-1)?.handle;
+  assert.ok(handler);
+  let assignment: any;
+  t.mock.method(StudentTestAssignmentModel, 'findById', async () => assignment);
+  // Stop at the transaction boundary. The commit and rollback tests below exercise persistence.
+  const sessions = t.mock.method(mongoose, 'startSession', async () => ({
+    async withTransaction() {}, async endSession() {},
+  }));
+  const cases: [unknown, unknown, number?][] = [
+    [10, 5, 75], [10, 10, 100], [10, 0, 50], [10, '2.5', 63],
+    [10, 11], [10, -1], [0, 5], [0, 0], [undefined, 5], [null, 5],
+    ['invalid', 5], [-1, 5], [Infinity, 5], [NaN, 5], [true, 1],
+    [10, NaN], [10, Infinity], [10, 'Infinity'], [10, 'bad'], [10, ' '],
+    [10, false], [10, [5]], [10, null], [10, undefined],
+  ];
+  for (const [points, score, expected] of cases) {
+    const target = item({ points: points as number });
+    assignment = { _id: 'a', questions: [auto, target], markModified() {} };
+    const before = sessions.mock.callCount();
+    let status = 200;
+    let forwarded: unknown;
+    const response = { status(code: number) { status = code; return this; }, json() {} };
+    const request = { params: { assignmentId: 'a', questionId: 'q' }, body: { score },
+      user: { role: 'super_admin', userId: 'reviewer', sid: 'test', username: 'reviewer' } };
+    await handler(request as unknown as Parameters<typeof handler>[0],
+      response as Parameters<typeof handler>[1], (error: unknown) => { forwarded = error; });
+    assert.equal(forwarded, undefined);
+    if (expected === undefined) {
+      assert.equal(status, 400);
+      assert.equal(target.assessorScore, undefined);
+      assert.equal(assignment.scoreOutOf100, undefined);
+      assert.equal(sessions.mock.callCount(), before);
+    } else {
+      assert.equal(status, 200);
+      assert.equal(sessions.mock.callCount(), before + 1);
+      assert.equal(assignment.scoreOutOf100, expected);
+      assert.equal(target.assessorScore, Number(score));
+    }
+  }
+});
 
 function createScoreHarness(options: { statusError?: Error } = {}) {
   const committed = { assignmentScore: 20, statusScore: 20 };

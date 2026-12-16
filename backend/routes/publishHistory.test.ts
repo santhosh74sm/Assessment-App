@@ -14,6 +14,7 @@ import {
 } from '../../database/models.ts';
 import { readFileSync } from 'node:fs';
 import { createPublishHistoryRouter } from './publishHistory.ts';
+import { createStudentAssessmentsRouter } from './studentAssessments.ts';
 import { errorHandler } from '../middleware/errorHandler.ts';
 
 function replace(target: any, key: string, value: any, restores: Array<() => void>) {
@@ -53,6 +54,54 @@ async function invoke(handler: any, publishId = 'publish-1') {
   return { status, body };
 }
 
+test('a roster transfer keeps assigned tests visible and startable without deleting history', async () => {
+  const restores: Array<() => void> = [];
+  const pass = () => {};
+  const router = createStudentAssessmentsRouter({
+    parseJson1MiB: pass, parseJson5MiB: pass, answerRateLimiter: pass, requireStudentRole: () => pass,
+    getServerAuthoritativeNow: () => new Date(), escapeRegExp: value => value,
+  });
+  const studentId = 'student-1';
+  const questionId = new mongoose.Types.ObjectId().toString();
+  const pub = { _id: 'pub', startDate: 'Today', endDate: 'Open',
+    targets: [{ schoolIds: ['school'], classes: ['Grade 5'], sections: ['A'] }] };
+  const assignment = { _id: 'assignment', publishedTestId: 'pub', studentId, status: 'NOT_STARTED',
+    questions: [{ questionId, content: 'Q', timeAllowedSeconds: 60 }] };
+  const status = { _id: 'row', studentId, status: 'NOT_STARTED' };
+  const session = { withTransaction: (run: () => unknown) => run(), endSession() {} };
+  replace(mongoose, 'startSession', async () => session, restores);
+  replace(UserModel, 'findOne', () => query({ uniqueStudentId: studentId, schoolId: 'school', className: 'Grade 6', section: 'B' }), restores);
+  replace(PublishedTestModel, 'find', async () => [pub], restores);
+  replace(PublishedTestModel, 'findById', async () => pub, restores);
+  replace(QuestionModel, 'find', () => query([{ _id: questionId }]), restores);
+  replace(StudentTestAssignmentModel, 'find', () => query([assignment]), restores);
+  replace(StudentTestAssignmentModel, 'findById', async () => assignment, restores);
+  for (const method of ['deleteOne', 'deleteMany']) {
+    replace(StudentTestAssignmentModel, method, () => assert.fail('Unexpected deletion'), restores);
+  }
+  replace(StudentTestAssignmentModel, 'findOneAndUpdate', async (_: unknown, update: any) =>
+    Object.assign(assignment, update.$set), restores);
+  replace(PublishHistoryStudentsModel, 'find', () => ({ session() { return this; }, exec: async () => [status] }), restores);
+  replace(PublishHistoryStudentsModel, 'updateOne', async (_: unknown, update: any) => {
+    Object.assign(status, update.$set);
+    return { matchedCount: 1, modifiedCount: 1 };
+  }, restores);
+  const call = async (path: string) => {
+    const handler = (router as any).stack.find((layer: any) => layer.route?.path === path).route.stack.at(-1).handle;
+    return handler({ user: { role: 'student', studentId }, params: { assignmentId: assignment._id } },
+      { json: (body: unknown) => body }, (error: unknown) => { throw error; });
+  };
+  try {
+    const cards = await call('/student/tests');
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].canStart, true);
+    assert.equal(status.status, 'NOT_STARTED');
+    const started = await call('/student/tests/:assignmentId/start');
+    assert.equal(started.status, 'IN_PROGRESS');
+    assert.equal(status.status, 'IN_PROGRESS');
+  } finally { restores.reverse().forEach(restore => restore()); }
+});
+
 test('Publish History detail preserves API status lists while sourcing them from child documents', async () => {
   const restores: Array<() => void> = [];
   const history = {
@@ -60,13 +109,13 @@ test('Publish History detail preserves API status lists while sourcing them from
     studentsStatus: [{ studentId: 'stale-embedded', status: 'COMPLETED' }],
     targets: [], questionsSnapshot: [], questionIds: [], schoolName: 'North',
   };
-  const assignment = { studentId: 'student-1', status: 'COMPLETED', schoolName: 'North', scoreOutOf100: 90 };
+  const assignment = { studentId: 'student-1', status: 'COMPLETED', schoolName: 'North', scoreOutOf100: 90, className: '5', section: 'A' };
   const status = { publishId: 'publish-1', studentId: 'student-1', uniqueStudentId: 'student-1', status: 'COMPLETED', scoreOutOf100: 90, schoolName: 'North' };
   replace(PublishHistoryModel, 'findOne', () => Promise.resolve(history), restores);
   replace(PublishedTestModel, 'findById', () => ({ lean: async () => null }), restores);
   replace(StudentTestAssignmentModel, 'find', async () => [assignment], restores);
   replace(PublishHistoryStudentsModel, 'find', () => query([status]), restores);
-  replace(UserModel, 'find', () => query([]), restores);
+  replace(UserModel, 'find', () => query([{ _id: 'user-1', uniqueStudentId: 'student-1', className: '6', section: 'B' }]), restores);
   replace(SchoolModel, 'find', async () => [], restores);
   replace(QuestionModel, 'find', () => query([]), restores);
   replace(QuestionGroupModel, 'find', () => query([]), restores);
@@ -75,6 +124,8 @@ test('Publish History detail preserves API status lists while sourcing them from
     assert.equal(response.status, 200);
     assert.equal(response.body.studentsStatus[0].studentId, 'student-1');
     assert.equal(response.body.studentsStatus[0].scoreOutOf100, 90);
+    assert.equal(response.body.studentsStatus[0].className, '5');
+    assert.equal(response.body.studentsStatus[0].section, 'A');
     assert.equal(response.body.completedStudents.length, 1);
     assert.equal(response.body.studentsStatus.some((row: any) => row.studentId === 'stale-embedded'), false);
   } finally {
@@ -96,6 +147,7 @@ test('Publish History list keeps summary fields and school counts without readin
     const response = await invoke(getHandler(makeRouter(), '/publish-history', 'get'));
     assert.equal(response.status, 200);
     assert.deepEqual(response.body[0].schoolCounts, [{ schoolName: 'North', schoolId: 'school-1', count: 2 }]);
+    assert.equal(response.body[0].totalRecipients, 2);
     assert.equal(projection.studentsStatus, 0);
     assert.equal('studentsStatus' in response.body[0], false);
   } finally {

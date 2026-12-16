@@ -78,6 +78,72 @@ export function deduplicatePublishCandidates(studentLists: TargetStudentLean[][]
   return Array.from(uniqueStudents.values());
 }
 
+function buildQuestionSnapshot(q: Question) {
+  const ranking = Boolean(q.isRanking || q.isRankingQuestion || q.questionType?.toLowerCase() === 'ranking');
+  return {
+    id: q.id,
+    questionId: q.id,
+    groupId: q.groupId,
+    groupName: (q.groupName || 'General').trim(),
+    difficulty: q.difficulty || 'Medium',
+    content: q.content,
+    points: q.points != null ? Number(q.points) : null,
+    timeAllowedSeconds: q.timeSeconds != null ? Number(q.timeSeconds) : null,
+    timeSeconds: q.timeSeconds != null ? Number(q.timeSeconds) : null,
+    options: q.options || [],
+    answerType: q.answerType || 'single',
+    isRanking: ranking,
+    isRankingQuestion: ranking,
+    questionType: q.questionType || (ranking ? 'Ranking' : undefined),
+    correctAnswer: q.correctAnswer ?? null,
+    correctAnswers: Array.isArray(q.correctAnswers)
+      ? q.correctAnswers
+      : (Array.isArray(q.correctAnswer) ? q.correctAnswer : (q.correctAnswer ? [String(q.correctAnswer)] : [])),
+    enableWrittenExplanation: Boolean(q.enableWrittenExplanation),
+    defaultInput: q.defaultInput !== undefined ? Boolean(q.defaultInput) : true,
+    scoringGuide: q.scoringGuide || q.metadata?.scoringGuide,
+    expectedResponse: q.expectedResponse || q.metadata?.expectedResponse,
+    metadata: q.metadata || {},
+    pairs: q.metadata?.pairs || [],
+    images: q.images || [],
+    imageLayout: q.imageLayout || 'auto',
+  };
+}
+
+function buildAttemptQuestion(q: Question): QuestionAttemptLog {
+  const snapshot = buildQuestionSnapshot(q);
+  return {
+    ...snapshot,
+    scoringGuide: typeof snapshot.scoringGuide === 'string' ? snapshot.scoringGuide : undefined,
+    studentAnswer: null,
+    writtenExplanation: '',
+    isCorrect: false,
+    timeTakenSeconds: 0,
+    earnedPoints: 0,
+  };
+}
+
+function normalizeSelection(input: unknown): string[] | string {
+  if (!Array.isArray(input)) return 'Select a list of question IDs.';
+  const ids = new Set<string>();
+  for (const value of input) {
+    const id = typeof value === 'string' ? value.trim().toLowerCase() : '';
+    if (!/^[a-f0-9]{24}$/.test(id)) return 'Invalid question ID in selection.';
+    if (ids.has(id)) return 'Duplicate question ID. Select each question only once.';
+    ids.add(id);
+  }
+  return [...ids];
+}
+
+function validatePlan(plan: Question[], count: number, pool: Map<string, Question>): string | null {
+  const ids = normalizeSelection(plan.map(q => q.id));
+  if (typeof ids === 'string') return ids;
+  if (ids.length !== count || ids.some(id => !pool.has(id))) {
+    return 'Cannot assign the requested number of unique questions from this selection.';
+  }
+  return null;
+}
+
 export function createPublishingRouter({
   parseJson2MiB,
   parseJson5MiB,
@@ -661,10 +727,12 @@ router.post('/publish', authenticate, requireRole('super_admin'), parseJson5MiB,
       startTime,
       endDate,
       endTime,
-      selectedQuestionIds,
       randomCount,
       shuffle,
     } = req.body;
+
+    const selectedQuestionIds = normalizeSelection(req.body.selectedQuestionIds);
+    if (typeof selectedQuestionIds === 'string') return res.status(400).json({ error: selectedQuestionIds });
 
     const idempotencyKey = String(req.get('Idempotency-Key') || '').trim();
     if (!idempotencyKey || idempotencyKey.length > 128) {
@@ -787,37 +855,10 @@ router.post('/publish', authenticate, requireRole('super_admin'), parseJson5MiB,
 
     const allQuestionsDocs = await QuestionModel.find({ _id: { $in: selectedQuestionIds || [] } });
     const allQuestions: Question[] = formatDocs(allQuestionsDocs);
-
-    const eligibleQuestionsSnapshot = allQuestions
-      .filter((q) => (selectedQuestionIds || []).includes(q.id))
-      .map((q) => ({
-        id: q.id,
-        questionId: q.id,
-        groupId: q.groupId,
-        groupName: (q.groupName || 'General').trim(),
-        difficulty: (q.difficulty || 'Medium').trim(),
-        content: q.content,
-        points: q.points != null ? Number(q.points) : null,
-        timeAllowedSeconds: q.timeSeconds != null ? Number(q.timeSeconds) : null,
-        timeSeconds: q.timeSeconds != null ? Number(q.timeSeconds) : null,
-        options: q.options || [],
-        answerType: q.answerType || 'single',
-        isRanking: Boolean(q.isRanking || q.isRankingQuestion || String(q.questionType || '').toLowerCase() === 'ranking'),
-        isRankingQuestion: Boolean(q.isRanking || q.isRankingQuestion || String(q.questionType || '').toLowerCase() === 'ranking'),
-        questionType: q.questionType || (q.isRanking ? 'Ranking' : undefined),
-        correctAnswer: q.correctAnswer ?? null,
-        correctAnswers: Array.isArray(q.correctAnswers)
-          ? q.correctAnswers
-          : (Array.isArray(q.correctAnswer) ? q.correctAnswer : (q.correctAnswer ? [String(q.correctAnswer)] : [])),
-        enableWrittenExplanation: Boolean(q.enableWrittenExplanation),
-        defaultInput: q.defaultInput !== undefined ? Boolean(q.defaultInput) : true,
-        scoringGuide: q.scoringGuide || q.metadata?.scoringGuide,
-        expectedResponse: q.expectedResponse || q.metadata?.expectedResponse,
-        metadata: q.metadata || {},
-        pairs: q.metadata?.pairs || [],
-        images: q.images || [],
-        imageLayout: q.imageLayout || 'auto',
-      }));
+    const questionMap = new Map(allQuestions.map(q => [q.id, q]));
+    const orderedQuestions = selectedQuestionIds.map(id => questionMap.get(id)).filter((q): q is Question => !!q);
+    const expectedCount = publishMode === 'Selected Questions' ? selectedQuestionIds.length : Number(randomCount);
+    const eligibleQuestionsSnapshot = orderedQuestions.map(buildQuestionSnapshot);
 
     const allTargetStudentIds = Array.from(
       new Set(validation.normalizedTargets!.flatMap((t) => t.studentIds || []))
@@ -840,15 +881,10 @@ router.post('/publish', authenticate, requireRole('super_admin'), parseJson5MiB,
     // Prepare each student's ordered question selection once so transaction retries
     // reuse the exact same random selection and shuffle order.
     const questionSelectionPlans: string[][] = [];
-    const questionMap = new Map(allQuestions.map((q) => [q.id, q]));
     for (const student of candidateStudents) {
       let studentQuestionList: Question[] = [];
 
       if (publishMode === 'Selected Questions') {
-        const orderedQuestions = (selectedQuestionIds || [])
-          .map((id: string) => questionMap.get(id))
-          .filter(Boolean) as Question[];
-
         if (shuffle) {
           studentQuestionList = [...orderedQuestions];
           for (let i = studentQuestionList.length - 1; i > 0; i--) {
@@ -860,14 +896,15 @@ router.post('/publish', authenticate, requireRole('super_admin'), parseJson5MiB,
         }
       } else {
         const insights = computeStudentInsights(student.uniqueStudentId!, pastAssignments);
-        const candidatePool = allQuestions.filter((q) => (selectedQuestionIds || []).includes(q.id));
         studentQuestionList = selectRandomQuestionsForRuleEngine(
-          Number(randomCount) || 5,
-          candidatePool.length > 0 ? candidatePool : allQuestions,
+          expectedCount,
+          allQuestions,
           insights
         );
       }
 
+      const error = validatePlan(studentQuestionList, expectedCount, questionMap);
+      if (error) return res.status(400).json({ error });
       questionSelectionPlans.push(studentQuestionList.map((q) => q.id));
     }
 
@@ -879,38 +916,8 @@ router.post('/publish', authenticate, requireRole('super_admin'), parseJson5MiB,
       for (let i = startIndex; i < endIndex; i++) {
         const student = candidateStudents[i];
         const studentQuestionList = questionSelectionPlans[i]
-          .map((questionId) => questionMap.get(questionId))
-          .filter(Boolean) as Question[];
-        const questionLogs: QuestionAttemptLog[] = studentQuestionList.map((q: any) => ({
-          questionId: q.id,
-          groupName: q.groupName,
-          difficulty: q.difficulty,
-          questionType: q.questionType || (q.isRanking || q.isRankingQuestion ? 'Ranking' : undefined),
-          answerType: q.answerType || 'single',
-          isRanking: Boolean(q.isRanking || q.isRankingQuestion || String(q.questionType || '').toLowerCase() === 'ranking'),
-          isRankingQuestion: Boolean(q.isRanking || q.isRankingQuestion || String(q.questionType || '').toLowerCase() === 'ranking'),
-          content: q.content,
-          points: q.points != null ? Number(q.points) : null,
-          studentAnswer: null,
-          writtenExplanation: '',
-          enableWrittenExplanation: Boolean(q.enableWrittenExplanation),
-          defaultInput: q.defaultInput !== undefined ? Boolean(q.defaultInput) : true,
-          correctAnswer: q.correctAnswer ?? null,
-          correctAnswers: Array.isArray(q.correctAnswers)
-            ? q.correctAnswers
-            : (Array.isArray(q.correctAnswer) ? q.correctAnswer : (q.correctAnswer ? [String(q.correctAnswer)] : [])),
-          isCorrect: false,
-          timeAllowedSeconds: q.timeSeconds != null ? Number(q.timeSeconds) : null,
-          timeSeconds: q.timeSeconds != null ? Number(q.timeSeconds) : null,
-          timeTakenSeconds: 0,
-          earnedPoints: 0,
-          scoringGuide: q.scoringGuide || q.metadata?.scoringGuide,
-          expectedResponse: q.expectedResponse || q.metadata?.expectedResponse,
-          options: q.options || [],
-          metadata: q.metadata || {},
-          images: q.images || [],
-          imageLayout: q.imageLayout || 'auto',
-        }));
+          .map(questionId => questionMap.get(questionId)!);
+        const questionLogs = studentQuestionList.map(buildAttemptQuestion);
         const stSchool = schoolMap.get(student.schoolId || '');
 
         assignments.push({
@@ -1262,6 +1269,8 @@ router.get('/published-tests/:publishId', authenticate, requireRole('super_admin
 
 // Update / Edit an Existing Published Assessment
 const handleUpdatePublishedAssessment = async (req: Request, res: Response, next: express.NextFunction) => {
+  const selectedQuestionIds = normalizeSelection(req.body?.selectedQuestionIds);
+  if (typeof selectedQuestionIds === 'string') return res.status(400).json({ error: selectedQuestionIds });
   const actualResponse = res;
   let responseStatus = 200;
   let responseBody: unknown;
@@ -1295,7 +1304,6 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response, next
       startTime,
       endDate,
       endTime,
-      selectedQuestionIds,
       randomCount,
       shuffle,
     } = req.body;
@@ -1408,29 +1416,13 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response, next
     // Prepare questions snapshot
     const allQuestionsDocs = await QuestionModel.find({ _id: { $in: selectedQuestionIds || [] } }).session(session!);
     const allQuestions: Question[] = formatDocs(allQuestionsDocs);
-    const selectedQuestionsDocs = allQuestions.filter((q) => (selectedQuestionIds || []).includes(q.id));
-    const eligibleQuestionsSnapshot = selectedQuestionsDocs.map((q) => ({
-      id: q.id,
-      questionId: q.id,
-      groupName: (q.groupName || 'General').trim(),
-      difficulty: (q.difficulty || 'Medium').trim(),
-      content: q.content,
-      points: q.points != null ? Number(q.points) : null,
-      timeAllowedSeconds: q.timeSeconds != null ? Number(q.timeSeconds) : null,
-      timeSeconds: q.timeSeconds != null ? Number(q.timeSeconds) : null,
-      options: q.options || [],
-      isRanking: Boolean(q.isRanking || q.isRankingQuestion || String(q.questionType || '').toLowerCase() === 'ranking'),
-      isRankingQuestion: Boolean(q.isRanking || q.isRankingQuestion || String(q.questionType || '').toLowerCase() === 'ranking'),
-      questionType: q.questionType || (q.isRanking ? 'Ranking' : undefined),
-      enableWrittenExplanation: Boolean(q.enableWrittenExplanation),
-      defaultInput: q.defaultInput !== undefined ? Boolean(q.defaultInput) : true,
-      scoringGuide: q.scoringGuide || q.metadata?.scoringGuide,
-      expectedResponse: q.expectedResponse || q.metadata?.expectedResponse,
-      metadata: q.metadata || {},
-      pairs: q.metadata?.pairs || [],
-      images: q.images || [],
-      imageLayout: q.imageLayout || 'auto',
-    }));
+    const questionMap = new Map(allQuestions.map(q => [q.id, q]));
+    const selectedQuestionsDocs = selectedQuestionIds.map(id => questionMap.get(id)).filter((q): q is Question => !!q);
+    const expectedCount = publishMode === 'Selected Questions' ? selectedQuestionIds.length : Number(randomCount);
+    if (selectedQuestionsDocs.length < expectedCount || !Number.isSafeInteger(expectedCount)) {
+      return res.status(400).json({ error: 'Cannot assign the requested number of unique questions from this selection.' });
+    }
+    const eligibleQuestionsSnapshot = selectedQuestionsDocs.map(buildQuestionSnapshot);
 
     // Update published test document with latest update timestamp
     const serverNow = new Date();
@@ -1460,9 +1452,9 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response, next
     pubTest.updatedAt = serverNow;
     await pubTest.save({ session });
 
-    // Update existing student assignments publishName
+    // Preserve the original publication name on attempts that have already started.
     await StudentTestAssignmentModel.updateMany(
-      { publishedTestId: publishId },
+      { publishedTestId: publishId, status: 'NOT_STARTED' },
       { $set: { publishName: publishName.trim() } },
       { session }
     );
@@ -1496,7 +1488,6 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response, next
 
     // Process candidate students and their relevant history in bounded batches.
     const ASSIGNMENT_BATCH_SIZE = 100;
-    const candidatePool = allQuestions.filter((q) => (selectedQuestionIds || []).includes(q.id));
     for (let offset = 0; offset < candidateStudents.length; offset += ASSIGNMENT_BATCH_SIZE) {
       const studentBatch = candidateStudents.slice(offset, offset + ASSIGNMENT_BATCH_SIZE);
       const batchStudentIds = studentBatch.map((s) => String(s.uniqueStudentId || s.username || s._id?.toString()).trim());
@@ -1540,52 +1531,25 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response, next
             : [];
           const insights = computeStudentInsights(studentId, pastAssignments);
           plan = selectRandomQuestionsForRuleEngine(
-            Number(randomCount) || 5,
-            candidatePool.length > 0 ? candidatePool : allQuestions,
+            expectedCount,
+            allQuestions,
             insights
           );
         }
+        const error = validatePlan(plan, expectedCount, questionMap);
+        if (error) return res.status(400).json({ error });
         questionPlans.set(studentId, plan);
       }
 
       const assignmentBatch: any[] = [];
       for (const student of studentBatch) {
-      const sId = (student.uniqueStudentId || student.username || student._id?.toString()).trim();
+        const sId = String(student.uniqueStudentId || student.username || student._id?.toString()).trim();
       const stSchool = schoolMap.get(student.schoolId);
 
       if (!remainingAssignMap.has(sId)) {
-        const studentQuestionList = questionPlans.get(sId) || [...selectedQuestionsDocs];
+          const studentQuestionList = questionPlans.get(sId)!;
 
-        const questionLogs: QuestionAttemptLog[] = studentQuestionList.map((q: any) => ({
-          questionId: q.id,
-          groupName: q.groupName,
-          difficulty: q.difficulty,
-          questionType: q.questionType || (q.isRanking || q.isRankingQuestion ? 'Ranking' : undefined),
-          answerType: q.answerType || 'single',
-          isRanking: Boolean(q.isRanking || q.isRankingQuestion || String(q.questionType || '').toLowerCase() === 'ranking'),
-          isRankingQuestion: Boolean(q.isRanking || q.isRankingQuestion || String(q.questionType || '').toLowerCase() === 'ranking'),
-          content: q.content,
-          points: q.points != null ? Number(q.points) : null,
-          studentAnswer: null,
-          writtenExplanation: '',
-          enableWrittenExplanation: Boolean(q.enableWrittenExplanation),
-          defaultInput: q.defaultInput !== undefined ? Boolean(q.defaultInput) : true,
-          correctAnswer: q.correctAnswer ?? null,
-          correctAnswers: Array.isArray(q.correctAnswers)
-            ? q.correctAnswers
-            : (Array.isArray(q.correctAnswer) ? q.correctAnswer : (q.correctAnswer ? [String(q.correctAnswer)] : [])),
-          isCorrect: false,
-          timeAllowedSeconds: q.timeSeconds != null ? Number(q.timeSeconds) : null,
-          timeSeconds: q.timeSeconds != null ? Number(q.timeSeconds) : null,
-          timeTakenSeconds: 0,
-          earnedPoints: 0,
-          scoringGuide: q.scoringGuide || q.metadata?.scoringGuide,
-          expectedResponse: q.expectedResponse || q.metadata?.expectedResponse,
-          options: q.options || [],
-          metadata: q.metadata || {},
-          images: q.images || [],
-          imageLayout: q.imageLayout || 'auto',
-        }));
+          const questionLogs = studentQuestionList.map(buildAttemptQuestion);
 
         assignmentBatch.push({
           publishedTestId: publishId,
@@ -1617,64 +1581,8 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response, next
           existing.className = student.className || existing.className;
           existing.section = student.section || existing.section;
 
-          if (publishMode === 'Selected Questions') {
-            const updatedList = questionPlans.get(sId) || [...selectedQuestionsDocs];
-            const questionLogs: QuestionAttemptLog[] = updatedList.map((q) => ({
-              questionId: q.id,
-              groupName: q.groupName,
-              difficulty: q.difficulty,
-              content: q.content,
-              points: q.points != null ? Number(q.points) : null,
-              studentAnswer: null,
-              writtenExplanation: '',
-              enableWrittenExplanation: Boolean(q.enableWrittenExplanation),
-              defaultInput: q.defaultInput !== undefined ? Boolean(q.defaultInput) : true,
-              answerType: q.answerType || 'single',
-              correctAnswer: q.correctAnswer ?? null,
-              correctAnswers: Array.isArray(q.correctAnswers)
-                ? q.correctAnswers
-                : (Array.isArray(q.correctAnswer) ? q.correctAnswer : (q.correctAnswer ? [String(q.correctAnswer)] : [])),
-              isCorrect: false,
-              timeAllowedSeconds: q.timeSeconds != null ? Number(q.timeSeconds) : null,
-              timeTakenSeconds: 0,
-              earnedPoints: 0,
-              options: q.options || [],
-              metadata: q.metadata || {},
-              images: q.images || [],
-              imageLayout: q.imageLayout || 'auto',
-            }));
-            existing.questions = questionLogs;
-            existing.totalQuestions = questionLogs.length;
-          } else if (publishMode === 'Random Questions') {
-            // Finding 6 Fix: Regenerate questions for unstarted students in Random Questions mode
-            const updatedRandomList = questionPlans.get(sId) || [...selectedQuestionsDocs];
-            const questionLogs: QuestionAttemptLog[] = updatedRandomList.map((q) => ({
-              questionId: q.id,
-              groupName: q.groupName,
-              difficulty: q.difficulty,
-              content: q.content,
-              points: q.points != null ? Number(q.points) : null,
-              studentAnswer: null,
-              writtenExplanation: '',
-              enableWrittenExplanation: Boolean(q.enableWrittenExplanation),
-              defaultInput: q.defaultInput !== undefined ? Boolean(q.defaultInput) : true,
-              answerType: q.answerType || 'single',
-              correctAnswer: q.correctAnswer ?? null,
-              correctAnswers: Array.isArray(q.correctAnswers)
-                ? q.correctAnswers
-                : (Array.isArray(q.correctAnswer) ? q.correctAnswer : (q.correctAnswer ? [String(q.correctAnswer)] : [])),
-              isCorrect: false,
-              timeAllowedSeconds: q.timeSeconds != null ? Number(q.timeSeconds) : null,
-              timeTakenSeconds: 0,
-              earnedPoints: 0,
-              options: q.options || [],
-              metadata: q.metadata || {},
-              images: q.images || [],
-              imageLayout: q.imageLayout || 'auto',
-            }));
-            existing.questions = questionLogs;
-            existing.totalQuestions = questionLogs.length;
-          }
+          existing.questions = questionPlans.get(sId)!.map(buildAttemptQuestion);
+          existing.totalQuestions = existing.questions.length;
           await existing.save({ session });
           await updateStudentStatus(
             { publishId, studentId: existing.studentId },

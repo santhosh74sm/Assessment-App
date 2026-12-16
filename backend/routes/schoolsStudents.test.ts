@@ -8,7 +8,7 @@ import { syncStudentProfileHistory } from './schoolsStudents.ts';
 function createProfileHarness(statuses: any[]) {
   const state = {
     profile: { studentName: 'Old', schoolAdmissionNumber: 'A1', className: 'Class 1', section: 'A' },
-    assignments: [{ studentName: 'Old', scoreOutOf100: 72, status: 'COMPLETED' }],
+    assignments: [{ studentName: 'Old', className: 'Class 1', section: 'A', scoreOutOf100: 72, status: 'COMPLETED' }],
     statuses: structuredClone(statuses),
   };
   const session: any = {
@@ -76,7 +76,7 @@ const changedStudent = {
 test('student profile sync updates child details in the same transaction and preserves result fields', async () => {
   const harness = createProfileHarness([{
     publishId: 'pub-1', studentId: 'student-1', uniqueStudentId: 'unique-1', status: 'COMPLETED',
-    scoreOutOf100: 90, completionDate: '2026-01-01', exitType: null,
+    className: 'Class 1', section: 'A', scoreOutOf100: 90, completionDate: '2026-01-01', exitType: null,
   }]);
   Object.assign(harness.student, changedStudent);
   await syncStudentProfileHistory(harness.student, ['student-1', 'unique-1'], {
@@ -87,8 +87,12 @@ test('student profile sync updates child details in the same transaction and pre
   const status = harness.state.statuses[0];
   assert.equal(status.studentName, 'New Name');
   assert.equal(status.schoolAdmissionNumber, 'A2');
-  assert.equal(status.className, 'Class 2');
-  assert.equal(status.section, 'B');
+  assert.equal(harness.state.profile.className, 'Class 2');
+  assert.equal(harness.state.profile.section, 'B');
+  for (const row of [status, harness.state.assignments[0]]) {
+    assert.equal(row.className, 'Class 1');
+    assert.equal(row.section, 'A');
+  }
   assert.equal(status.status, 'COMPLETED');
   assert.equal(status.scoreOutOf100, 90);
   assert.equal(status.completionDate, '2026-01-01');

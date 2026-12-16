@@ -27,7 +27,6 @@ import { internalHttpError } from '../errors/httpError.ts';
 import { hasAutomaticallyScorableAnswer } from '../services/questionScoring.ts';
 import { evaluateQuestionCorrectness } from './questions.ts';
 import { serializeStudentQuestion } from '../services/studentQuestionSerializer.ts';
-import { isStudentTargetedByPublishedTest } from '../services/publishTargeting.ts';
 import { to12Hour } from '../../shared/date-time/format.ts';
 import { evaluateAssessmentSchedule, type AssessmentScheduleLike } from '../../shared/date-time/schedule.ts';
 import type { Question, QuestionAttemptLog, StudentAnswerValue } from '../types.ts';
@@ -375,22 +374,12 @@ router.get('/student/tests', authenticate, async (req: Request, res: Response, n
     const activeQuestionIdSet = new Set(activeQuestionsDocs.map((q: any) => q._id.toString()));
 
     const result: any[] = [];
-    const staleAssignmentsToDelete: string[] = [];
 
     for (const a of assignments) {
       const pubId = a.publishedTestId?.toString ? a.publishedTestId.toString() : String(a.publishedTestId);
       const pub = pubMap.get(pubId);
       if (!pub) {
         continue;
-      }
-
-      // If test has NOT_STARTED, ensure student is still targeted under updated target configuration
-      if (a.status === 'NOT_STARTED' && studentUser) {
-        const isTargeted = isStudentTargetedByPublishedTest(studentUser, pub);
-        if (!isTargeted) {
-          staleAssignmentsToDelete.push(a._id.toString());
-          continue;
-        }
       }
 
       const scheduleState = evaluateAssessmentSchedule(pub as AssessmentScheduleLike, currentTime);
@@ -443,10 +432,6 @@ router.get('/student/tests', authenticate, async (req: Request, res: Response, n
       });
     }
 
-    if (staleAssignmentsToDelete.length > 0) {
-      await StudentTestAssignmentModel.deleteMany({ _id: { $in: staleAssignmentsToDelete } });
-    }
-
     return res.json(result);
   } catch (err: any) {
     return next(internalHttpError('Failed to fetch student tests', 'STUDENT_TEST_LIST_FAILED', err));
@@ -488,23 +473,6 @@ router.post('/student/tests/:assignmentId/start', authenticate, async (req: Requ
     }
     if (scheduleState.expiredForActions) {
       return res.status(400).json({ error: 'This assessment has expired and can no longer be started.' });
-    }
-
-    // Verify student is still targeted under updated target configuration
-    if (assignment.status === 'NOT_STARTED') {
-      const escapedStudentId = escapeRegExp(studentId);
-      const hasValidUserId = Boolean(req.user!.userId && mongoose.isValidObjectId(req.user!.userId));
-      const studentUser = (hasValidUserId ? await UserModel.findById(req.user!.userId).lean() : null) ||
-        await UserModel.findOne({
-          $or: [
-            { uniqueStudentId: { $regex: new RegExp(`^${escapedStudentId}$`, 'i') } },
-            { username: { $regex: new RegExp(`^${escapedStudentId}$`, 'i') } },
-          ],
-        }).lean();
-      if (studentUser && !isStudentTargetedByPublishedTest(studentUser, pubTest)) {
-        await StudentTestAssignmentModel.deleteOne({ _id: assignment._id });
-        return res.status(403).json({ error: 'You are no longer assigned to this test.' });
-      }
     }
 
     // Strict One-Time Attempt Enforcement:

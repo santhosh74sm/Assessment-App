@@ -14,6 +14,7 @@ import {
   UserModel,
 } from '../../database/models.ts';
 import { createPublishingRouter, deduplicatePublishCandidates } from './publishing.ts';
+import { createStudentAssessmentsRouter } from './studentAssessments.ts';
 import { errorHandler } from '../middleware/errorHandler.ts';
 
 type MockState = {
@@ -72,6 +73,13 @@ function install(target: any, key: string, replacement: any, restore: Array<() =
 }
 
 function createPublishHarness(options: {
+  existingStatus?: string;
+  ranking?: boolean;
+  transferred?: boolean;
+  ids?: string[];
+  pool?: string[];
+  randomCount?: number;
+  shuffle?: boolean;
   statusFailureAt?: number;
   statusCleanupFailure?: boolean;
   transactionStartFailure?: boolean;
@@ -91,14 +99,16 @@ function createPublishHarness(options: {
     groupId: 'group-1', groupName: 'Math', difficulty: 'Easy', content: { type: 'text', text: 'What is 1 + 1?' },
     points: 1, timeSeconds: 60, options: ['1', '2'], answerType: 'single', correctAnswer: '2',
   };
+  if (options.transferred) Object.assign(students[0], { className: 'Grade 6', section: 'B' });
   const requestBody = {
     publishName: 'Offline test',
-    publishMode: 'Selected Questions',
+    publishMode: options.randomCount === undefined ? 'Selected Questions' : 'Random Questions',
+    randomCount: options.randomCount,
     target: { schoolId: schoolId.toString(), classes: ['Grade 5'], sections: ['A'], studentIds: [] },
     startDate: 'Today',
     endDate: 'Open',
-    selectedQuestionIds: [question.id],
-    shuffle: false,
+    selectedQuestionIds: options.ids ?? [question.id],
+    shuffle: options.shuffle ?? false,
   };
   const requestFingerprint = createHash('sha256').update(JSON.stringify({
     publishName: requestBody.publishName,
@@ -154,16 +164,57 @@ function createPublishHarness(options: {
   }, restore);
   install(PublishHistoryModel, 'deleteOne', async () => ({ acknowledged: true, deletedCount: 1 }), restore);
   install(PublishedTestModel, 'deleteOne', async () => ({ acknowledged: true, deletedCount: 1 }), restore);
-  install(SchoolModel, 'find', async () => [{ _id: schoolId, name: 'North' }], restore);
-  install(UserModel, 'find', () => {
+  const queryResult = (value: any) => ({
+    session() { return this; },
+    exec: async () => value,
+    then: (resolve: (result: any) => void) => resolve(value),
+  });
+  install(SchoolModel, 'find', () => queryResult([{ _id: schoolId, name: 'North' }]), restore);
+  install(UserModel, 'find', (filter: any) => {
     const query: any = {
       sort() { return query; },
+      session() { return query; },
       limit() { return query; },
-      async lean() { return students; },
+      async lean() {
+        return students.filter(s => (!filter.className || filter.className.$regex.test(s.className)) &&
+          (!filter.section || filter.section.$in.includes(s.section)));
+      },
     };
     return query;
   }, restore);
-  install(QuestionModel, 'find', async () => [question], restore);
+  const pool = options.pool ?? [question.id];
+  const ranking = options.ranking ? {
+    questionType: 'Ranking', correctAnswer: ['2', '1'], correctAnswers: ['2', '1'],
+    metadata: { expectedOrder: ['2', '1'], scoringGuide: 'Descending' },
+  } : {};
+  install(QuestionModel, 'find', () => queryResult(pool.map(id => ({ ...question, ...ranking, id }))), restore);
+  const publishId = new mongoose.Types.ObjectId();
+  if (options.existingStatus) {
+    const row = { publishedTestId: String(publishId), studentId: 'student-1', status: options.existingStatus };
+    state.assignments.push({ ...row, _id: 'old', questions: [{ questionId: 'original' }] });
+    state.statuses.push({ ...row, publishId: String(publishId), _id: 'old-status' });
+  }
+  const history = new PublishHistoryModel({ publishId: String(publishId) });
+  install(PublishedTestModel, 'findById', () => queryResult(new PublishedTestModel({ _id: publishId })), restore);
+  install(PublishHistoryModel, 'findOne', () => queryResult(history), restore);
+  install(PublishHistoryStudentsModel, 'find', (filter: any) => queryResult(session.state().statuses.filter(
+    row => filter.$or.some((part: any) => part.studentId === row.studentId)
+  )), restore);
+  install(PublishHistoryStudentsModel, 'updateOne', async () => ({ matchedCount: 1, modifiedCount: 1 }), restore);
+  install(PublishHistoryStudentsModel, 'create', async (rows: any[]) => {
+    session.state().statuses.push(...rows);
+    return rows;
+  }, restore);
+  install(StudentTestAssignmentModel, 'updateMany', async (filter: any) => {
+    assert.equal(filter.status, 'NOT_STARTED');
+    return {};
+  }, restore);
+  install(StudentTestAssignmentModel, 'find', (_filter: any, projection: any) => ({
+    ...queryResult(projection?._id ? session.state().assignments.map(row => ({
+      ...row, async save() { Object.assign(row, { questions: this.questions, totalQuestions: this.totalQuestions }); },
+    })) : []),
+    lean: () => Object.assign([], { cursor: () => session.state().assignments }),
+  }), restore);
   install(PublishHistoryStudentsModel, 'deleteMany', async (filter: any) => {
     if (options.statusCleanupFailure) throw new Error('status cleanup failed');
     const current = session.state();
@@ -194,8 +245,10 @@ function createPublishHarness(options: {
   const publishRoute = (router as any).stack.find((layer: any) =>
     layer.route?.path === '/publish' && layer.route.methods.post
   );
-  const handler = publishRoute.route.stack.at(-1).handle;
-  const invoke = async (headers: Record<string, string> = {}) => {
+  const invoke = async (headers: Record<string, string> = {}, updatePath?: string) => {
+    const route = updatePath ? (router as any).stack.find((layer: any) =>
+      layer.route?.path === updatePath && layer.route.methods.put) : publishRoute;
+    const handler = route.route.stack.at(-1).handle;
     let status = 200;
     let body: any;
     const response: any = {
@@ -203,6 +256,7 @@ function createPublishHarness(options: {
       json(value: any) { body = value; return this; },
     };
     const request: any = {
+      params: { publishId: String(publishId) },
       body: {
         ...requestBody,
       },
@@ -249,6 +303,141 @@ test('publishing creates one child status per assigned student, linked to the sa
   } finally {
     harness.restore.reverse().forEach((restore) => restore());
   }
+});
+
+const [a, b, c] = ['a', 'b', 'c'].map(letter => letter.repeat(24));
+const editPath = '/publish/:publishId';
+
+test('republish preserves started attempts and keeps ordinary single-choice keys', async () => {
+  for (const existingStatus of ['IN_PROGRESS', 'COMPLETED', 'NOT_STARTED']) {
+    const h = createPublishHarness({ existingStatus });
+    try {
+      const original = structuredClone(h.state.assignments[0]);
+      assert.equal((await h.invoke({}, editPath)).status, 200);
+      const [old, added] = h.state.assignments;
+      if (existingStatus !== 'NOT_STARTED') assert.deepEqual(old, original);
+      else assert.deepEqual(old.questions, added.questions);
+      assert.equal(added.questions[0].correctAnswer, '2');
+      assert.equal(added.questions[0].isRanking, false);
+    } finally { h.restore.reverse().forEach(restore => restore()); }
+  }
+});
+
+test('selected and random republish preserve ordered rankings through start, resume and submit', async () => {
+  for (const randomCount of [undefined, 1]) {
+    const h = createPublishHarness({ existingStatus: 'NOT_STARTED', ranking: true, randomCount });
+    try {
+      assert.equal((await h.invoke({}, editPath)).status, 200);
+      const [old, added] = h.state.assignments;
+      assert.deepEqual(old.questions, added.questions);
+      const q = old.questions[0];
+      assert.equal(q.scoringGuide, 'Descending');
+      assert.deepEqual(q.correctAnswers, ['2', '1']);
+      assert.deepEqual(q.metadata.expectedOrder, ['2', '1']);
+      const pass = () => {};
+      const router = createStudentAssessmentsRouter({
+        parseJson1MiB: pass, parseJson5MiB: pass, answerRateLimiter: pass, requireStudentRole: () => pass,
+        getServerAuthoritativeNow: () => new Date(), escapeRegExp: value => value,
+      });
+      for (const row of [old, added]) {
+        const status = { studentId: row.studentId, status: 'NOT_STARTED' };
+        install(mongoose, 'startSession', async () => ({
+          withTransaction: (run: () => unknown) => run(), endSession() {},
+        }), h.restore);
+        install(PublishedTestModel, 'findById', async () => ({ startDate: 'Today', endDate: 'Open' }), h.restore);
+        // Only the ID is available in the live bank. Type and keys must come from the snapshot.
+        install(QuestionModel, 'find', () => ({ lean: async () => [{ _id: q.questionId }] }), h.restore);
+        install(StudentTestAssignmentModel, 'findById', async () => row, h.restore);
+        install(StudentTestAssignmentModel, 'findOneAndUpdate', async (_: unknown, update: any) =>
+          Object.assign(row, update.$set), h.restore);
+        install(PublishHistoryStudentsModel, 'find', () => ({ session() { return this; }, exec: async () => [status] }), h.restore);
+        install(PublishHistoryStudentsModel, 'updateOne', async (_: unknown, update: any) => {
+          Object.assign(status, update.$set);
+          return { matchedCount: 1, modifiedCount: 1 };
+        }, h.restore);
+        install(PublishHistoryModel, 'updateOne', async () => ({ matchedCount: 1 }), h.restore);
+        const call = (action: string, body = {}) => {
+          const handler = (router as any).stack.find((layer: any) =>
+            layer.route?.path === '/student/tests/:assignmentId/' + action).route.stack.at(-1).handle;
+          return handler({ params: { assignmentId: row._id }, user: { role: 'student', studentId: row.studentId }, body },
+            { json: (data: unknown) => data }, (error: unknown) => { throw error; });
+        };
+        for (const resumed of [false, true]) {
+          const result = await call('start');
+          assert.equal(Boolean(result.isResumed), resumed);
+          assert.equal(result.questions[0].questionType, 'Ranking');
+          assert.equal(result.questions[0].isRanking, true);
+          assert.equal(result.questions[0].isRankingQuestion, true);
+        }
+        const answer = (row === old ? ['2', '1'] : ['1', '2']).map((text, i) =>
+          ({ text, id: 'stmt-' + q.options.indexOf(text), rank: i + 1 }));
+        const result = await call('submit', { answers: [{ questionId: q.questionId, answer }] });
+        assert.equal(result.status, 'COMPLETED');
+        assert.equal(result.scoreOutOf100, row === old ? 100 : 0);
+        assert.deepEqual(row.questions[0].studentAnswer, answer);
+      }
+    } finally { h.restore.reverse().forEach(restore => restore()); }
+  }
+});
+
+test('duplicate selections fail before any session on create and both update routes', async () => {
+  for (const ids of [[a, a], [a, a, b], [a, b, a], [a, a, a], [a, ' ' + a.toUpperCase() + ' ']]) {
+    for (const randomCount of [undefined, 1]) {
+      const h = createPublishHarness({ ids, randomCount });
+      try {
+        for (const path of [undefined, editPath, '/published-tests/:publishId']) {
+          const result = await h.invoke({}, path);
+          assert.equal(result.status, 400);
+          assert.match(result.body.error, /duplicate question ID/i);
+        }
+        assert.equal(h.startSessionCalls, 0);
+        assert.deepEqual(h.state, { publishedTests: [], histories: [], assignments: [], statuses: [] });
+      } finally { h.restore.reverse().forEach(restore => restore()); }
+    }
+  }
+});
+
+test('unique plans preserve order, allow shuffle and reuse IDs across students and publications', async () => {
+  for (const path of [undefined, editPath]) {
+    for (const settings of [{ shuffle: false }, { shuffle: true }, { randomCount: 2 }]) {
+      const h = createPublishHarness({ ids: [' ' + a.toUpperCase(), b, c], pool: [c, b, a], ...settings });
+      try {
+        const result = await h.invoke({}, path);
+        assert.equal(result.status, path ? 200 : 201, JSON.stringify(result.body));
+        assert.equal(h.state.assignments.length, 2);
+        assert.equal(h.state.statuses.length, 2);
+        for (const assignment of h.state.assignments) {
+          const ids = assignment.questions.map((q: any) => q.questionId);
+          assert.equal(ids.length, settings.randomCount ?? 3);
+          assert.equal(new Set(ids).size, ids.length);
+          assert.ok(ids.every((id: string) => [a, b, c].includes(id)));
+          if (settings.shuffle === false) assert.deepEqual(ids, [a, b, c]);
+        }
+      } finally { h.restore.reverse().forEach(restore => restore()); }
+    }
+  }
+});
+
+test('insufficient or repeated random candidates cannot commit any publication data', async () => {
+  for (const path of [undefined, editPath]) {
+    for (const pool of [[a], [a, a]]) {
+      const h = createPublishHarness({ ids: [a, b], pool, randomCount: 2 });
+      try {
+        assert.equal((await h.invoke({}, path)).status, 400);
+        assert.equal(h.session.commitCount, 0);
+        assert.deepEqual(h.state, { publishedTests: [], histories: [], assignments: [], statuses: [] });
+      } finally { h.restore.reverse().forEach(restore => restore()); }
+    }
+  }
+});
+
+test('future publication uses the current roster after a transfer', async () => {
+  const h = createPublishHarness({ transferred: true });
+  try {
+    assert.equal((await h.invoke()).status, 201);
+    assert.deepEqual(h.state.assignments.map(a => a.studentId), ['student-2']);
+    assert.equal(h.state.histories[0].totalRecipients, 1);
+  } finally { h.restore.reverse().forEach(restore => restore()); }
 });
 
 test('candidate deduplication uses uniqueStudentId with _id fallback', () => {

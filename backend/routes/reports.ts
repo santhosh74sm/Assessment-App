@@ -27,6 +27,43 @@ interface ReportsRouteHelpers {
   formatDocs: <T = any>(docs: unknown) => T[];
 }
 
+// Preserve decimal strings accepted by the API without coercing blanks, booleans or arrays.
+function scoringNumber(value: unknown): number | null {
+  if (typeof value === 'string' && /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim())) {
+    value = Number(value);
+  }
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+export function calculateReviewedTotals(questions: readonly QuestionAttemptLog[]) {
+  let earnedPointsTotal = 0;
+  let possiblePointsTotal = 0;
+  let correctCount = 0;
+  let wrongCount = 0;
+  for (const q of questions) {
+    const maximum = scoringNumber(q.points);
+    const automatic = hasAutomaticallyScorableAnswer(q);
+    if (maximum === null || maximum <= 0) {
+      // Automatic grading counts keyed questions even when they carry no points.
+      if (automatic) q.isCorrect ? correctCount++ : wrongCount++;
+      continue;
+    }
+    const manual = q.assessorScore != null;
+    if (!manual && !automatic) continue;
+    const earned = manual
+      ? scoringNumber(q.assessorScore)
+      : q.isCorrect ? scoringNumber(q.earnedPoints ?? maximum) : 0;
+    if (earned === null || earned < 0 || earned > maximum) return null;
+    possiblePointsTotal += maximum;
+    earnedPointsTotal += earned;
+    if (manual ? earned > 0 : q.isCorrect) correctCount++;
+    else wrongCount++;
+  }
+  if (!Number.isFinite(possiblePointsTotal) || !Number.isFinite(earnedPointsTotal)) return null;
+  const finalScore = possiblePointsTotal > 0 ? Math.round((earnedPointsTotal / possiblePointsTotal) * 100) : 0;
+  return { earnedPointsTotal, correctCount, wrongCount, finalScore };
+}
+
 export async function persistAssignmentScoreAndStatus(
   assignment: any,
   scoreOutOf100: number,
@@ -428,13 +465,14 @@ router.put(
   async (req: Request, res: Response, next: express.NextFunction) => {
     try {
       const { assignmentId, questionId } = req.params;
-      const { score, notes } = req.body;
+      const { score, notes } = req.body ?? {};
 
       if (req.user!.role === 'student') {
         return res.status(403).json({ error: 'Students cannot score assessments.' });
       }
 
-      if (score === undefined || score === null || isNaN(Number(score)) || Number(score) < 0) {
+      const parsedScore = scoringNumber(score);
+      if (parsedScore === null || parsedScore < 0) {
         return res.status(400).json({ error: 'A valid non-negative score number is required.' });
       }
 
@@ -456,12 +494,21 @@ router.put(
       }
 
       const qItem: QuestionAttemptLog = assignment.questions[qIdx];
-      const parsedScore = Number(score);
-
-      const maxPts = qItem.points != null && Number(qItem.points) > 0 ? Number(qItem.points) : null;
-      if (maxPts !== null && parsedScore > maxPts) {
+      const maxPts = scoringNumber(qItem.points);
+      if (maxPts === null || maxPts <= 0) {
+        return res.status(400).json({ error: 'Manual scoring requires positive, finite maximum points.' });
+      }
+      if (parsedScore > maxPts) {
         return res.status(400).json({ error: `Score cannot exceed the question's maximum points (${maxPts} pts).` });
       }
+
+      const totals = calculateReviewedTotals(assignment.questions.map((q: QuestionAttemptLog, index: number) =>
+        index === qIdx ? { ...q, assessorScore: parsedScore } : q
+      ));
+      if (!totals) {
+        return res.status(409).json({ error: 'Existing marks are inconsistent with the assessment maximums.' });
+      }
+      const { earnedPointsTotal, correctCount, wrongCount, finalScore } = totals;
 
       // Update question score and notes
       qItem.assessorScore = parsedScore;
@@ -469,48 +516,7 @@ router.put(
       qItem.assessorNotes = typeof notes === 'string' ? notes.trim() : (notes || '');
       qItem.assessedBy = req.user!.username || 'Assessor';
       qItem.assessedAt = new Date().toISOString();
-      if (parsedScore > 0) {
-        qItem.isCorrect = true;
-      } else if (parsedScore === 0 && maxPts !== null && maxPts > 0) {
-        qItem.isCorrect = false;
-      }
-
-      // Recalculate assessment totals
-      let earnedPointsTotal = 0;
-      let possiblePointsTotal = 0;
-      let correctCount = 0;
-      let wrongCount = 0;
-
-      for (const q of assignment.questions) {
-        const hasPoints = q.points != null && !isNaN(Number(q.points)) && Number(q.points) > 0;
-        const hasAutoAnswer = hasAutomaticallyScorableAnswer(q);
-        const hasAssessorScore = q.assessorScore != null && !isNaN(Number(q.assessorScore));
-
-        if (hasAutoAnswer || hasAssessorScore) {
-          if (hasPoints) {
-            possiblePointsTotal += Number(q.points);
-          }
-        }
-
-        if (hasAssessorScore) {
-          earnedPointsTotal += Number(q.assessorScore);
-          if (Number(q.assessorScore) > 0) {
-            correctCount++;
-          } else {
-            wrongCount++;
-          }
-        } else if (hasAutoAnswer) {
-          if (q.isCorrect) {
-            earnedPointsTotal += (q.earnedPoints != null && !isNaN(Number(q.earnedPoints)) ? Number(q.earnedPoints) : (hasPoints ? Number(q.points) : 0));
-            correctCount++;
-          } else {
-            wrongCount++;
-          }
-        }
-      }
-
-      const calculatedScore = possiblePointsTotal > 0 ? Math.round((earnedPointsTotal / possiblePointsTotal) * 100) : 0;
-      const finalScore = Number.isFinite(calculatedScore) ? calculatedScore : 0;
+      qItem.isCorrect = parsedScore > 0;
 
       assignment.totalPointsEarned = earnedPointsTotal;
       assignment.correctCount = correctCount;

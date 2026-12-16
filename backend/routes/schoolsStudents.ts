@@ -60,8 +60,6 @@ export async function syncStudentProfileHistory(
           $set: {
             studentName: student.studentName,
             schoolAdmissionNumber: student.schoolAdmissionNumber,
-            className: student.className,
-            section: student.section,
           },
         },
         { session },
@@ -113,8 +111,6 @@ export async function syncStudentProfileHistory(
           $set: {
             studentName: student.studentName,
             schoolAdmissionNumber: student.schoolAdmissionNumber,
-            className: student.className,
-            section: student.section,
           },
         },
         { session },
@@ -659,10 +655,12 @@ router.put('/students/:id', authenticate, rejectStudentRole('Students cannot edi
       student._id.toString(),
     ].filter(Boolean);
 
-    // 1. Synchronize all StudentTestAssignment documents for this student across all historical/completed/active assessments
-    // Strictly updates only studentName, schoolAdmissionNumber, className, and section.
-    // Scores, answers, time taken, completion status, and test results are completely preserved.
-    await syncStudentProfileHistory(student, studentIdentifiers);
+    // Roster changes apply to future targeting only. Keep the original assignment cohort.
+    if (student.isModified('studentName') || student.isModified('schoolAdmissionNumber')) {
+      await syncStudentProfileHistory(student, studentIdentifiers);
+    } else {
+      await student.save();
+    }
 
     return res.json({
       message: 'Student updated successfully',
