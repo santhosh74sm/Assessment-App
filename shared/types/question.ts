@@ -31,6 +31,7 @@ export type StudentAnswerValue =
   | string
   | number
   | boolean
+  | Record<string, unknown>
   | Array<string | Record<string, unknown>>
   | null
   | undefined;

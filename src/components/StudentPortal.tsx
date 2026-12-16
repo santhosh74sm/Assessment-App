@@ -13,36 +13,38 @@ import { ProfileMenu } from './ProfileMenu.tsx';
 import confetti from 'canvas-confetti';
 import { formatAvailabilityWindow } from '../utils/dateTime.ts';
 import { getAuthHeaders, getCsrfToken } from '../utils/csrf.ts';
+import type { AuthenticatedUser, StudentAssignmentView } from '../types.ts';
+import type { StudentAnswerValue } from '../../shared/types/index.ts';
 
 interface StudentPortalProps {
   token: string;
-  user: any;
+  user: AuthenticatedUser;
   onLogout: () => void;
 }
 
 export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
-  const [studentProfile, setStudentProfile] = useState<any>(user);
-  const [assignedTests, setAssignedTests] = useState<any[]>([]);
-  const [activeTest, setActiveTest] = useState<any | null>(null);
+  const [studentProfile, setStudentProfile] = useState<AuthenticatedUser>(user);
+  const [assignedTests, setAssignedTests] = useState<StudentAssignmentView[]>([]);
+  const [activeTest, setActiveTest] = useState<StudentAssignmentView | null>(null);
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
-  const [answersMap, setAnswersMap] = useState<Record<string, { answer: any; writtenExplanation?: string; timeTaken: number }>>({});
-  const [currentSelectedAnswer, setCurrentSelectedAnswer] = useState<any | null>(null);
+  const [answersMap, setAnswersMap] = useState<Record<string, { answer: StudentAnswerValue; writtenExplanation?: string; timeTaken: number }>>({});
+  const [currentSelectedAnswer, setCurrentSelectedAnswer] = useState<StudentAnswerValue>(null);
   const [currentWrittenExplanation, setCurrentWrittenExplanation] = useState<string>('');
 
   // Refs to guarantee fresh, non-stale state access inside timer callbacks
-  const currentSelectedAnswerRef = useRef<any | null>(null);
+  const currentSelectedAnswerRef = useRef<StudentAnswerValue>(null);
   const currentWrittenExplanationRef = useRef<string>('');
-  const answersMapRef = useRef<Record<string, { answer: any; writtenExplanation?: string; timeTaken: number }>>({});
-  const activeTestRef = useRef<any | null>(null);
+  const answersMapRef = useRef<Record<string, { answer: StudentAnswerValue; writtenExplanation?: string; timeTaken: number }>>({});
+  const activeTestRef = useRef<StudentAssignmentView | null>(null);
   const currentQuestionIndexRef = useRef<number>(0);
   const isSubmittingRef = useRef<boolean>(false);
 
   // Per-question timer
   const [timeRemaining, setTimeRemaining] = useState<number>(30);
-  const timerIntervalRef = useRef<any>(null);
+  const timerIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const timerExpiryTriggeredRef = useRef<string | null>(null);
 
-  const [testResult, setTestResult] = useState<any | null>(null);
+  const [testResult, setTestResult] = useState<Record<string, unknown> | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSavingAnswer, setIsSavingAnswer] = useState(false);
@@ -118,11 +120,8 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.ok) {
-        const fresh = await res.json();
+        const fresh = await res.json() as AuthenticatedUser;
         setStudentProfile(fresh);
-        try {
-          localStorage.setItem('puzzles_user', JSON.stringify(fresh));
-        } catch (_) {}
       }
     } catch (e) {
       console.error('Failed to refresh student profile', e);
@@ -136,7 +135,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
 
   useEffect(() => {
     if (user) {
-      setStudentProfile((prev: any) => ({ ...prev, ...user }));
+      setStudentProfile((prev) => ({ ...prev, ...user }));
     }
   }, [user]);
 
@@ -206,16 +205,16 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
         throw new Error(data.error || 'Unable to start test. Please try again.');
       }
 
-      const testData = {
+        const testData: StudentAssignmentView = {
         ...data,
         assignmentId: data.assignmentId || data._id || data.id || assignmentId,
       };
 
       // Restore previously saved answers if any (for IN_PROGRESS resumption)
-      const initialAnswers: Record<string, { answer: any; writtenExplanation?: string; timeTaken: number }> = {};
+      const initialAnswers: Record<string, { answer: StudentAnswerValue; writtenExplanation?: string; timeTaken: number }> = {};
       let firstUnansweredIdx = 0;
       if (Array.isArray(testData.questions)) {
-        testData.questions.forEach((q: any, idx: number) => {
+        testData.questions.forEach((q, idx: number) => {
           if ((q.studentAnswer !== undefined && q.studentAnswer !== null) || (q.writtenExplanation !== undefined && q.writtenExplanation !== '')) {
             initialAnswers[q.questionId] = {
               answer: q.studentAnswer,
@@ -229,7 +228,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
         });
       }
       const serverActiveIndex = testData.questions?.findIndex(
-        (q: any) => String(q.questionId) === String(testData.activeQuestionId)
+        (q) => String(q.questionId) === String(testData.activeQuestionId)
       ) ?? -1;
       const startIndex = serverActiveIndex >= 0
         ? serverActiveIndex
@@ -261,8 +260,8 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
       setCurrentWrittenExplanation(initialExplanation);
       currentWrittenExplanationRef.current = initialExplanation;
       setTestResult(null);
-    } catch (err: any) {
-      setErrorMsg(err.message);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to start test. Please try again.');
     }
   };
 
@@ -315,7 +314,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
   };
 
   // Save current answer and advance
-  const recordAndAdvance = async (answer?: any) => {
+  const recordAndAdvance = async (answer?: StudentAnswerValue) => {
     const test = activeTestRef.current || activeTest;
     const qIndex = currentQuestionIndexRef.current ?? currentQuestionIndex;
     if (!test || isSubmittingRef.current || isSavingAnswerRef.current) return;
@@ -324,7 +323,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
 
     const answerToRecord = answer !== undefined ? answer : currentSelectedAnswerRef.current;
     const explanationToRecord = currentWrittenExplanationRef.current || '';
-    const updatedAnswers: Record<string, { answer: any; writtenExplanation?: string; timeTaken: number }> = {
+    const updatedAnswers: Record<string, { answer: StudentAnswerValue; writtenExplanation?: string; timeTaken: number }> = {
       ...answersMapRef.current,
       [currentQ.questionId]: {
         answer: answerToRecord,
@@ -387,7 +386,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
         }
 
         const nextIndex = test.questions.findIndex(
-          (question: any) => String(question.questionId) === String(responseData.activeQuestionId)
+          (question) => String(question.questionId) === String(responseData.activeQuestionId)
         );
         if (nextIndex < 0) {
           throw new Error('The next question could not be restored. Please resume the assessment.');
@@ -457,7 +456,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
   const handleAutoAdvanceOnTimerExpireRef = useRef(handleAutoAdvanceOnTimerExpire);
   handleAutoAdvanceOnTimerExpireRef.current = handleAutoAdvanceOnTimerExpire;
 
-  const submitFullTest = async (finalAnswers: Record<string, { answer: any; writtenExplanation?: string; timeTaken: number }>) => {
+  const submitFullTest = async (finalAnswers: Record<string, { answer: StudentAnswerValue; writtenExplanation?: string; timeTaken: number }>) => {
     const test = activeTestRef.current || activeTest;
     if (!test || isSubmittingRef.current) return;
     if (timerIntervalRef.current) {
@@ -469,7 +468,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
     setErrorMsg(null);
 
     const testId = test.assignmentId || test._id || test.id;
-    const answersPayload = (test.questions || []).map((q: any) => {
+    const answersPayload = (test.questions || []).map((q) => {
       const entry = finalAnswers[q.questionId];
       return {
         questionId: q.questionId,
@@ -500,7 +499,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
         const errorDetail = data.error || 'Unable to submit test. Please try again.';
         setErrorMsg(errorDetail);
       }
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.error(e);
       setErrorMsg('Unable to submit test. Please check your connection and try again.');
     } finally {
@@ -655,7 +654,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
               isRankingQuestion={Boolean(currentQ.isRanking || currentQ.isRankingQuestion || String(currentQ.questionType || '').toLowerCase() === 'ranking')}
               questionType={currentQ.questionType}
               defaultInput={currentQ.defaultInput !== undefined ? Boolean(currentQ.defaultInput) : true}
-              pairs={currentQ.metadata?.pairs || currentQ.pairs}
+              pairs={Array.isArray(currentQ.metadata?.pairs) ? currentQ.metadata.pairs as { left: string; right: string }[] : currentQ.pairs}
               images={currentQ.images || []}
               imageLayout={currentQ.imageLayout || 'auto'}
               onAnswerSubmit={(ans) => {

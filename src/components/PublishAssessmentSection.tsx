@@ -39,6 +39,65 @@ import {
 } from '../utils/dateTime.ts';
 import { getAuthHeaders } from '../utils/csrf.ts';
 import { filterQuestionsForRandomPool, mergeOrderedQuestionIds, requestAllQuestionPages, toggleQuestionIds } from '../utils/questionBankApi.ts';
+import { getErrorMessage } from '../utils/errors.ts';
+import type { Question, School } from '../../shared/types/index.ts';
+
+interface PublishQuestion extends Question {
+  _id?: string;
+  rankingQuestion?: boolean;
+  pairs?: { left: string; right: string }[];
+}
+
+interface TemplateTarget {
+  selectedSchoolIds: string[];
+  selectedClasses: string[];
+  selectedSections: string[];
+  selectedStudentIds: string[];
+}
+
+interface PublishTemplate {
+  id?: string;
+  _id?: string;
+  name: string;
+  publishMode: 'Selected Questions' | 'Random Questions';
+  selectedQuestionIds: string[];
+  shuffleQuestions: boolean;
+  randomCount: number | '';
+  randomSelectedDifficulties?: string[];
+  targets: TemplateTarget[];
+}
+
+interface TargetStudentOption {
+  id: string;
+  studentName: string;
+  username?: string;
+  className?: string;
+  section?: string;
+  schoolAdmissionNumber?: string;
+  uniqueStudentId?: string;
+  _id?: string;
+}
+
+interface GroupDifficulty {
+  difficulty: string;
+  questions: Question[];
+}
+
+interface QuestionGroupHierarchy {
+  groupName: string;
+  groupId: string;
+  difficulties: GroupDifficulty[];
+  allGroupQuestions: Question[];
+}
+
+function readMatchPairs(value: unknown): { left: string; right: string }[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.filter((item): item is { left: string; right: string } =>
+    typeof item === 'object' && item !== null &&
+    'left' in item && typeof item.left === 'string' &&
+    'right' in item && typeof item.right === 'string'
+  );
+}
 
 export interface TargetItem {
   id: string;
@@ -50,7 +109,7 @@ export interface TargetItem {
   availableSections: string[];
   isLoadingSections: boolean;
   selectedStudentIds: string[];
-  availableStudents: any[];
+  availableStudents: TargetStudentOption[];
   isLoadingStudents: boolean;
 }
 
@@ -70,12 +129,12 @@ export interface PublishAssessmentFormState {
   expandedGroups?: string[];
   expandedDifficulties?: string[];
   questionPickerSearch?: string;
-  questionsSnapshot?: any[];
+  questionsSnapshot?: AssessmentPreviewQuestion[];
 }
 
 export interface PublishAssessmentSectionProps {
   token: string;
-  schools: any[];
+  schools: School[];
   onPublishSuccess: () => Promise<void>;
   formState?: PublishAssessmentFormState;
   onFormStateChange?: (state: PublishAssessmentFormState) => void;
@@ -153,7 +212,7 @@ function SchoolMultiSelectDropdown({
   onChange,
   disabled,
 }: {
-  schools: any[];
+  schools: School[];
   selectedSchoolIds: string[];
   onChange: (ids: string[]) => void;
   disabled?: boolean;
@@ -895,7 +954,7 @@ function StudentMultiSelectDropdown({
   disabled,
   isLoading,
 }: {
-  availableStudents: any[];
+  availableStudents: TargetStudentOption[];
   selectedStudentIds: string[];
   search: string;
   onSearchChange: (search: string) => void;
@@ -969,9 +1028,9 @@ function StudentMultiSelectDropdown({
 
   const selectedStudents = availableStudents.filter(
     (s) =>
-      selectedStudentIds.includes(s.uniqueStudentId) ||
+      (s.uniqueStudentId ? selectedStudentIds.includes(s.uniqueStudentId) : false) ||
       selectedStudentIds.includes(s.id) ||
-      selectedStudentIds.includes(s._id)
+      (s._id ? selectedStudentIds.includes(s._id) : false)
   );
 
   return (
@@ -1129,16 +1188,16 @@ function StudentMultiSelectDropdown({
               </div>
             ) : (
               filteredStudents.map((stu) => {
-                const stuKey = stu.uniqueStudentId || stu.id || stu._id;
+                const stuKey = stu.uniqueStudentId || stu.id || stu._id || stu.studentName;
                 const isSelected =
                   !isAllStudentsSelected &&
-                  (selectedStudentIds.includes(stu.uniqueStudentId) ||
+                  ((stu.uniqueStudentId ? selectedStudentIds.includes(stu.uniqueStudentId) : false) ||
                     selectedStudentIds.includes(stu.id) ||
-                    selectedStudentIds.includes(stu._id));
+                    (stu._id ? selectedStudentIds.includes(stu._id) : false));
                 return (
                   <div
                     key={stuKey}
-                    onClick={() => toggleStudent(stu.uniqueStudentId || stu.id || stu._id)}
+                    onClick={() => toggleStudent(stu.uniqueStudentId || stu.id || stu._id || stu.studentName)}
                     aria-disabled={isLoading}
                     className={`p-2 rounded-lg text-xs flex items-center justify-between cursor-pointer transition-colors ${
                       isSelected
@@ -1207,7 +1266,7 @@ function TargetCard({
   target: TargetItem;
   index: number;
   totalTargets: number;
-  schools: any[];
+  schools: School[];
   token: string;
   onUpdate: (updates: Partial<TargetItem>) => void;
   onRemove: () => void;
@@ -1428,7 +1487,7 @@ function TargetCard({
         const data = await res.json();
         if (!isCurrentRequest) return;
 
-        const list: any[] = Array.isArray(data) ? data : data.students || [];
+        const list: TargetStudentOption[] = Array.isArray(data) ? data : data.students || [];
         const pagination = data.pagination || {};
         const totalPages = Number(pagination.totalPages) || 0;
         if (totalPages > 0 && studentPage > totalPages) {
@@ -1666,7 +1725,7 @@ export function PublishAssessmentSection({
   editingPublishId,
   onCancelEdit,
 }: PublishAssessmentSectionProps) {
-  const [questionBankQuestions, setQuestionBankQuestions] = useState<any[]>([]);
+  const [questionBankQuestions, setQuestionBankQuestions] = useState<PublishQuestion[]>([]);
   const [questionBankTotal, setQuestionBankTotal] = useState(0);
   const [isLoadingQuestionBank, setIsLoadingQuestionBank] = useState(true);
   const [questionBankLoadError, setQuestionBankLoadError] = useState('');
@@ -1719,7 +1778,7 @@ export function PublishAssessmentSection({
   const [selectedQuestionsForPublish, setSelectedQuestionsForPublish] = useState<string[]>(
     formState?.selectedQuestionsForPublish ?? []
   );
-  const [questionsSnapshot, setQuestionsSnapshot] = useState<any[]>(
+  const [questionsSnapshot, setQuestionsSnapshot] = useState<AssessmentPreviewQuestion[]>(
     formState?.questionsSnapshot ?? []
   );
   const [shuffleQuestions, setShuffleQuestions] = useState(formState?.shuffleQuestions ?? false);
@@ -1850,7 +1909,7 @@ export function PublishAssessmentSection({
   const [showPreviewModal, setShowPreviewModal] = useState(false);
 
   // Template management state
-  const [savedTemplates, setSavedTemplates] = useState<any[]>([]);
+  const [savedTemplates, setSavedTemplates] = useState<PublishTemplate[]>([]);
   const [isLoadingTemplates, setIsLoadingTemplates] = useState(false);
   const [templateFetchError, setTemplateFetchError] = useState<string | null>(null);
   const [showSaveTemplateModal, setShowSaveTemplateModal] = useState(false);
@@ -1859,22 +1918,14 @@ export function PublishAssessmentSection({
   const [isSavingTemplate, setIsSavingTemplate] = useState(false);
   const [showSavedTemplatesModal, setShowSavedTemplatesModal] = useState(false);
   const [showOverwriteAlert, setShowOverwriteAlert] = useState(false);
-  const [pendingTemplateToLoad, setPendingTemplateToLoad] = useState<any | null>(null);
+  const [pendingTemplateToLoad, setPendingTemplateToLoad] = useState<PublishTemplate | null>(null);
   const [templateSearch, setTemplateSearch] = useState('');
   const [templateToDelete, setTemplateToDelete] = useState<{ id: string; name: string } | null>(null);
   const [isDeletingTemplate, setIsDeletingTemplate] = useState(false);
 
   // Dynamically group the paginated API results into the existing selection hierarchy.
-  const groupsHierarchy = React.useMemo(() => {
-    const groupMap = new Map<
-      string,
-      {
-        groupName: string;
-        groupId: string;
-        difficultyMap: Map<string, any[]>;
-        allQuestions: any[];
-      }
-    >();
+  const groupsHierarchy = React.useMemo<QuestionGroupHierarchy[]>(() => {
+    const groupMap = new Map<string, { groupName: string; groupId: string; difficultyMap: Map<string, Question[]>; allQuestions: Question[] }>();
 
     for (const q of questionBankQuestions) {
       const gName = (q.groupName || 'General').trim();
@@ -1883,7 +1934,7 @@ export function PublishAssessmentSection({
         groupMap.set(gName, {
           groupName: gName,
           groupId: gId,
-          difficultyMap: new Map<string, any[]>(),
+          difficultyMap: new Map<string, Question[]>(),
           allQuestions: [],
         });
       }
@@ -1974,7 +2025,7 @@ export function PublishAssessmentSection({
   // Questions prepared for student-style preview based on current publish mode and shuffle
   const previewQuestionsList: AssessmentPreviewQuestion[] = React.useMemo(() => {
     if (publishMode === 'Selected Questions') {
-      const qMap = new Map<string, any>();
+      const qMap = new Map<string, PublishQuestion>();
       for (const q of questionBankQuestions) {
         if (q.id) qMap.set(String(q.id), q);
         if (q._id) qMap.set(String(q._id), q);
@@ -2012,7 +2063,7 @@ export function PublishAssessmentSection({
               ),
               defaultInput: liveQ.defaultInput !== undefined ? Boolean(liveQ.defaultInput) : (liveQ.metadata?.defaultInput !== undefined ? Boolean(liveQ.metadata.defaultInput) : true),
               metadata: liveQ.metadata || {},
-              pairs: liveQ.pairs || liveQ.metadata?.pairs || [],
+              pairs: liveQ.pairs || readMatchPairs(liveQ.metadata?.pairs) || [],
               images: liveQ.images || [],
               imageLayout: liveQ.imageLayout || 'auto',
               isQuestionDeleted: false,
@@ -2075,7 +2126,7 @@ export function PublishAssessmentSection({
           ),
           defaultInput: q.defaultInput !== undefined ? Boolean(q.defaultInput) : (q.metadata?.defaultInput !== undefined ? Boolean(q.metadata.defaultInput) : true),
           metadata: q.metadata || {},
-          pairs: q.pairs || q.metadata?.pairs || [],
+          pairs: q.pairs || readMatchPairs(q.metadata?.pairs) || [],
           images: q.images || [],
           imageLayout: q.imageLayout || 'auto',
           isQuestionDeleted: false,
@@ -2139,8 +2190,8 @@ export function PublishAssessmentSection({
     }
   };
 
-  const handleToggleRandomGroup = (group: any) => {
-    const groupDiffKeys = group.difficulties.map((d: any) => `${group.groupName}::${d.difficulty}`);
+  const handleToggleRandomGroup = (group: QuestionGroupHierarchy) => {
+    const groupDiffKeys = group.difficulties.map((d) => `${group.groupName}::${d.difficulty}`);
     const isGroupAllSelected =
       groupDiffKeys.length > 0 && groupDiffKeys.every((k: string) => randomSelectedDifficulties.has(k));
 
@@ -2342,7 +2393,7 @@ export function PublishAssessmentSection({
     setSelectedQuestionsForPublish((prev) => toggleQuestionIds(prev, allVisibleQuestionIds, !isAllGroupsChecked));
   };
 
-  const handleToggleGroup = (groupQuestions: any[]) => {
+  const handleToggleGroup = (groupQuestions: PublishQuestion[]) => {
     const groupQIds = groupQuestions.map((q) => q.id);
     const isGroupAllSelected =
       groupQIds.length > 0 && groupQIds.every((id) => selectedQuestionsSet.has(id));
@@ -2350,7 +2401,7 @@ export function PublishAssessmentSection({
     setSelectedQuestionsForPublish((prev) => toggleQuestionIds(prev, groupQIds, !isGroupAllSelected));
   };
 
-  const handleToggleDifficulty = (diffQuestions: any[]) => {
+  const handleToggleDifficulty = (diffQuestions: PublishQuestion[]) => {
     const diffQIds = diffQuestions.map((q) => q.id);
     const isDiffAllSelected =
       diffQIds.length > 0 && diffQIds.every((id) => selectedQuestionsSet.has(id));
@@ -2392,7 +2443,7 @@ export function PublishAssessmentSection({
         const errJson = await res.json().catch(() => ({}));
         setTemplateFetchError(errJson.error || 'Unable to load saved tests.');
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (retryCount < 2) {
         setTimeout(() => {
           fetchSavedTemplates(retryCount + 1);
@@ -2482,8 +2533,8 @@ export function PublishAssessmentSection({
       } else {
         setSaveTemplateError(data.error || 'Unable to save test. Please try again.');
       }
-    } catch (err: any) {
-      setSaveTemplateError(err.message || 'Unable to save test. Please check your connection and try again.');
+    } catch (err: unknown) {
+      setSaveTemplateError(getErrorMessage(err, 'Unable to save test. Please check your connection and try again.'));
     } finally {
       setIsSavingTemplate(false);
     }
@@ -2507,7 +2558,7 @@ export function PublishAssessmentSection({
     return false;
   };
 
-  const handleSelectTemplate = (tpl: any) => {
+  const handleSelectTemplate = (tpl: PublishTemplate) => {
     if (hasCurrentSelections()) {
       setPendingTemplateToLoad(tpl);
       setShowOverwriteAlert(true);
@@ -2516,7 +2567,7 @@ export function PublishAssessmentSection({
     }
   };
 
-  const applyTemplate = (tpl: any) => {
+  const applyTemplate = (tpl: PublishTemplate) => {
     const rawTargets = Array.isArray(tpl.targets) && tpl.targets.length > 0
       ? tpl.targets
       : [
@@ -2528,7 +2579,7 @@ export function PublishAssessmentSection({
           },
         ];
 
-    const clonedTargets: TargetItem[] = rawTargets.map((t: any, idx: number) => ({
+    const clonedTargets: TargetItem[] = rawTargets.map((t, idx: number) => ({
       id: `target-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
       selectedSchoolIds: Array.isArray(t.selectedSchoolIds) ? [...t.selectedSchoolIds] : ['ALL'],
       selectedClasses: Array.isArray(t.selectedClasses) ? [...t.selectedClasses] : ['ALL'],
@@ -2607,8 +2658,8 @@ export function PublishAssessmentSection({
         const data = await res.json();
         showErrorFeedback(data.error || 'Unable to delete saved test. Please try again.');
       }
-    } catch (err: any) {
-      showErrorFeedback(err.message || 'Unable to delete saved test. Please try again.');
+    } catch (err: unknown) {
+      showErrorFeedback(getErrorMessage(err, 'Unable to delete saved test. Please try again.'));
     } finally {
       setIsDeletingTemplate(false);
     }
@@ -2886,8 +2937,8 @@ export function PublishAssessmentSection({
       } else {
         showErrorFeedback(data.error || (isEditMode ? 'Failed to update assessment' : 'Failed to publish test'));
       }
-    } catch (err: any) {
-      showErrorFeedback(err.message || (isEditMode ? 'Network error updating assessment' : 'Network error publishing test'));
+    } catch (err: unknown) {
+      showErrorFeedback(getErrorMessage(err, isEditMode ? 'Network error updating assessment' : 'Network error publishing test'));
     } finally {
       setIsSubmitting(false);
     }
@@ -3995,7 +4046,7 @@ export function PublishAssessmentSection({
                   );
                 }
                 return filtered.map((tpl) => {
-                  const tplId = tpl.id || tpl._id;
+                  const tplId = tpl.id || tpl._id || tpl.name;
                   const targetCount = Array.isArray(tpl.targets) ? tpl.targets.length : 0;
                   const qCount = Array.isArray(tpl.selectedQuestionIds) ? tpl.selectedQuestionIds.length : 0;
 
@@ -4052,7 +4103,7 @@ export function PublishAssessmentSection({
                       {/* Target configurations summary inside card */}
                       {Array.isArray(tpl.targets) && tpl.targets.length > 0 && (
                         <div className="pt-2 border-t border-slate-200 dark:border-slate-700/60 space-y-1 text-[11px] text-slate-600 dark:text-slate-400">
-                          {tpl.targets.map((tgt: any, idx: number) => {
+                          {tpl.targets.map((tgt, idx: number) => {
                             const sch = tgt.selectedSchoolIds?.includes('ALL')
                               ? 'All Schools'
                               : `${tgt.selectedSchoolIds?.length || 0} School(s)`;

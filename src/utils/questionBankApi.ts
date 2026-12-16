@@ -1,9 +1,12 @@
-export interface QuestionPage<T = any> {
+import type { Question } from '../../shared/types/question.ts';
+
+export interface QuestionPage<T = Question> {
   questions: T[];
   total: number;
   page: number;
   limit: number;
   totalPages: number;
+  difficultyCounts?: Record<string, number>;
 }
 
 export interface QuestionQuery {
@@ -26,7 +29,7 @@ export function buildQuestionQuery(query: QuestionQuery = {}): string {
   return params.toString();
 }
 
-export async function requestQuestionPage<T = any>(
+export async function requestQuestionPage<T = Question>(
   query: QuestionQuery,
   headers: HeadersInit,
   fetcher: typeof fetch = fetch,
@@ -40,7 +43,7 @@ export async function requestQuestionPage<T = any>(
   return body;
 }
 
-export async function requestAllQuestionPages<T = any>(
+export async function requestAllQuestionPages<T = Question>(
   query: Omit<QuestionQuery, 'page' | 'limit'>,
   headers: HeadersInit,
   fetcher: typeof fetch = fetch,

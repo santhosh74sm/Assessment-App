@@ -152,13 +152,26 @@ export default function App() {
 }
 
 import { getCsrfToken, setCsrfToken } from './utils/csrf.ts';
+import type { AuthenticatedUser, ApiErrorResponse } from './types.ts';
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isAuthenticatedUser(value: unknown): value is AuthenticatedUser {
+  return isRecord(value) &&
+    typeof value.id === 'string' &&
+    typeof value.username === 'string' &&
+    (value.role === 'super_admin' || value.role === 'school_admin' || value.role === 'student') &&
+    typeof value.mustChangePassword === 'boolean';
+}
 
 function AppContent() {
   const { theme, setTheme } = useTheme();
   const [currentPath, setCurrentPath] = useState(() => window.location.pathname);
   // SEC-05: In-memory token only (never persisted to localStorage)
   const [token, setToken] = useState<string | null>(null);
-  const [currentUser, setCurrentUser] = useState<any | null>(null);
+  const [currentUser, setCurrentUser] = useState<AuthenticatedUser | null>(null);
   const [isSessionChecking, setIsSessionChecking] = useState(true);
 
   // Track browser history changes to handle back/forward navigation accurately
@@ -209,13 +222,15 @@ function AppContent() {
     // Purge any legacy localStorage token
     try {
       localStorage.removeItem('puzzles_token');
+      localStorage.removeItem('puzzles_user');
     } catch (_) {}
 
     // Verify session via secure HttpOnly cookie
     fetch('/api/auth/me', { credentials: 'same-origin' })
       .then(async (res) => {
         if (res.ok) {
-          const fresh = await res.json();
+          const fresh: unknown = await res.json();
+          if (!isAuthenticatedUser(fresh)) throw new Error('Authentication profile response was invalid.');
           setCurrentUser(fresh);
           if (fresh.csrfToken) setCsrfToken(fresh.csrfToken);
           if (fresh.token) setToken(fresh.token);
@@ -227,10 +242,13 @@ function AppContent() {
               credentials: 'same-origin',
             });
             if (refreshRes.ok) {
-              const refreshData = await refreshRes.json();
+              const refreshData: unknown = await refreshRes.json();
+              if (!isRecord(refreshData) || !isAuthenticatedUser(refreshData.user)) {
+                throw new Error('Authentication refresh response was invalid.');
+              }
               setCurrentUser(refreshData.user);
-              if (refreshData.csrfToken) setCsrfToken(refreshData.csrfToken);
-              if (refreshData.token) setToken(refreshData.token);
+              if (typeof refreshData.csrfToken === 'string') setCsrfToken(refreshData.csrfToken);
+              if (typeof refreshData.token === 'string') setToken(refreshData.token);
             } else {
               setCurrentUser(null);
               setToken(null);
@@ -265,10 +283,11 @@ function AppContent() {
         body: JSON.stringify({ username, password }),
       });
 
-      const data = await res.json().catch(() => ({}));
+      const responseBody: unknown = await res.json().catch(() => ({}));
+      const data = isRecord(responseBody) ? responseBody : {};
       if (!res.ok) {
         throw new Error(
-          data.error ||
+          (typeof data.error === 'string' ? data.error : undefined) ||
             (res.status === 503
               ? 'Database service is temporarily unavailable. Please try again shortly.'
               : 'Username or password is incorrect.')
@@ -276,12 +295,13 @@ function AppContent() {
       }
 
       // SEC-05: In-memory session state only
-      if (data.csrfToken) setCsrfToken(data.csrfToken);
-      setToken(data.token);
+      if (typeof data.csrfToken === 'string') setCsrfToken(data.csrfToken);
+      if (!isAuthenticatedUser(data.user)) throw new Error('Authentication response did not include a valid user profile.');
+      setToken(typeof data.token === 'string' ? data.token : null);
       setCurrentUser(data.user);
       try {
         localStorage.removeItem('puzzles_token');
-        localStorage.setItem('puzzles_user', JSON.stringify(data.user));
+        localStorage.removeItem('puzzles_user');
       } catch (_) {}
 
       // Reset login form fields completely
@@ -290,8 +310,8 @@ function AppContent() {
       setShowPassword(false);
       setError(null);
       setLoginFormKey((k) => k + 1);
-    } catch (err: any) {
-      const msg = err.message || '';
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '';
       if (
         msg.toLowerCase().includes('failed to fetch') ||
         msg.toLowerCase().includes('networkerror')
@@ -330,7 +350,7 @@ function AppContent() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: trimmed }),
       });
-      const data = await res.json().catch(() => ({}));
+      const data = await res.json().catch(() => ({})) as ApiErrorResponse;
       if (!res.ok) {
         throw new Error(
           data.error ||
@@ -343,8 +363,8 @@ function AppContent() {
         data.message ||
           'Please contact your Super Admin. The Super Admin will provide you with a temporary password. Use the temporary password to log in and create a new password.'
       );
-    } catch (err: any) {
-      setForgotError(err.message || 'Something went wrong. Please try again.');
+    } catch (err: unknown) {
+      setForgotError(err instanceof Error ? err.message : 'Something went wrong. Please try again.');
     } finally {
       setForgotLoading(false);
     }
@@ -394,11 +414,7 @@ function AppContent() {
     if (newToken) setToken(newToken);
     if (newCsrfToken) setCsrfToken(newCsrfToken);
     if (currentUser) {
-      const updated = { ...currentUser, mustChangePassword: false };
-      setCurrentUser(updated);
-      try {
-        localStorage.setItem('puzzles_user', JSON.stringify(updated));
-      } catch (_) {}
+      setCurrentUser({ ...currentUser, mustChangePassword: false });
     }
   };
 

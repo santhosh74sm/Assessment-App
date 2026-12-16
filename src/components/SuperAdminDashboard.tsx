@@ -12,6 +12,15 @@ import type { PublishAssessmentFormState } from './PublishAssessmentSection.tsx'
 import { to12Hour, getLocalTodayDate, getLocalCurrentTime12H, getLocalFutureDate } from '../utils/dateTime.ts';
 import { getAuthHeaders } from '../utils/csrf.ts';
 import { requestQuestionPage } from '../utils/questionBankApi.ts';
+import type { AuthenticatedUser } from '../types.ts';
+import type { PublishHistoryRecord, QuestionGroup, School } from '../../shared/types/index.ts';
+
+interface EditTarget {
+  schoolIds?: string[];
+  classes?: string[];
+  sections?: string[];
+  studentIds?: string[];
+}
 
 // Code splitting for large workspace sub-sections (PERF-LOW-01)
 const SchoolsSection = lazy(() =>
@@ -40,7 +49,7 @@ function SectionLoadingFallback() {
 
 interface SuperAdminDashboardProps {
   token: string;
-  currentUser?: any;
+  currentUser?: AuthenticatedUser;
   onLogout?: () => void;
 }
 
@@ -55,11 +64,11 @@ export function SuperAdminDashboard({ token, currentUser, onLogout }: SuperAdmin
   const [activeTab, setActiveTab] = useState<SuperAdminNavTab>('schools');
 
   // Shared shared data
-  const [schools, setSchools] = useState<any[]>([]);
-  const [questionGroups, setQuestionGroups] = useState<any[]>([]);
+  const [schools, setSchools] = useState<School[]>([]);
+  const [questionGroups, setQuestionGroups] = useState<QuestionGroup[]>([]);
   const [questionTotal, setQuestionTotal] = useState(0);
-  const [historyList, setHistoryList] = useState<any[]>([]);
-  const [selectedHistoryDetail, setSelectedHistoryDetail] = useState<any | null>(null);
+  const [historyList, setHistoryList] = useState<PublishHistoryRecord[]>([]);
+  const [selectedHistoryDetail, setSelectedHistoryDetail] = useState<PublishHistoryRecord | null>(null);
 
   // Preserve in-progress Publish Assessment state across sidebar page navigation
   const [publishFormState, setPublishFormState] = useState<PublishAssessmentFormState | undefined>(undefined);
@@ -144,7 +153,7 @@ export function SuperAdminDashboard({ token, currentUser, onLogout }: SuperAdmin
         }
       }
 
-      const formattedTargets = rawTargets.map((t: any, idx: number) => ({
+      const formattedTargets = rawTargets.map((t: EditTarget, idx: number) => ({
         id: `target-${idx + 1}-${Date.now()}`,
         selectedSchoolIds: Array.isArray(t.schoolIds) && t.schoolIds.length > 0 ? t.schoolIds : ['ALL'],
         selectedClasses: Array.isArray(t.classes) && t.classes.length > 0 ? t.classes : ['ALL'],

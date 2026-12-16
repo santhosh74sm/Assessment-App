@@ -19,11 +19,11 @@ interface FlameMiniGameProps {
   isRankingQuestion?: boolean;
   questionType?: string;
   pairs?: { left: string; right: string }[];
-  images?: any[];
+  images?: QuestionImage[];
   imageLayout?: 'single_top' | 'comparison' | 'options_grid' | 'auto';
   defaultInput?: boolean;
-  onAnswerSubmit: (answer: any) => void;
-  selectedAnswer: any;
+  onAnswerSubmit: (answer: StudentAnswerValue) => void;
+  selectedAnswer: StudentAnswerValue;
   disabled: boolean;
 }
 
@@ -60,7 +60,7 @@ export function FlameMiniGameCanvas({
   );
 
   // Zoom / Lightbox modal state for pictorial questions
-  const [activeZoomImage, setActiveZoomImage] = useState<any | null>(null);
+  const [activeZoomImage, setActiveZoomImage] = useState<QuestionImage | null>(null);
 
   useEffect(() => {
     if (!activeZoomImage) return;
@@ -73,21 +73,23 @@ export function FlameMiniGameCanvas({
 
   // Match interaction state
   const [matchState, setMatchState] = useState<Record<string, string>>(
-    () => (typeof selectedAnswer === 'object' && selectedAnswer !== null && !Array.isArray(selectedAnswer) ? selectedAnswer : {})
+    () => typeof selectedAnswer === 'object' && selectedAnswer !== null && !Array.isArray(selectedAnswer)
+      ? Object.fromEntries(Object.entries(selectedAnswer).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
+      : {}
   );
   const [selectedLeft, setSelectedLeft] = useState<string | null>(null);
 
   // Ranking question statements state
   const getInitialRankingItems = useCallback((): RankingStatementItem[] => {
     if (Array.isArray(selectedAnswer) && selectedAnswer.length > 0) {
-      return selectedAnswer.map((item: any, idx: number) => {
+      return selectedAnswer.map((item: string | Record<string, unknown>, idx: number) => {
         if (typeof item === 'object' && item !== null) {
           const text = String(item.text || item.content || item.name || `Item ${idx + 1}`);
           const origIdx = options.findIndex((opt) => opt === text);
           return {
             id: String(item.id || `stmt-${origIdx >= 0 ? origIdx : idx}`),
             text,
-            originalIndex: origIdx >= 0 ? origIdx : (item.originalIndex ?? idx),
+            originalIndex: origIdx >= 0 ? origIdx : (typeof item.originalIndex === 'number' ? item.originalIndex : idx),
           };
         }
         const textStr = String(item);
@@ -164,7 +166,7 @@ export function FlameMiniGameCanvas({
   // Number grid mini-game state (for Number/3x3 puzzle)
   const [gridCells, setGridCells] = useState<(string | number | null)[]>([
     2, 7, 6,
-    9, selectedAnswer || '?', 1,
+    9, typeof selectedAnswer === 'string' || typeof selectedAnswer === 'number' ? selectedAnswer : '?', 1,
     4, 3, 8,
   ]);
 
@@ -282,8 +284,8 @@ export function FlameMiniGameCanvas({
     if (mediaQuery) {
       if (mediaQuery.addEventListener) {
         mediaQuery.addEventListener('change', handleMotionPreferenceChange);
-      } else if ((mediaQuery as any).addListener) {
-        (mediaQuery as any).addListener(handleMotionPreferenceChange);
+      } else if (mediaQuery.addListener) {
+        mediaQuery.addListener(handleMotionPreferenceChange);
       }
     }
 
@@ -294,8 +296,8 @@ export function FlameMiniGameCanvas({
       if (mediaQuery) {
         if (mediaQuery.removeEventListener) {
           mediaQuery.removeEventListener('change', handleMotionPreferenceChange);
-        } else if ((mediaQuery as any).removeListener) {
-          (mediaQuery as any).removeListener(handleMotionPreferenceChange);
+        } else if (mediaQuery.removeListener) {
+          mediaQuery.removeListener(handleMotionPreferenceChange);
         }
       }
     };
@@ -322,7 +324,7 @@ export function FlameMiniGameCanvas({
   const handleMultipleOptionToggle = (opt: string) => {
     if (disabled) return;
     const currentList: string[] = Array.isArray(selectedAnswer)
-      ? [...selectedAnswer]
+      ? selectedAnswer.filter((item): item is string => typeof item === 'string')
       : typeof selectedAnswer === 'string' && selectedAnswer
       ? [selectedAnswer]
       : [];
@@ -341,15 +343,15 @@ export function FlameMiniGameCanvas({
 
   const isMultiple = answerType === 'multiple';
   const selectedList: string[] = Array.isArray(selectedAnswer)
-    ? selectedAnswer
+    ? selectedAnswer.filter((item): item is string => typeof item === 'string')
     : typeof selectedAnswer === 'string' && selectedAnswer
     ? [selectedAnswer]
     : [];
 
   const renderPromptImages = () => {
     const promptImages = (images || [])
-      .filter((img: any) => img.role !== 'option' && (img.optionIndex == null || img.optionIndex === ''))
-      .sort((a: any, b: any) => (a.order ?? 0) - (b.order ?? 0));
+      .filter((img) => img.role !== 'option' && img.optionIndex == null)
+      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 
     if (promptImages.length === 0) return null;
 
@@ -370,7 +372,7 @@ export function FlameMiniGameCanvas({
         {isComparison ? (
           /* 2-Column Comparison Layout (Picture A & Picture B) */
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {promptImages.map((img: any, idx: number) => {
+            {promptImages.map((img, idx) => {
               const defaultLabel = idx === 0 ? 'Picture A' : (idx === 1 ? 'Picture B' : `Picture ${String.fromCharCode(65 + idx)}`);
               const displayLabel = img.label || defaultLabel;
               return (
@@ -455,7 +457,7 @@ export function FlameMiniGameCanvas({
         ) : (
           /* Multi-Image Grid Layout (3+ Images, or 2x2 for Ranking) */
           <div className={`grid grid-cols-1 sm:grid-cols-2 ${isRankingMode ? '' : 'lg:grid-cols-3'} gap-3 sm:gap-4`}>
-            {promptImages.map((img: any, idx: number) => {
+            {promptImages.map((img, idx) => {
               const defaultLabel = isRankingMode ? `Picture ${String.fromCharCode(65 + idx)}` : `Figure ${idx + 1}`;
               const displayLabel = img.label || defaultLabel;
               return (
@@ -737,10 +739,10 @@ export function FlameMiniGameCanvas({
 
                     // Check for an option-specific image (e.g. Option A, Option B, Picture A, or optionIndex matching idx)
                     const optionImages = (images || []).filter(
-                      (img: any) => img.role === 'option' || (img.optionIndex != null && img.optionIndex !== '')
+                      (img) => img.role === 'option' || img.optionIndex != null
                     );
                     const optImg = optionImages.find(
-                      (img: any) =>
+                      (img) =>
                         img.optionIndex === idx ||
                         (img.label &&
                           (img.label.trim().toLowerCase() === `option ${optLetter.toLowerCase()}` ||
@@ -827,7 +829,7 @@ export function FlameMiniGameCanvas({
                 <input
                   type="text"
                   placeholder="Type your answer here..."
-                  value={selectedAnswer || ''}
+                  value={typeof selectedAnswer === 'string' || typeof selectedAnswer === 'number' ? selectedAnswer : ''}
                   onChange={(e) => onAnswerSubmit(e.target.value)}
                   disabled={disabled}
                   className="w-full px-4 py-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 shadow-xs"
@@ -885,3 +887,4 @@ export function FlameMiniGameCanvas({
     </div>
   );
 }
+import type { QuestionImage, StudentAnswerValue } from '../../shared/types/index.ts';

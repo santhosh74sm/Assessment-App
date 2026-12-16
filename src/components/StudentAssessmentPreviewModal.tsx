@@ -8,6 +8,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { FlameMiniGameCanvas } from './FlameMiniGameCanvas.tsx';
+import type { QuestionImage, StudentAnswerValue } from '../../shared/types/index.ts';
 
 export interface AssessmentPreviewQuestion {
   id?: string;
@@ -27,9 +28,9 @@ export interface AssessmentPreviewQuestion {
   questionType?: string;
   enableWrittenExplanation?: boolean;
   defaultInput?: boolean;
-  metadata?: any;
+  metadata?: Record<string, unknown>;
   pairs?: { left: string; right: string }[];
-  images?: any[];
+  images?: QuestionImage[];
   imageLayout?: 'single_top' | 'comparison' | 'options_grid' | 'auto';
   isQuestionDeleted?: boolean;
 }
@@ -39,6 +40,26 @@ export interface StudentAssessmentPreviewModalProps {
   subtitle?: string;
   questions: AssessmentPreviewQuestion[];
   onClose: () => void;
+}
+
+function readMatchPairs(value: unknown): { left: string; right: string }[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.filter((item): item is { left: string; right: string } =>
+    typeof item === 'object' && item !== null &&
+    'left' in item && typeof item.left === 'string' &&
+    'right' in item && typeof item.right === 'string'
+  );
+}
+
+function readImages(value: unknown): QuestionImage[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.filter((item): item is QuestionImage =>
+    typeof item === 'object' && item !== null &&
+    'id' in item && typeof item.id === 'string' &&
+    'url' in item && typeof item.url === 'string' &&
+    's3Key' in item && typeof item.s3Key === 'string' &&
+    'order' in item && typeof item.order === 'number'
+  );
 }
 
 export function StudentAssessmentPreviewModal({
@@ -55,13 +76,13 @@ export function StudentAssessmentPreviewModal({
 
   const [currentIndex, setCurrentIndex] = useState(0);
   // Store temporary preview answers in purely local component state
-  const [previewAnswers, setPreviewAnswers] = useState<Record<number, any>>({});
+  const [previewAnswers, setPreviewAnswers] = useState<Record<number, StudentAnswerValue>>({});
   const [previewExplanations, setPreviewExplanations] = useState<Record<number, string>>({});
-  const [currentSelectedAnswer, setCurrentSelectedAnswer] = useState<any | null>(null);
+  const [currentSelectedAnswer, setCurrentSelectedAnswer] = useState<StudentAnswerValue>(null);
   const [currentWrittenExplanation, setCurrentWrittenExplanation] = useState<string>('');
   const [isCompleted, setIsCompleted] = useState(false);
 
-  const currentSelectedAnswerRef = useRef<any | null>(null);
+  const currentSelectedAnswerRef = useRef<StudentAnswerValue>(null);
   const currentWrittenExplanationRef = useRef<string>('');
 
   // Close preview immediately when Escape key is pressed without asking for confirmation
@@ -87,7 +108,7 @@ export function StudentAssessmentPreviewModal({
       : 0;
 
   const [timeRemaining, setTimeRemaining] = useState<number>(initialTime);
-  const timerIntervalRef = useRef<any>(null);
+  const timerIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   // Sync refs and update inputs when currentIndex changes
   useEffect(() => {
@@ -341,9 +362,9 @@ export function StudentAssessmentPreviewModal({
                 isRankingQuestion={Boolean(currentQ.isRanking || currentQ.isRankingQuestion || currentQ.rankingQuestion || String(currentQ.questionType || '').toLowerCase() === 'ranking')}
                 questionType={currentQ.questionType || (Boolean(currentQ.isRanking || currentQ.isRankingQuestion || currentQ.rankingQuestion || String(currentQ.questionType || '').toLowerCase() === 'ranking') ? 'Ranking' : undefined)}
                 defaultInput={currentQ.defaultInput !== undefined ? Boolean(currentQ.defaultInput) : true}
-                pairs={currentQ.metadata?.pairs || currentQ.pairs || []}
-                images={Array.isArray(currentQ.images) && currentQ.images.length > 0 ? currentQ.images : (currentQ.metadata?.images || [])}
-                imageLayout={currentQ.imageLayout || currentQ.metadata?.imageLayout || 'auto'}
+                pairs={readMatchPairs(currentQ.metadata?.pairs) || currentQ.pairs || []}
+                images={currentQ.images?.length ? currentQ.images : (readImages(currentQ.metadata?.images) || [])}
+                imageLayout={currentQ.imageLayout || (currentQ.metadata?.imageLayout === 'single_top' || currentQ.metadata?.imageLayout === 'comparison' || currentQ.metadata?.imageLayout === 'options_grid' || currentQ.metadata?.imageLayout === 'auto' ? currentQ.metadata.imageLayout : 'auto')}
                 onAnswerSubmit={(ans) => {
                   currentSelectedAnswerRef.current = ans;
                   setCurrentSelectedAnswer(ans);

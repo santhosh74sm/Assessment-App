@@ -13,9 +13,10 @@ import {
   AlertTriangle 
 } from 'lucide-react';
 import { useTheme } from '../context/ThemeContext';
+import type { AuthenticatedUser } from '../types.ts';
 
 interface ProfileMenuProps {
-  user: any;
+  user: AuthenticatedUser;
   onLogout: () => void;
   confirmMessage?: string;
   isAssessmentActive?: boolean;

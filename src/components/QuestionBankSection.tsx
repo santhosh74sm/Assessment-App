@@ -22,10 +22,63 @@ import {
 } from 'lucide-react';
 import { getAuthHeaders, getCsrfToken } from '../utils/csrf.ts';
 import { requestQuestionPage } from '../utils/questionBankApi.ts';
+import { getErrorMessage } from '../utils/errors.ts';
+import type { Question, QuestionGroup, QuestionImage, School } from '../../shared/types/index.ts';
+
+interface QuestionBankItem extends Question {
+  _id?: string;
+  rankingQuestion?: boolean;
+  pairs?: { left: string; right: string }[];
+  multipleSelection?: boolean;
+  timeAllowedSeconds?: number;
+}
+
+interface QuestionGroupView extends QuestionGroup {
+  _id?: string;
+  easyCount?: number;
+  mediumCount?: number;
+  hardCount?: number;
+  questionCount?: number;
+  breakdown?: {
+    Easy?: { count: number; questions: QuestionBankItem[] };
+    Medium?: { count: number; questions: QuestionBankItem[] };
+    Hard?: { count: number; questions: QuestionBankItem[] };
+    total?: number;
+  };
+}
+
+interface QuestionImageView extends QuestionImage {
+  key?: string;
+  originalName?: string;
+  mimeType?: string;
+  size?: number;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function readUploadedImage(value: unknown): QuestionImageView | null {
+  if (!isRecord(value) || typeof value.id !== 'string' || typeof value.url !== 'string' ||
+      typeof value.s3Key !== 'string' || typeof value.order !== 'number') return null;
+  return {
+    id: value.id,
+    url: value.url,
+    s3Key: value.s3Key,
+    order: value.order,
+    ...(typeof value.label === 'string' ? { label: value.label } : {}),
+    ...(typeof value.caption === 'string' ? { caption: value.caption } : {}),
+    ...(typeof value.originalName === 'string' ? { originalName: value.originalName } : {}),
+    ...(typeof value.mimeType === 'string' ? { mimeType: value.mimeType } : {}),
+    ...(typeof value.size === 'number' ? { size: value.size } : {}),
+    ...(value.role === 'question' || value.role === 'option' ? { role: value.role } : {}),
+    ...(typeof value.optionIndex === 'number' ? { optionIndex: value.optionIndex } : {}),
+  };
+}
 
 interface QuestionBankSectionProps {
   token: string;
-  questionGroups: any[];
+  questionGroups: QuestionGroupView[];
   questionTotal: number;
   onRefreshData: () => Promise<void>;
 }
@@ -40,11 +93,11 @@ function ReadOnlyQuestionDetailCard({
   onEdit,
   onDelete,
 }: {
-  question: any;
+  question: QuestionBankItem;
   index?: number;
   groupName?: string;
-  onEdit?: (question: any) => void;
-  onDelete?: (question: any) => void;
+  onEdit?: (question: QuestionBankItem) => void;
+  onDelete?: (question: QuestionBankItem) => void;
 }) {
   const q = question;
   const effectiveGroup = q.groupName || groupName || 'General';
@@ -201,7 +254,7 @@ function ReadOnlyQuestionDetailCard({
             Pictorial Illustrations ({q.images.length})
           </span>
           <div className="flex flex-wrap gap-2.5">
-            {q.images.map((img: any, iIdx: number) => (
+            {q.images.map((img: QuestionImageView, iIdx: number) => (
               <div
                 key={img.id || iIdx}
                 className="flex items-center gap-2.5 p-2 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-slate-800/80 shadow-2xs"
@@ -247,7 +300,7 @@ function ReadOnlyQuestionDetailCard({
               : 'Answer Choices / Options'}
           </span>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            {q.options.map((opt: string, optIdx: number) => (
+            {(q.options || []).map((opt: string, optIdx: number) => (
               <div
                 key={optIdx}
                 className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/70 text-slate-800 dark:text-slate-200 text-xs flex items-center gap-2.5"
@@ -305,15 +358,15 @@ export function QuestionBankSection({
   const [isSubmittingGroup, setIsSubmittingGroup] = useState(false);
 
   // Edit Question Group (Group Name only)
-  const [editingGroup, setEditingGroup] = useState<any | null>(null);
+  const [editingGroup, setEditingGroup] = useState<QuestionGroupView | null>(null);
   const [editGroupName, setEditGroupName] = useState('');
   const [isUpdatingGroup, setIsUpdatingGroup] = useState(false);
   const [editGroupError, setEditGroupError] = useState<string | null>(null);
 
   // Group View Modal
-  const [viewGroupModal, setViewGroupModal] = useState<any | null>(null);
+  const [viewGroupModal, setViewGroupModal] = useState<QuestionGroupView | null>(null);
   const [modalSearch, setModalSearch] = useState('');
-  const [groupQuestions, setGroupQuestions] = useState<any[]>([]);
+  const [groupQuestions, setGroupQuestions] = useState<QuestionBankItem[]>([]);
   const [groupQuestionsTotal, setGroupQuestionsTotal] = useState(0);
   const [groupQuestionsPage, setGroupQuestionsPage] = useState(1);
   const [groupQuestionsTotalPages, setGroupQuestionsTotalPages] = useState(0);
@@ -322,18 +375,18 @@ export function QuestionBankSection({
   const [groupQuestionsError, setGroupQuestionsError] = useState('');
 
   // Single Question View Modal (Read Only)
-  const [viewSingleQuestion, setViewSingleQuestion] = useState<any | null>(null);
+  const [viewSingleQuestion, setViewSingleQuestion] = useState<QuestionBankItem | null>(null);
 
   // Delete Question Group Confirmation State
-  const [deletingGroup, setDeletingGroup] = useState<any | null>(null);
+  const [deletingGroup, setDeletingGroup] = useState<QuestionGroupView | null>(null);
   const [isDeletingGroup, setIsDeletingGroup] = useState(false);
 
   // Delete Question Confirmation State
-  const [deletingQuestion, setDeletingQuestion] = useState<any | null>(null);
+  const [deletingQuestion, setDeletingQuestion] = useState<QuestionBankItem | null>(null);
   const [isDeletingQuestion, setIsDeletingQuestion] = useState(false);
 
   // Question editing state
-  const [editingQuestionItem, setEditingQuestionItem] = useState<any | null>(null);
+  const [editingQuestionItem, setEditingQuestionItem] = useState<QuestionBankItem | null>(null);
 
   // New / Edit Question form
   const [questionForm, setQuestionForm] = useState<{
@@ -348,7 +401,7 @@ export function QuestionBankSection({
     enableWrittenExplanation: boolean;
     defaultInput: boolean;
     correctAnswer: string;
-    images: any[];
+    images: QuestionImageView[];
     imageLayout: 'single_top' | 'comparison' | 'options_grid' | 'auto';
   }>({
     groupId: sortedQuestionGroups.length > 0 ? sortedQuestionGroups[0].id : '',
@@ -370,7 +423,7 @@ export function QuestionBankSection({
   // Image Upload & Preview states
   const [isUploadingImages, setIsUploadingImages] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
-  const [previewZoomImage, setPreviewZoomImage] = useState<any | null>(null);
+  const [previewZoomImage, setPreviewZoomImage] = useState<QuestionImageView | null>(null);
 
   // Ensure the Group dropdown defaults to the first available group in the displayed dropdown options.
   // Handles asynchronous data loading, page refreshes, and group removals while preserving active user selection.
@@ -444,10 +497,10 @@ export function QuestionBankSection({
           text: data.error || 'Unable to delete question. Please try again.',
         });
       }
-    } catch (e: any) {
+    } catch (e: unknown) {
       setFeedbackMessage({
         type: 'error',
-        text: e.message || 'Something went wrong. Please try again.',
+        text: getErrorMessage(e, 'Something went wrong. Please try again.'),
       });
     } finally {
       setIsDeletingQuestion(false);
@@ -485,10 +538,10 @@ export function QuestionBankSection({
           text: data.error || 'Unable to delete question group. Please try again.',
         });
       }
-    } catch (e: any) {
+    } catch (e: unknown) {
       setFeedbackMessage({
         type: 'error',
-        text: e.message || 'Something went wrong. Please try again.',
+        text: getErrorMessage(e, 'Something went wrong. Please try again.'),
       });
     } finally {
       setIsDeletingGroup(false);
@@ -524,14 +577,14 @@ export function QuestionBankSection({
         setEditingGroup(null);
         setEditGroupName('');
         if (viewGroupModal && (viewGroupModal.id === gId || viewGroupModal._id === gId)) {
-          setViewGroupModal((prev: any) => (prev ? { ...prev, name: data.group?.name || editGroupName.trim() } : null));
+          setViewGroupModal((prev) => (prev ? { ...prev, name: data.group?.name || editGroupName.trim() } : null));
         }
         await onRefreshData();
       } else {
         setEditGroupError(data.error || 'Failed to update question group name.');
       }
-    } catch (err: any) {
-      setEditGroupError(err.message || 'Something went wrong while updating question group.');
+    } catch (err: unknown) {
+      setEditGroupError(getErrorMessage(err, 'Something went wrong while updating question group.'));
     } finally {
       setIsUpdatingGroup(false);
     }
@@ -558,14 +611,14 @@ export function QuestionBankSection({
       } else {
         setFeedbackMessage({ type: 'error', text: data.error || 'Unable to create question group. Please try again.' });
       }
-    } catch (e: any) {
-      setFeedbackMessage({ type: 'error', text: e.message || 'Unable to create question group. Please try again.' });
+    } catch (e: unknown) {
+      setFeedbackMessage({ type: 'error', text: getErrorMessage(e, 'Unable to create question group. Please try again.') });
     } finally {
       setIsSubmittingGroup(false);
     }
   };
 
-  const handleStartEditQuestion = (q: any) => {
+  const handleStartEditQuestion = (q: QuestionBankItem) => {
     setEditingQuestionItem(q);
     setFeedbackMessage(null);
 
@@ -614,7 +667,7 @@ export function QuestionBankSection({
     }
   };
 
-  const handleEditFromModal = (q: any) => {
+  const handleEditFromModal = (q: QuestionBankItem) => {
     setViewGroupModal(null);
     setModalSearch('');
     handleStartEditQuestion(q);
@@ -663,18 +716,20 @@ export function QuestionBankSection({
       });
 
       const contentType = res.headers.get('content-type') || '';
-      let data: any = null;
+      let responseData: unknown = null;
       if (contentType.includes('application/json')) {
         try {
-          data = await res.json();
+          responseData = await res.json();
         } catch {
-          data = null;
+          responseData = null;
         }
       }
 
-      if (res.ok && data && Array.isArray(data.images)) {
+      const data = isRecord(responseData) ? responseData : null;
+      const images = data && Array.isArray(data.images) ? data.images.map(readUploadedImage).filter((img): img is QuestionImageView => img !== null) : [];
+      if (res.ok && images.length > 0) {
         const currentCount = questionForm.images?.length || 0;
-        const newImgs = data.images.map((img: any, idx: number) => ({
+        const newImgs = images.map((img, idx) => ({
           ...img,
           order: currentCount + idx,
         }));
@@ -690,10 +745,10 @@ export function QuestionBankSection({
           : res.statusText
           ? `Upload failed (${res.status} ${res.statusText})`
           : `Upload failed with status ${res.status}`;
-        setUploadError(data?.error || fallbackMsg);
+        setUploadError(typeof data?.error === 'string' ? data.error : fallbackMsg);
       }
-    } catch (err: any) {
-      setUploadError(err.message || 'Image upload failed. Please check network connection.');
+    } catch (err: unknown) {
+      setUploadError(getErrorMessage(err, 'Image upload failed. Please check network connection.'));
     } finally {
       setIsUploadingImages(false);
       e.target.value = '';
@@ -719,21 +774,23 @@ export function QuestionBankSection({
       });
 
       const contentType = res.headers.get('content-type') || '';
-      let data: any = null;
+      let responseData: unknown = null;
       if (contentType.includes('application/json')) {
         try {
-          data = await res.json();
+          responseData = await res.json();
         } catch {
-          data = null;
+          responseData = null;
         }
       }
 
-      if (res.ok && data && data.image) {
+      const data = isRecord(responseData) ? responseData : null;
+      const image = readUploadedImage(data?.image);
+      if (res.ok && data && image) {
         const current = [...(questionForm.images || [])];
         current[index] = {
-          ...data.image,
-          label: current[index]?.label || data.image.label,
-          role: current[index]?.role || data.image.role,
+          ...image,
+          label: current[index]?.label || image.label,
+          role: current[index]?.role || image.role,
           order: index,
         };
         setQuestionForm((prev) => ({ ...prev, images: current }));
@@ -743,10 +800,10 @@ export function QuestionBankSection({
           : res.statusText
           ? `Replacement failed (${res.status} ${res.statusText})`
           : `Replacement failed with status ${res.status}`;
-        setUploadError(data?.error || fallbackMsg);
+        setUploadError(typeof data?.error === 'string' ? data.error : fallbackMsg);
       }
-    } catch (err: any) {
-      setUploadError(err.message || 'Replacement upload failed.');
+    } catch (err: unknown) {
+      setUploadError(getErrorMessage(err, 'Replacement upload failed.'));
     } finally {
       setIsUploadingImages(false);
     }
@@ -870,15 +927,15 @@ export function QuestionBankSection({
           setFeedbackMessage({ type: 'error', text: data.error || 'Unable to save question. Please try again.' });
         }
       }
-    } catch (e: any) {
-      setFeedbackMessage({ type: 'error', text: e.message || 'Unable to save question. Please try again.' });
+    } catch (e: unknown) {
+      setFeedbackMessage({ type: 'error', text: getErrorMessage(e, 'Unable to save question. Please try again.') });
     } finally {
       setIsSubmittingQuestion(false);
     }
   };
 
   const getGroupBreakdown = React.useCallback(
-    (grp: any) => {
+    (grp: QuestionGroupView) => {
       return {
         Easy: { count: Number(grp.easyCount) || 0, questions: [] },
         Medium: { count: Number(grp.mediumCount) || 0, questions: [] },
@@ -909,7 +966,7 @@ export function QuestionBankSection({
         setGroupQuestions(result.questions);
         setGroupQuestionsTotal(result.total);
         setGroupQuestionsTotalPages(result.totalPages);
-        setGroupDifficultyCounts((result as any).difficultyCounts || {});
+          setGroupDifficultyCounts(result.difficultyCounts || {});
       } catch {
         if (!canceled) setGroupQuestionsError('Unable to load group questions. Please try again.');
       } finally {
@@ -1290,7 +1347,7 @@ export function QuestionBankSection({
               {/* Images preview strip */}
               {questionForm.images && questionForm.images.length > 0 && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 pt-2">
-                  {questionForm.images.map((img: any, idx: number) => {
+                  {questionForm.images.map((img, idx: number) => {
                     const presetLabels = [
                       'Main Image',
                       'Picture A',
@@ -1345,7 +1402,7 @@ export function QuestionBankSection({
                                 {lbl}
                               </option>
                             ))}
-                            {!presetLabels.includes(img.label) && img.label && (
+                            {img.label && !presetLabels.includes(img.label) && (
                               <option value={img.label}>{img.label}</option>
                             )}
                           </select>
@@ -1615,7 +1672,7 @@ export function QuestionBankSection({
               )}
               {(() => {
                 const searchLower = modalSearch.trim().toLowerCase();
-                const filterQuestion = (q: any) => {
+                const filterQuestion = (q: QuestionBankItem) => {
                   if (!searchLower) return true;
                   const inContent = q.content && q.content.toLowerCase().includes(searchLower);
                   const inOptions = Array.isArray(q.options) && q.options.some((opt: string) => opt.toLowerCase().includes(searchLower));
@@ -1671,7 +1728,7 @@ export function QuestionBankSection({
 
                       {questions.length > 0 ? (
                         <div className="space-y-3 pl-2 border-l-2 border-slate-200 dark:border-slate-800">
-                          {questions.map((q: any, qIdx: number) => (
+                          {questions.map((q: QuestionBankItem, qIdx: number) => (
                             <ReadOnlyQuestionDetailCard
                               key={q.id || q._id || qIdx}
                               question={q}

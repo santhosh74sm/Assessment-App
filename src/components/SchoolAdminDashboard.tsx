@@ -2,7 +2,7 @@ import { School, ShieldCheck, CheckCircle2, User } from 'lucide-react';
 import { ProfileMenu } from './ProfileMenu';
 
 interface SchoolAdminDashboardProps {
-  user: any;
+  user: AuthenticatedUser;
   onLogout: () => void;
 }
 
@@ -112,3 +112,4 @@ export function SchoolAdminDashboard({ user, onLogout }: SchoolAdminDashboardPro
     </div>
   );
 }
+import type { AuthenticatedUser } from '../types.ts';

@@ -19,10 +19,40 @@ import {
 } from 'lucide-react';
 import { StudentReportDetailView } from './StudentReportDetailView.tsx';
 import { getAuthHeaders } from '../utils/csrf.ts';
+import { getErrorMessage } from '../utils/errors.ts';
+import type { School } from '../../shared/types/index.ts';
+
+interface SchoolRecord extends School { _id?: string }
+interface StudentRecord {
+  id: string;
+  _id?: string;
+  uniqueStudentId?: string;
+  username?: string;
+  studentName?: string;
+  schoolName?: string;
+  schoolAdmissionNumber?: string;
+  className?: string;
+  section?: string;
+  schoolId?: string;
+  passwordResetRequested?: boolean;
+  mustChangePassword?: boolean;
+  createdAt?: string;
+}
+interface AdminRecord extends StudentRecord { username: string; name?: string }
+interface CreateAccountResult {
+  username?: string;
+  initialPassword?: string;
+  temporaryPassword?: string;
+  studentId?: string;
+  uniqueStudentId?: string;
+  schoolName?: string;
+  student?: Pick<StudentRecord, 'studentName' | 'className' | 'section'>;
+  credentials?: { username?: string; initialPassword?: string };
+}
 
 interface SchoolsSectionProps {
   token: string;
-  schools: any[];
+  schools: SchoolRecord[];
   onRefreshSchools: () => Promise<void>;
 }
 
@@ -43,25 +73,25 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
   const [isSubmittingStudent, setIsSubmittingStudent] = useState(false);
 
   // Results & alerts
-  const [createdAdminResult, setCreatedAdminResult] = useState<any | null>(null);
-  const [createdStudentResult, setCreatedStudentResult] = useState<any | null>(null);
+  const [createdAdminResult, setCreatedAdminResult] = useState<CreateAccountResult | null>(null);
+  const [createdStudentResult, setCreatedStudentResult] = useState<CreateAccountResult | null>(null);
   const [feedbackMessage, setFeedbackMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Selected school for student list drilldown
   const [activeSchoolId, setActiveSchoolId] = useState<string>(schools.length > 0 ? schools[0].id : '');
-  const [studentsList, setStudentsList] = useState<any[]>([]);
+  const [studentsList, setStudentsList] = useState<StudentRecord[]>([]);
   const [studentPage, setStudentPage] = useState(1);
   const [studentTotal, setStudentTotal] = useState(0);
   const [rosterClasses, setRosterClasses] = useState<string[]>([]);
   const [rosterSections, setRosterSections] = useState<string[]>([]);
-  const [adminsList, setAdminsList] = useState<any[]>([]);
+  const [adminsList, setAdminsList] = useState<AdminRecord[]>([]);
   const [studentSearch, setStudentSearch] = useState('');
   const [classFilter, setClassFilter] = useState('');
   const [sectionFilter, setSectionFilter] = useState('');
   const [loadingData, setLoadingData] = useState(false);
 
   // Student Edit state
-  const [editingStudent, setEditingStudent] = useState<any | null>(null);
+  const [editingStudent, setEditingStudent] = useState<StudentRecord | null>(null);
   const [editForm, setEditForm] = useState({
     studentName: '',
     schoolAdmissionNumber: '',
@@ -71,22 +101,22 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
   const [isSubmittingEdit, setIsSubmittingEdit] = useState(false);
 
   // Student Delete confirmation state
-  const [deletingStudent, setDeletingStudent] = useState<any | null>(null);
+  const [deletingStudent, setDeletingStudent] = useState<StudentRecord | null>(null);
   const [isSubmittingDelete, setIsSubmittingDelete] = useState(false);
 
   // School Admin Delete confirmation state
-  const [deletingAdmin, setDeletingAdmin] = useState<any | null>(null);
+  const [deletingAdmin, setDeletingAdmin] = useState<AdminRecord | null>(null);
   const [isSubmittingDeleteAdmin, setIsSubmittingDeleteAdmin] = useState(false);
 
   // School Workspace Delete confirmation state
-  const [deletingSchool, setDeletingSchool] = useState<any | null>(null);
+  const [deletingSchool, setDeletingSchool] = useState<SchoolRecord | null>(null);
   const [isSubmittingDeleteSchool, setIsSubmittingDeleteSchool] = useState(false);
 
   // Student Report detail view state
-  const [viewingReportStudent, setViewingReportStudent] = useState<any | null>(null);
+  const [viewingReportStudent, setViewingReportStudent] = useState<StudentRecord | null>(null);
 
   // Super Admin Reset Password modal state
-  const [resettingUser, setResettingUser] = useState<any | null>(null);
+  const [resettingUser, setResettingUser] = useState<AdminRecord | StudentRecord | null>(null);
   const [generatedTempPassword, setGeneratedTempPassword] = useState<string | null>(null);
   const [isGeneratingPassword, setIsGeneratingPassword] = useState(false);
   const [copiedTempPassword, setCopiedTempPassword] = useState(false);
@@ -163,8 +193,8 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
       } else {
         setFeedbackMessage({ type: 'error', text: data.error || 'Unable to add school. Please try again.' });
       }
-    } catch (e: any) {
-      setFeedbackMessage({ type: 'error', text: e.message || 'Unable to add school. Please try again.' });
+    } catch (e: unknown) {
+      setFeedbackMessage({ type: 'error', text: getErrorMessage(e, 'Unable to add school. Please try again.') });
     } finally {
       setIsSubmittingSchool(false);
     }
@@ -230,14 +260,14 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
       } else {
         setFeedbackMessage({ type: 'error', text: data.error || 'Unable to add student. Please try again.' });
       }
-    } catch (e: any) {
-      setFeedbackMessage({ type: 'error', text: e.message || 'Unable to add student. Please try again.' });
+    } catch (e: unknown) {
+      setFeedbackMessage({ type: 'error', text: getErrorMessage(e, 'Unable to add student. Please try again.') });
     } finally {
       setIsSubmittingStudent(false);
     }
   };
 
-  const handleStartEdit = (student: any) => {
+  const handleStartEdit = (student: StudentRecord) => {
     setEditingStudent(student);
     setEditForm({
       studentName: student.studentName || '',
@@ -275,7 +305,7 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
           viewingReportStudent.uniqueStudentId === studentId ||
           viewingReportStudent.uniqueStudentId === data.student.uniqueStudentId
         )) {
-          setViewingReportStudent((prev: any) => ({ ...prev, ...data.student }));
+          setViewingReportStudent((prev) => (prev ? { ...prev, ...data.student } : prev));
         }
         if (activeSchoolId) {
           await loadSchoolDetails(activeSchoolId);
@@ -283,8 +313,8 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
       } else {
         setFeedbackMessage({ type: 'error', text: data.error || 'Unable to update student. Please try again.' });
       }
-    } catch (err: any) {
-      setFeedbackMessage({ type: 'error', text: err.message || 'Unable to update student. Please try again.' });
+    } catch (err: unknown) {
+      setFeedbackMessage({ type: 'error', text: getErrorMessage(err, 'Unable to update student. Please try again.') });
     } finally {
       setIsSubmittingEdit(false);
     }
@@ -311,8 +341,8 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
       } else {
         setFeedbackMessage({ type: 'error', text: data.error || 'Unable to delete student. Please try again.' });
       }
-    } catch (err: any) {
-      setFeedbackMessage({ type: 'error', text: err.message || 'Unable to delete student. Please try again.' });
+    } catch (err: unknown) {
+      setFeedbackMessage({ type: 'error', text: getErrorMessage(err, 'Unable to delete student. Please try again.') });
     } finally {
       setIsSubmittingDelete(false);
     }
@@ -337,8 +367,8 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
       } else {
         setFeedbackMessage({ type: 'error', text: data.error || 'Unable to delete school admin. Please try again.' });
       }
-    } catch (err: any) {
-      setFeedbackMessage({ type: 'error', text: err.message || 'Unable to delete school admin. Please try again.' });
+    } catch (err: unknown) {
+      setFeedbackMessage({ type: 'error', text: getErrorMessage(err, 'Unable to delete school admin. Please try again.') });
     } finally {
       setIsSubmittingDeleteAdmin(false);
     }
@@ -371,14 +401,14 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
       } else {
         setFeedbackMessage({ type: 'error', text: data.error || 'Unable to delete school. Please try again.' });
       }
-    } catch (err: any) {
-      setFeedbackMessage({ type: 'error', text: err.message || 'Unable to delete school. Please try again.' });
+    } catch (err: unknown) {
+      setFeedbackMessage({ type: 'error', text: getErrorMessage(err, 'Unable to delete school. Please try again.') });
     } finally {
       setIsSubmittingDeleteSchool(false);
     }
   };
 
-  const handleOpenResetPassword = async (userObj: any) => {
+  const handleOpenResetPassword = async (userObj: AdminRecord | StudentRecord) => {
     setResettingUser(userObj);
     setGeneratedTempPassword(null);
     setResetPasswordError(null);
@@ -399,8 +429,8 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
       setGeneratedTempPassword(data.temporaryPassword);
       // Refresh list to update status if needed
       await loadSchoolDetails(activeSchoolId);
-    } catch (err: any) {
-      setResetPasswordError(err.message || 'Unable to generate temporary password');
+    } catch (err: unknown) {
+      setResetPasswordError(getErrorMessage(err, 'Unable to generate temporary password'));
     } finally {
       setIsGeneratingPassword(false);
     }
@@ -486,7 +516,7 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
     return (
       <StudentReportDetailView
         token={token}
-        studentId={viewingReportStudent.id || viewingReportStudent._id || viewingReportStudent.uniqueStudentId}
+        studentId={viewingReportStudent.id || viewingReportStudent._id || viewingReportStudent.uniqueStudentId || ''}
         student={viewingReportStudent}
         schoolName={activeSchool?.name || viewingReportStudent.schoolName}
         onBack={() => setViewingReportStudent(null)}

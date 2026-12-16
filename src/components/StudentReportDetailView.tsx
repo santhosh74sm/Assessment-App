@@ -14,11 +14,191 @@ import {
   Maximize2,
   X,
 } from 'lucide-react';
+import { getErrorMessage } from '../utils/errors.ts';
+import type { StudentAnswerValue } from '../../shared/types/index.ts';
+
+export interface ReportImagePreview {
+  id?: string;
+  url: string;
+  s3Key?: string;
+  label?: string;
+  caption?: string;
+  order?: number;
+  role?: 'question' | 'option';
+  optionIndex?: number;
+}
+
+export interface StudentReportStudent {
+  id?: string;
+  studentName?: string;
+  uniqueStudentId?: string;
+  schoolAdmissionNumber?: string;
+  className?: string;
+  section?: string;
+  schoolName?: string;
+}
+
+export interface StudentReportQuestionSnapshot {
+  questionId?: string;
+  id?: string;
+  _id?: string;
+  groupName?: string;
+  difficulty?: string;
+  questionType?: string;
+  answerType?: string;
+  isRanking?: boolean;
+  isRankingQuestion?: boolean;
+  content?: string;
+  points?: number | null;
+  options?: string[];
+  correctAnswer?: unknown;
+  correctAnswers?: string[];
+  studentAnswer?: StudentAnswerValue;
+  isCorrect?: boolean;
+  timeAllowedSeconds?: number | null;
+  timeTakenSeconds?: number;
+  earnedPoints?: number;
+  scoringGuide?: unknown;
+  expectedResponse?: unknown;
+  writtenExplanation?: string;
+  images?: ReportImagePreview[];
+}
+
+export interface StudentReportTimelineEntry {
+  assignmentId: string;
+  publishedTestId?: string;
+  studentId?: string;
+  studentName?: string;
+  assessmentNumber?: number;
+  assessmentTitle?: string;
+  testName?: string;
+  assessmentName?: string;
+  publishName?: string;
+  originalPublishName?: string;
+  publishMode?: string;
+  publishedCreatedAt?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+  completedAt?: string;
+  status: string;
+  exitType?: string | null;
+  date?: string;
+  formattedDateTime?: string;
+  scoreOutOf100?: number;
+  totalPointsEarned?: number;
+  correctCount?: number;
+  wrongCount?: number;
+  totalTimeTakenSeconds?: number;
+  questions: StudentReportQuestionSnapshot[];
+}
+
+export interface StudentReportResponse {
+  student: StudentReportStudent | null;
+  timeline: StudentReportTimelineEntry[];
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isStudentReportStudent(value: unknown): value is StudentReportStudent {
+  return value === null || (isRecord(value) &&
+    (value.id === undefined || typeof value.id === 'string') &&
+    (value.studentName === undefined || typeof value.studentName === 'string') &&
+    (value.uniqueStudentId === undefined || typeof value.uniqueStudentId === 'string') &&
+    (value.schoolAdmissionNumber === undefined || typeof value.schoolAdmissionNumber === 'string') &&
+    (value.className === undefined || typeof value.className === 'string') &&
+    (value.section === undefined || typeof value.section === 'string') &&
+    (value.schoolName === undefined || typeof value.schoolName === 'string'));
+}
+
+function isQuestionImage(value: unknown): value is ReportImagePreview {
+  return isRecord(value) && typeof value.url === 'string' &&
+    (value.id === undefined || typeof value.id === 'string') &&
+    (value.s3Key === undefined || typeof value.s3Key === 'string') &&
+    (value.order === undefined || typeof value.order === 'number') &&
+    (value.label === undefined || typeof value.label === 'string') &&
+    (value.caption === undefined || typeof value.caption === 'string') &&
+    (value.role === undefined || value.role === 'question' || value.role === 'option') &&
+    (value.optionIndex === undefined || typeof value.optionIndex === 'number');
+}
+
+function isStudentAnswer(value: unknown): value is StudentAnswerValue {
+  return value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ||
+    (Array.isArray(value) && value.every((item) => typeof item === 'string' || isRecord(item)));
+}
+
+function isReportQuestion(value: unknown): value is StudentReportQuestionSnapshot {
+  return isRecord(value) &&
+    (value.questionId === undefined || typeof value.questionId === 'string') &&
+    (value.id === undefined || typeof value.id === 'string') &&
+    (value._id === undefined || typeof value._id === 'string') &&
+    (value.groupName === undefined || typeof value.groupName === 'string') &&
+    (value.difficulty === undefined || typeof value.difficulty === 'string') &&
+    (value.questionType === undefined || typeof value.questionType === 'string') &&
+    (value.answerType === undefined || typeof value.answerType === 'string') &&
+    (value.isRanking === undefined || typeof value.isRanking === 'boolean') &&
+    (value.isRankingQuestion === undefined || typeof value.isRankingQuestion === 'boolean') &&
+    (value.content === undefined || typeof value.content === 'string') &&
+    (value.points === undefined || value.points === null || typeof value.points === 'number') &&
+    (value.studentAnswer === undefined || isStudentAnswer(value.studentAnswer)) &&
+    (value.isCorrect === undefined || typeof value.isCorrect === 'boolean') &&
+    (value.timeAllowedSeconds === undefined || value.timeAllowedSeconds === null || typeof value.timeAllowedSeconds === 'number') &&
+    (value.timeTakenSeconds === undefined || typeof value.timeTakenSeconds === 'number') &&
+    (value.earnedPoints === undefined || typeof value.earnedPoints === 'number') &&
+    (value.writtenExplanation === undefined || typeof value.writtenExplanation === 'string') &&
+    (value.correctAnswers === undefined || (Array.isArray(value.correctAnswers) && value.correctAnswers.every((answer) => typeof answer === 'string'))) &&
+    (value.options === undefined || (Array.isArray(value.options) && value.options.every((option) => typeof option === 'string'))) &&
+    (value.images === undefined || (Array.isArray(value.images) && value.images.every(isQuestionImage)));
+}
+
+function isReportTimelineEntry(value: unknown): value is StudentReportTimelineEntry {
+  return isRecord(value) && typeof value.assignmentId === 'string' && typeof value.status === 'string' &&
+    (value.assessmentNumber === undefined || typeof value.assessmentNumber === 'number') &&
+    (value.assessmentTitle === undefined || typeof value.assessmentTitle === 'string') &&
+    (value.testName === undefined || typeof value.testName === 'string') &&
+    (value.assessmentName === undefined || typeof value.assessmentName === 'string') &&
+    (value.publishMode === undefined || typeof value.publishMode === 'string') &&
+    (value.publishedCreatedAt === undefined || value.publishedCreatedAt === null || typeof value.publishedCreatedAt === 'string') &&
+    Array.isArray(value.questions) && value.questions.every(isReportQuestion);
+}
+
+function isStudentReportResponse(value: unknown): value is StudentReportResponse {
+  return isRecord(value) && isStudentReportStudent(value.student) &&
+    Array.isArray(value.timeline) && value.timeline.every(isReportTimelineEntry);
+}
+
+function RankingAnswerList({ items }: { items: Array<{ rank: number; text: string }> }): React.JSX.Element {
+  if (items.length === 0) return <p className="text-xs text-slate-500 italic">No ranking recorded.</p>;
+  return (
+    <div className="space-y-1.5 max-w-xl">
+      {items.map((item, index) => (
+        <div key={index} className="px-3 py-1.5 rounded-lg bg-indigo-50/70 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/60 text-xs flex items-center gap-2.5">
+          <span className="w-5 h-5 rounded-md flex items-center justify-center text-[10px] font-bold font-mono shrink-0 bg-indigo-600 text-white">{item.rank}</span>
+          <span className="font-medium text-slate-800 dark:text-slate-200 flex-1">{item.text}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function RankingAnswerPanel({ visible, items }: { visible: boolean; items: Array<{ rank: number; text: string }> }): React.JSX.Element | null {
+  if (!visible) return null;
+  return (
+    <div className="pl-6 sm:pl-7 pt-1 space-y-2">
+      <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400 flex items-center gap-1.5">
+        <ListOrdered className="w-3.5 h-3.5" />
+        <span>Student's Submitted Ranking (1 = Highest Priority):</span>
+      </span>
+      <RankingAnswerList items={items} />
+    </div>
+  );
+}
 
 export interface StudentReportDetailViewProps {
   token: string;
   studentId: string;
-  student?: any;
+  student?: StudentReportStudent;
   schoolName?: string;
   onBack: () => void;
 }
@@ -48,11 +228,11 @@ export function StudentReportDetailView({
   schoolName,
   onBack,
 }: StudentReportDetailViewProps) {
-  const [report, setReport] = useState<any | null>(null);
+  const [report, setReport] = useState<StudentReportResponse | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  const [previewImageModal, setPreviewImageModal] = useState<any | null>(null);
+  const [previewImageModal, setPreviewImageModal] = useState<ReportImagePreview | null>(null);
 
   useEffect(() => {
     if (!previewImageModal) return;
@@ -82,11 +262,12 @@ export function StudentReportDetailView({
         const errData = await res.json().catch(() => ({}));
         throw new Error(errData.error || 'Unable to load student report.');
       }
-      const data = await res.json();
+      const data: unknown = await res.json();
+      if (!isStudentReportResponse(data)) throw new Error('Student report response has an invalid shape.');
       setReport(data);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Failed to load student report', err);
-      setLoadError(err.message || 'Unable to load student report. Please try again.');
+      setLoadError(getErrorMessage(err, 'Unable to load student report. Please try again.'));
     } finally {
       setIsLoading(false);
     }
@@ -97,7 +278,7 @@ export function StudentReportDetailView({
   }, [studentId]);
 
   const activeStudent = report?.student || student || {};
-  const timeline: any[] = report?.timeline || [];
+  const timeline = report?.timeline || [];
 
   return (
     <div className="space-y-6 max-w-7xl animate-in fade-in duration-150">
@@ -213,7 +394,7 @@ export function StudentReportDetailView({
               </div>
 
               {timeline.length > 0 ? (
-                timeline.map((item: any, idx: number) => (
+                timeline.map((item, idx) => (
                   <div
                     key={item.assignmentId || idx}
                     className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4 hover:border-slate-300 dark:hover:border-slate-700 transition-colors shadow-xs"
@@ -283,19 +464,21 @@ export function StudentReportDetailView({
 
                       <div className="space-y-2">
                         {item.questions && item.questions.length > 0 ? (
-                          item.questions.map((q: any, qIdx: number) => {
-                            const isRanking = Boolean(
+                          item.questions.map<React.JSX.Element>((q, qIdx) => {
+                            const isRanking: boolean = Boolean(
                               q.isRanking ||
                               q.isRankingQuestion ||
                               String(q.questionType || '').toLowerCase() === 'ranking'
                             );
                             // Normalized ranking statements array
                             const rankingList: { rank: number; text: string }[] = isRanking && Array.isArray(q.studentAnswer)
-                              ? q.studentAnswer.map((itemAns: any, sIdx: number) => {
+                              ? q.studentAnswer.map((itemAns, sIdx) => {
                                   if (typeof itemAns === 'object' && itemAns !== null) {
+                                    const rankValue = 'rank' in itemAns && typeof itemAns.rank === 'number' ? itemAns.rank : sIdx + 1;
+                                    const textValue = 'text' in itemAns ? itemAns.text : 'content' in itemAns ? itemAns.content : 'name' in itemAns ? itemAns.name : undefined;
                                     return {
-                                      rank: itemAns.rank ?? sIdx + 1,
-                                      text: String(itemAns.text || itemAns.content || itemAns.name || `Item ${sIdx + 1}`),
+                                      rank: rankValue,
+                                      text: String(textValue || `Item ${sIdx + 1}`),
                                     };
                                   }
                                   return { rank: sIdx + 1, text: String(itemAns) };
@@ -354,7 +537,7 @@ export function StudentReportDetailView({
                                   {/* Pictorial Question Image Thumbnails */}
                                   {Array.isArray(q.images) && q.images.length > 0 && (
                                     <div className="pl-6 sm:pl-7 pt-1 flex flex-wrap gap-2.5 items-center">
-                                      {q.images.map((img: any, iIdx: number) => (
+                                      {q.images.map((img, iIdx) => (
                                         <div
                                           key={img.id || iIdx}
                                           onClick={() => setPreviewImageModal(img)}
@@ -383,31 +566,7 @@ export function StudentReportDetailView({
                                   )}
 
                                   {/* Ranking Question Display */}
-                                  {isRanking && (
-                                    <div className="pl-6 sm:pl-7 pt-1 space-y-2">
-                                      <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400 flex items-center gap-1.5">
-                                        <ListOrdered className="w-3.5 h-3.5" />
-                                        <span>Student's Submitted Ranking (1 = Highest Priority):</span>
-                                      </span>
-                                      {rankingList.length > 0 ? (
-                                        <div className="space-y-1.5 max-w-xl">
-                                          {rankingList.map((itemAns, sIdx) => (
-                                            <div
-                                              key={sIdx}
-                                              className="px-3 py-1.5 rounded-lg bg-indigo-50/70 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/60 text-xs flex items-center gap-2.5"
-                                            >
-                                              <span className="w-5 h-5 rounded-md flex items-center justify-center text-[10px] font-bold font-mono shrink-0 bg-indigo-600 text-white">
-                                                {itemAns.rank}
-                                              </span>
-                                              <span className="font-medium text-slate-800 dark:text-slate-200 flex-1">{itemAns.text}</span>
-                                            </div>
-                                          ))}
-                                        </div>
-                                      ) : (
-                                        <p className="text-xs text-slate-500 italic">No ranking recorded.</p>
-                                      )}
-                                    </div>
-                                  )}
+                                  <RankingAnswerPanel visible={isRanking} items={rankingList} />
 
                                   {/* Standard Options snapshot if not ranking */}
                                   {!isRanking && Array.isArray(q.options) && q.options.length > 0 && (
@@ -469,15 +628,15 @@ export function StudentReportDetailView({
                                   )}
 
                                   {/* Expected Response and Scoring Guide if defined */}
-                                  {(q.expectedResponse || q.scoringGuide) && (
+                                  {Boolean(q.expectedResponse || q.scoringGuide) && (
                                     <div className="pl-6 sm:pl-7 pt-1 text-xs space-y-1.5">
-                                      {q.expectedResponse && (
+                                      {Boolean(q.expectedResponse) && (
                                         <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
                                           <span className="font-semibold text-slate-700 dark:text-slate-300">Expected Response: </span>
                                           <span className="text-slate-600 dark:text-slate-400 font-mono">{typeof q.expectedResponse === 'object' ? JSON.stringify(q.expectedResponse) : String(q.expectedResponse)}</span>
                                         </div>
                                       )}
-                                      {q.scoringGuide && (
+                                      {Boolean(q.scoringGuide) && (
                                         <div className="p-2 rounded-lg bg-amber-50/60 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/50 text-amber-900 dark:text-amber-300">
                                           <span className="font-semibold">Scoring Guide: </span>
                                           <span>{typeof q.scoringGuide === 'object' ? JSON.stringify(q.scoringGuide) : String(q.scoringGuide)}</span>

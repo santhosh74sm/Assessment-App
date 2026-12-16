@@ -25,12 +25,254 @@ import {
 import { formatAvailabilityWindow } from '../utils/dateTime.ts';
 import { getAuthHeaders } from '../utils/csrf.ts';
 import { StudentAssessmentPreviewModal } from './StudentAssessmentPreviewModal.tsx';
+import type { AssessmentPreviewQuestion } from './StudentAssessmentPreviewModal.tsx';
+import { getErrorMessage } from '../utils/errors.ts';
+import type { QuestionImage, School } from '../../shared/types/index.ts';
+
+interface HistoryImagePreview {
+  id?: string;
+  url: string;
+  s3Key?: string;
+  label?: string;
+  caption?: string;
+  order?: number;
+  role?: 'question' | 'option';
+  optionIndex?: number;
+}
+
+export interface PublishHistoryAssignedStudent {
+  id?: string;
+  _id?: string;
+  studentId: string;
+  uniqueStudentId?: string;
+  studentName?: string;
+  assessmentName?: string;
+  schoolAdmissionNumber?: string;
+  schoolId?: string;
+  schoolName?: string;
+  className?: string;
+  section?: string;
+  status?: string;
+  exitType?: string | null;
+  completionDate?: string;
+  completionTime?: string;
+  scoreOutOf100?: number;
+}
+
+export interface PublishHistoryQuestionSnapshot {
+  id: string;
+  _id?: string;
+  questionId: string;
+  groupId?: string;
+  groupName: string;
+  isGroupDeleted?: boolean;
+  isQuestionDeleted?: boolean;
+  difficulty: string;
+  content: string;
+  points?: number | null;
+  timeAllowedSeconds?: number | null;
+  timeSeconds?: number | null;
+  options?: string[];
+  answerType?: string;
+  isRanking?: boolean;
+  isRankingQuestion?: boolean;
+  rankingQuestion?: boolean;
+  questionType?: string;
+  studentAnswer?: unknown;
+  correctAnswer?: unknown;
+  correctAnswers?: string[];
+  scoringGuide?: unknown;
+  expectedResponse?: unknown;
+  enableWrittenExplanation?: boolean;
+  defaultInput?: boolean;
+  metadata?: Record<string, unknown>;
+  pairs?: { left: string; right: string }[];
+  images?: HistoryImagePreview[];
+  imageLayout?: 'single_top' | 'comparison' | 'options_grid' | 'auto';
+}
+
+export interface PublishHistoryQuestionSummary {
+  groupName: string;
+  isGroupDeleted?: boolean;
+  difficulties: Array<{ difficulty: string; count: number }>;
+}
+
+export interface PublishHistoryTargetSummary {
+  id?: string;
+  _id?: string;
+  schoolIds?: string[];
+  schoolNames?: string[];
+  schoolName?: string;
+  classes?: string[];
+  className?: string;
+  sections?: string[];
+  studentIds?: string[];
+  targetNumber?: number;
+  isAllSchools?: boolean;
+  assignedCount?: number;
+}
+
+export interface PublishHistoryListItem {
+  id?: string;
+  publishId: string;
+  publishName: string;
+  publishMode?: string;
+  schoolId?: string;
+  schoolName?: string;
+  schoolIds?: string[];
+  schoolNames?: string[];
+  totalRecipients?: number;
+  assignedQuestionsCount?: number;
+  completedCount?: number;
+  incompleteCount?: number;
+  status?: string;
+  isPaused?: boolean;
+  publishedAt?: string;
+  startDate?: string;
+  startTime?: string;
+  endDate?: string;
+  endTime?: string;
+  date?: string;
+  time?: string;
+  randomCount?: number;
+  shuffle?: boolean;
+  shuffleQuestions?: boolean;
+  schoolCounts?: Array<{ schoolName: string; count: number }>;
+  updatedAt?: string;
+  createdAt?: string;
+}
+
+export interface PublishHistoryDetail extends PublishHistoryListItem {
+  studentsStatus?: PublishHistoryAssignedStudent[];
+  completedStudents?: PublishHistoryAssignedStudent[];
+  notCompletedStudents?: PublishHistoryAssignedStudent[];
+  questions?: PublishHistoryQuestionSnapshot[];
+  questionSummary?: PublishHistoryQuestionSummary[];
+  totalQuestionsCount?: number;
+  targets?: PublishHistoryTargetSummary[];
+  target?: PublishHistoryTargetSummary;
+  classes?: string[];
+  sections?: string[];
+}
+
+interface HistoryActionTarget {
+  publishId: string;
+  publishName: string;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function readMatchPairs(value: unknown): Array<{ left: string; right: string }> | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.filter((pair): pair is { left: string; right: string } =>
+    isRecord(pair) && typeof pair.left === 'string' && typeof pair.right === 'string'
+  );
+}
+
+function isMatchPairList(value: unknown): boolean {
+  return Array.isArray(value) && value.every((pair) =>
+    isRecord(pair) && typeof pair.left === 'string' && typeof pair.right === 'string'
+  );
+}
+
+function readQuestionImages(value: unknown): QuestionImage[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const images: QuestionImage[] = [];
+  value.forEach((image, index) => {
+    if (!isHistoryImagePreview(image)) return;
+    images.push({
+      id: image.id || `history-image-${index}`,
+      url: image.url,
+      s3Key: image.s3Key || '',
+      order: image.order ?? index,
+      ...(image.label ? { label: image.label } : {}),
+      ...(image.caption ? { caption: image.caption } : {}),
+      ...(image.role ? { role: image.role } : {}),
+      ...(image.optionIndex !== undefined ? { optionIndex: image.optionIndex } : {}),
+    });
+  });
+  return images;
+}
+
+function isHistoryImagePreview(value: unknown): value is HistoryImagePreview {
+  return isRecord(value) && typeof value.url === 'string' &&
+    (value.id === undefined || typeof value.id === 'string') &&
+    (value.s3Key === undefined || typeof value.s3Key === 'string') &&
+    (value.order === undefined || typeof value.order === 'number') &&
+    (value.label === undefined || typeof value.label === 'string') &&
+    (value.caption === undefined || typeof value.caption === 'string') &&
+    (value.role === undefined || value.role === 'question' || value.role === 'option') &&
+    (value.optionIndex === undefined || typeof value.optionIndex === 'number');
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string');
+}
+
+function isHistoryTarget(value: unknown): value is PublishHistoryTargetSummary {
+  return isRecord(value) &&
+    (value.schoolIds === undefined || isStringArray(value.schoolIds)) &&
+    (value.schoolNames === undefined || isStringArray(value.schoolNames)) &&
+    (value.schoolName === undefined || typeof value.schoolName === 'string') &&
+    (value.classes === undefined || isStringArray(value.classes)) &&
+    (value.className === undefined || typeof value.className === 'string') &&
+    (value.sections === undefined || isStringArray(value.sections)) &&
+    (value.studentIds === undefined || isStringArray(value.studentIds)) &&
+    (value.assignedCount === undefined || typeof value.assignedCount === 'number');
+}
+
+function isAssignedStudent(value: unknown): value is PublishHistoryAssignedStudent {
+  return isRecord(value) && typeof value.studentId === 'string' &&
+    (value.studentName === undefined || typeof value.studentName === 'string') &&
+    (value.schoolId === undefined || typeof value.schoolId === 'string') &&
+    (value.schoolName === undefined || typeof value.schoolName === 'string') &&
+    (value.className === undefined || typeof value.className === 'string') &&
+    (value.section === undefined || typeof value.section === 'string') &&
+    (value.status === undefined || typeof value.status === 'string') &&
+    (value.exitType === undefined || value.exitType === null || typeof value.exitType === 'string') &&
+    (value.scoreOutOf100 === undefined || typeof value.scoreOutOf100 === 'number');
+}
+
+function isHistoryQuestion(value: unknown): value is PublishHistoryQuestionSnapshot {
+  return isRecord(value) && typeof value.id === 'string' && typeof value.questionId === 'string' &&
+    typeof value.groupName === 'string' && typeof value.difficulty === 'string' && typeof value.content === 'string' &&
+    (value.answerType === undefined || typeof value.answerType === 'string') &&
+    (value.questionType === undefined || typeof value.questionType === 'string') &&
+    (value.isGroupDeleted === undefined || typeof value.isGroupDeleted === 'boolean') &&
+    (value.isQuestionDeleted === undefined || typeof value.isQuestionDeleted === 'boolean') &&
+    (value.points === undefined || value.points === null || typeof value.points === 'number') &&
+    (value.timeAllowedSeconds === undefined || value.timeAllowedSeconds === null || typeof value.timeAllowedSeconds === 'number') &&
+    (value.timeSeconds === undefined || value.timeSeconds === null || typeof value.timeSeconds === 'number') &&
+    (value.options === undefined || isStringArray(value.options)) &&
+    (value.isRanking === undefined || typeof value.isRanking === 'boolean') &&
+    (value.isRankingQuestion === undefined || typeof value.isRankingQuestion === 'boolean') &&
+    (value.metadata === undefined || isRecord(value.metadata)) &&
+    (value.pairs === undefined || isMatchPairList(value.pairs)) &&
+    (value.images === undefined || (Array.isArray(value.images) && value.images.every(isHistoryImagePreview)));
+}
+
+function isPublishHistoryDetail(value: unknown): value is PublishHistoryDetail {
+  return isRecord(value) && typeof value.publishId === 'string' && typeof value.publishName === 'string' &&
+    (value.studentsStatus === undefined || (Array.isArray(value.studentsStatus) && value.studentsStatus.every(isAssignedStudent))) &&
+    (value.completedStudents === undefined || (Array.isArray(value.completedStudents) && value.completedStudents.every(isAssignedStudent))) &&
+    (value.notCompletedStudents === undefined || (Array.isArray(value.notCompletedStudents) && value.notCompletedStudents.every(isAssignedStudent))) &&
+    (value.questions === undefined || (Array.isArray(value.questions) && value.questions.every(isHistoryQuestion))) &&
+    (value.questionSummary === undefined || (Array.isArray(value.questionSummary) && value.questionSummary.every((summary) =>
+      isRecord(summary) && typeof summary.groupName === 'string' && Array.isArray(summary.difficulties) && summary.difficulties.every((difficulty) =>
+        isRecord(difficulty) && typeof difficulty.difficulty === 'string' && typeof difficulty.count === 'number')))) &&
+    (value.targets === undefined || (Array.isArray(value.targets) && value.targets.every(isHistoryTarget))) &&
+    (value.target === undefined || isHistoryTarget(value.target)) &&
+    (value.schoolCounts === undefined || (Array.isArray(value.schoolCounts) && value.schoolCounts.every((row) =>
+      isRecord(row) && typeof row.schoolName === 'string' && typeof row.count === 'number')));
+}
 
 interface PublishHistorySectionProps {
   token: string;
-  schools?: any[];
-  historyList: any[];
-  selectedHistoryDetail: any | null;
+  schools?: Array<School & { _id?: string }>;
+  historyList: PublishHistoryListItem[];
+  selectedHistoryDetail: PublishHistoryDetail | null;
   onSelectHistory: (publishId: string) => Promise<void>;
   onEditAssessment?: (publishId: string) => void;
   onRefreshHistory?: () => Promise<void>;
@@ -679,7 +921,7 @@ function DrillDownStudentMultiSelect({
   selectedStudentIds,
   onChange,
 }: {
-  availableStudents: any[];
+  availableStudents: PublishHistoryAssignedStudent[];
   selectedStudentIds: string[];
   onChange: (studentIds: string[]) => void;
 }) {
@@ -874,8 +1116,9 @@ function DrillDownStudentMultiSelect({
               </div>
             ) : (
               filteredStudents.map((stu) => {
-                const stuKey = stu.uniqueStudentId || stu.studentId || stu.id || stu._id;
-                const studentIds = [stu.uniqueStudentId, stu.studentId, stu.id, stu._id, stuKey].filter(Boolean);
+                const stuKey = stu.uniqueStudentId || stu.studentId || stu.id || stu._id || '';
+                const studentIds = [stu.uniqueStudentId, stu.studentId, stu.id, stu._id, stuKey]
+                  .filter((id): id is string => typeof id === 'string' && id.length > 0);
                 const isSelected =
                   !isAllStudentsSelected &&
                   studentIds.some((id) => selectedStudentIds.includes(id));
@@ -1107,8 +1350,8 @@ function HistoricalAuditDrillDown({
   schools = [],
   onClose,
 }: {
-  detail: any;
-  schools?: any[];
+  detail: PublishHistoryDetail;
+  schools?: Array<School & { _id?: string }>;
   onClose: () => void;
 }) {
   const [drillDownTab, setDrillDownTab] = useState<'all' | 'completed' | 'not_completed'>('all');
@@ -1121,14 +1364,14 @@ function HistoricalAuditDrillDown({
   const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>(['ALL']);
 
   // All students assigned to this published assessment
-  const allAssignedStudents: any[] = useMemo(() => {
+  const allAssignedStudents: PublishHistoryAssignedStudent[] = useMemo(() => {
     return Array.isArray(detail?.studentsStatus) ? detail.studentsStatus : [];
   }, [detail?.studentsStatus]);
 
   // Grouped question summary breakdown: Group -> Difficulty -> Count
-  const questionSummaryData = useMemo(() => {
+  const questionSummaryData = useMemo<PublishHistoryQuestionSummary[]>(() => {
     if (Array.isArray(detail?.questionSummary) && detail.questionSummary.length > 0) {
-      return [...detail.questionSummary].sort((a: any, b: any) =>
+      return [...detail.questionSummary].sort((a, b) =>
         String(a.groupName || '').localeCompare(String(b.groupName || ''), undefined, { sensitivity: 'base' })
       );
     }
@@ -1167,7 +1410,7 @@ function HistoricalAuditDrillDown({
 
   const totalHistoricalQuestionsCount = useMemo(() => {
     if (Array.isArray(detail?.questions) && detail.questions.length > 0) {
-      const activeCount = detail.questions.filter((q: any) => !q.isQuestionDeleted).length;
+      const activeCount = detail.questions.filter((q) => !q.isQuestionDeleted).length;
       return activeCount;
     }
     if (detail?.totalQuestionsCount != null && detail.totalQuestionsCount > 0) {
@@ -1175,8 +1418,8 @@ function HistoricalAuditDrillDown({
     }
     if (questionSummaryData.length > 0) {
       return questionSummaryData.reduce(
-        (acc: number, g: any) =>
-          acc + g.difficulties.reduce((dAcc: number, d: any) => dAcc + d.count, 0),
+        (acc, g) =>
+          acc + g.difficulties.reduce((dAcc, d) => dAcc + d.count, 0),
         0
       );
     }
@@ -1184,11 +1427,11 @@ function HistoricalAuditDrillDown({
   }, [detail, questionSummaryData]);
 
   // Normalized student-style preview questions for StudentAssessmentPreviewModal
-  const previewStudentQuestions = useMemo(() => {
+  const previewStudentQuestions = useMemo<AssessmentPreviewQuestion[]>(() => {
     const rawQuestions = Array.isArray(detail?.questions) ? detail.questions : [];
     return rawQuestions
-      .filter((q: any) => !q.isQuestionDeleted)
-      .map((q: any) => {
+      .filter((q) => !q.isQuestionDeleted)
+      .map((q) => {
         const isRanking = Boolean(
           q.isRanking ||
           q.isRankingQuestion ||
@@ -1197,7 +1440,7 @@ function HistoricalAuditDrillDown({
         );
         return {
           id: q.id || q._id || q.questionId,
-          questionId: q.questionId || q.id || q._id,
+          questionId: q.questionId || q.id,
           groupName: q.groupName,
           difficulty: q.difficulty,
           content: q.content,
@@ -1205,7 +1448,7 @@ function HistoricalAuditDrillDown({
           timeSeconds: q.timeAllowedSeconds ?? q.timeSeconds,
           timeAllowedSeconds: q.timeAllowedSeconds ?? q.timeSeconds,
           options: q.options || [],
-          answerType: q.answerType || 'single',
+          answerType: q.answerType === 'multiple' ? 'multiple' : 'single',
           isRanking,
           isRankingQuestion: isRanking,
           rankingQuestion: isRanking,
@@ -1217,16 +1460,16 @@ function HistoricalAuditDrillDown({
           ),
           defaultInput: q.defaultInput !== undefined ? Boolean(q.defaultInput) : (q.metadata?.defaultInput !== undefined ? Boolean(q.metadata.defaultInput) : true),
           metadata: q.metadata || {},
-          pairs: q.pairs || q.metadata?.pairs || [],
-          images: Array.isArray(q.images) && q.images.length > 0 ? q.images : (q.metadata?.images || []),
-          imageLayout: q.imageLayout || q.metadata?.imageLayout || 'auto',
+          pairs: q.pairs || readMatchPairs(q.metadata?.pairs) || [],
+          images: q.images?.length ? (readQuestionImages(q.images) || []) : (readQuestionImages(q.metadata?.images) || []),
+          imageLayout: q.imageLayout || (q.metadata?.imageLayout === 'single_top' || q.metadata?.imageLayout === 'comparison' || q.metadata?.imageLayout === 'options_grid' || q.metadata?.imageLayout === 'auto' ? q.metadata.imageLayout : 'auto'),
           isQuestionDeleted: false,
         };
       });
   }, [detail?.questions]);
 
   // Target Configuration(s) stored for this publish
-  const targetsList: any[] = useMemo(() => {
+  const targetsList: PublishHistoryTargetSummary[] = useMemo(() => {
     if (Array.isArray(detail?.targets) && detail.targets.length > 0) {
       return detail.targets;
     }
@@ -1326,7 +1569,7 @@ function HistoricalAuditDrillDown({
   const studentsAfterClass = useMemo(() => {
     if (isAllClasses) return studentsAfterSchool;
     if (selectedClasses.length === 0) return [];
-    return studentsAfterSchool.filter((st) => selectedClasses.includes(st.className));
+    return studentsAfterSchool.filter((st) => Boolean(st.className && selectedClasses.includes(st.className)));
   }, [studentsAfterSchool, isAllClasses, selectedClasses]);
 
   // 3. Available Sections dynamically narrowed by selected School(s) + Class(es)
@@ -1406,7 +1649,7 @@ function HistoricalAuditDrillDown({
     if (isAllStudents) return studentsAfterSection;
     if (selectedStudentIds.length === 0) return [];
     return studentsAfterSection.filter((st) => {
-      const ids = [st.uniqueStudentId, st.studentId, st.id, st._id].filter(Boolean);
+      const ids = [st.uniqueStudentId, st.studentId, st.id, st._id].filter((id): id is string => typeof id === 'string');
       return ids.some((id) => selectedStudentIds.includes(id));
     });
   }, [studentsAfterSection, isAllStudents, selectedStudentIds]);
@@ -1612,13 +1855,13 @@ function HistoricalAuditDrillDown({
                 targetStudentCount = detail.totalRecipients;
               } else {
                 // Calculate matching students from allAssignedStudents
-                targetStudentCount = allAssignedStudents.filter((st: any) => {
+                targetStudentCount = allAssignedStudents.filter((st) => {
                   const matchSchool =
                     isTargetAllSchools ||
                     !tgt.schoolIds ||
                     tgt.schoolIds.length === 0 ||
-                    tgt.schoolIds.includes(st.schoolId) ||
-                    (Array.isArray(tgt.schoolNames) && tgt.schoolNames.includes(st.schoolName));
+                    Boolean(st.schoolId && tgt.schoolIds.includes(st.schoolId)) ||
+                    (Array.isArray(tgt.schoolNames) && Boolean(st.schoolName && tgt.schoolNames.includes(st.schoolName)));
 
                   const matchClass =
                     classDisplay === 'All Classes' ||
@@ -1636,7 +1879,7 @@ function HistoricalAuditDrillDown({
                     tgt.studentIds.length === 0 ||
                     tgt.studentIds.includes('ALL') ||
                     tgt.studentIds.includes(st.studentId) ||
-                    tgt.studentIds.includes(st.uniqueStudentId);
+                    Boolean(st.uniqueStudentId && tgt.studentIds.includes(st.uniqueStudentId));
 
                   return matchSchool && matchClass && matchSection && matchStudent;
                 }).length;
@@ -1705,7 +1948,7 @@ function HistoricalAuditDrillDown({
         {questionSummaryData.length > 0 ? (
           <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3.5 shadow-2xs">
             <div className="space-y-3">
-              {questionSummaryData.map((g: any) => (
+              {questionSummaryData.map((g) => (
                 <div
                   key={g.groupName}
                   className="text-xs space-y-1.5 pl-3 border-l-2 border-indigo-600 dark:border-indigo-500/60"
@@ -1719,7 +1962,7 @@ function HistoricalAuditDrillDown({
                     )}
                   </div>
                   <div className="space-y-1 pl-2">
-                    {g.difficulties.map((d: any) => (
+                    {g.difficulties.map((d) => (
                       <div
                         key={d.difficulty}
                         className="text-xs font-mono text-slate-700 dark:text-slate-300 flex items-center gap-2"
@@ -1914,7 +2157,7 @@ function HistoricalAuditDrillDown({
             </p>
           ) : (
             <>
-              {paginatedDisplayedStudents.map((s: any) => (
+              {paginatedDisplayedStudents.map((s) => (
                 <div
                   key={s.studentId || s.uniqueStudentId || s.id || s._id}
                   className={`p-3 rounded-xl border text-xs space-y-2 transition-all ${
@@ -2059,7 +2302,7 @@ export function PublishHistorySection({
   // Loading & Error states for async card detail fetching
   const [loadingPublishId, setLoadingPublishId] = useState<string | null>(null);
   const [detailError, setDetailError] = useState<{ publishId: string; message: string } | null>(null);
-  const [detailsCache, setDetailsCache] = useState<Record<string, any>>({});
+  const [detailsCache, setDetailsCache] = useState<Record<string, PublishHistoryDetail>>({});
   const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const activeRequestIdRef = useRef<string | null>(null);
 
@@ -2067,6 +2310,7 @@ export function PublishHistorySection({
   useEffect(() => {
     if (selectedHistoryDetail && (selectedHistoryDetail.publishId || selectedHistoryDetail.id)) {
       const pid = selectedHistoryDetail.publishId || selectedHistoryDetail.id;
+      if (!pid) return;
       setDetailsCache((prev) => ({ ...prev, [pid]: selectedHistoryDetail }));
       if (loadingPublishId === pid) {
         setLoadingPublishId(null);
@@ -2094,9 +2338,9 @@ export function PublishHistorySection({
   }, [selectedPublishId, loadingPublishId]);
 
   // Management action states
-  const [pauseTarget, setPauseTarget] = useState<any | null>(null);
-  const [resumeTarget, setResumeTarget] = useState<any | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<any | null>(null);
+  const [pauseTarget, setPauseTarget] = useState<HistoryActionTarget | null>(null);
+  const [resumeTarget, setResumeTarget] = useState<HistoryActionTarget | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<HistoryActionTarget | null>(null);
   const [actionFeedback, setActionFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [isActionLoading, setIsActionLoading] = useState(false);
 
@@ -2118,7 +2362,8 @@ export function PublishHistorySection({
         throw new Error(errData.error || `Failed to load details (${res.status} ${res.statusText})`);
       }
 
-      const data = await res.json();
+      const data: unknown = await res.json();
+      if (!isPublishHistoryDetail(data)) throw new Error('Publish History detail response has an invalid shape.');
 
       // Ensure response matches currently active requested card
       if (activeRequestIdRef.current === publishId) {
@@ -2133,12 +2378,12 @@ export function PublishHistorySection({
       if (onSelectHistory) {
         onSelectHistory(publishId).catch(() => {});
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (activeRequestIdRef.current === publishId) {
         setLoadingPublishId(null);
         setDetailError({
           publishId,
-          message: err.message || 'Unable to load assessment details. Please check your network and try again.',
+          message: getErrorMessage(err, 'Unable to load assessment details. Please check your network and try again.'),
         });
       }
     }
@@ -2205,8 +2450,8 @@ export function PublishHistorySection({
       if (selectedPublishId === pauseTarget.publishId) {
         await onSelectHistory(pauseTarget.publishId);
       }
-    } catch (err: any) {
-      setActionFeedback({ type: 'error', message: err.message || 'Failed to pause assessment' });
+    } catch (err: unknown) {
+      setActionFeedback({ type: 'error', message: getErrorMessage(err, 'Failed to pause assessment') });
     } finally {
       setIsActionLoading(false);
     }
@@ -2233,8 +2478,8 @@ export function PublishHistorySection({
       if (selectedPublishId === resumeTarget.publishId) {
         await onSelectHistory(resumeTarget.publishId);
       }
-    } catch (err: any) {
-      setActionFeedback({ type: 'error', message: err.message || 'Failed to resume assessment' });
+    } catch (err: unknown) {
+      setActionFeedback({ type: 'error', message: getErrorMessage(err, 'Failed to resume assessment') });
     } finally {
       setIsActionLoading(false);
     }
@@ -2261,8 +2506,8 @@ export function PublishHistorySection({
       if (onRefreshHistory) {
         await onRefreshHistory();
       }
-    } catch (err: any) {
-      setActionFeedback({ type: 'error', message: err.message || 'Failed to delete assessment' });
+    } catch (err: unknown) {
+      setActionFeedback({ type: 'error', message: getErrorMessage(err, 'Failed to delete assessment') });
     } finally {
       setIsActionLoading(false);
     }
@@ -2279,15 +2524,16 @@ export function PublishHistorySection({
   });
 
   // Helper to extract school-wise student counts for card summary
-  const getSchoolSummaries = (hist: any): Array<{ schoolName: string; count: number }> => {
+  const getSchoolSummaries = (hist: PublishHistoryListItem): Array<{ schoolName: string; count: number }> => {
     if (Array.isArray(hist.schoolCounts) && hist.schoolCounts.length > 0) {
       return hist.schoolCounts;
     }
 
-    if (Array.isArray(hist.schoolNames) && hist.schoolNames.length > 0) {
-      return hist.schoolNames.map((name: string) => ({
+    const schoolNames = hist.schoolNames;
+    if (Array.isArray(schoolNames) && schoolNames.length > 0) {
+      return schoolNames.map((name) => ({
         schoolName: name,
-        count: Math.round((hist.totalRecipients || 0) / hist.schoolNames.length) || 1,
+        count: Math.round((hist.totalRecipients || 0) / schoolNames.length) || 1,
       }));
     }
 
