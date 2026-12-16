@@ -1,9 +1,9 @@
 import '../testRuntime.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { QuestionGroupModel, QuestionModel } from '../../database/models.ts';
+import { QuestionGroupModel, QuestionModel, StudentTestAssignmentModel, PublishedTestModel, PublishHistoryModel } from '../../database/models.ts';
 import { authenticate } from '../middleware/auth.ts';
-import { createQuestionsRouter } from './questions.ts';
+import { createQuestionsRouter, evaluateQuestionCorrectness } from './questions.ts';
 import { errorHandler } from '../middleware/errorHandler.ts';
 
 function createRouter() {
@@ -19,6 +19,70 @@ function createRouter() {
     handleExcelUpload: pass as any,
   });
 }
+
+test('multiple-choice creation requires a valid answer before persistence', async t => {
+  const create = (createRouter() as any).stack.find((layer: any) =>
+    layer.route?.path === '/questions' && layer.route.methods.post).route.stack.at(-1).handle;
+  t.mock.method(QuestionGroupModel, 'findById', async () => ({ _id: 'group', name: 'Math' }));
+  const persist = t.mock.method(QuestionModel, 'create', async () => assert.fail('Unexpected create'));
+  for (const correctAnswer of [undefined, '', 'Unknown']) {
+    let status = 200;
+    await create({ body: { groupId: 'group', content: 'Q', difficulty: 'Easy',
+      answerType: 'multiple', options: ['Red', 'Blue'], correctAnswer } }, {
+      status(code: number) { status = code; return this; }, json() {},
+    }, (error: unknown) => { throw error; });
+    assert.equal(status, 400);
+  }
+  assert.equal(persist.mock.callCount(), 0);
+});
+
+test('multiple-choice edits preserve omitted keys, validate replacements and grade unordered answers', async t => {
+  const router = createRouter() as any;
+  const edit = router.stack.find((layer: any) => layer.route?.path === '/questions/:id' && layer.route.methods.put)
+    .route.stack.at(-1).handle;
+  const save = t.mock.fn(async () => {});
+  const question = {
+    _id: 'q', answerType: 'multiple' as const, options: ['Red', 'Blue', 'Green'],
+    correctAnswer: 'Red + Blue', correctAnswers: ['Red', 'Blue'], content: 'Original', difficulty: 'Easy' as 'Easy' | 'Hard', save,
+  };
+  t.mock.method(QuestionModel, 'findById', async () => question);
+  for (const model of [StudentTestAssignmentModel, PublishedTestModel, PublishHistoryModel]) {
+    t.mock.method(model, 'find', async () => []);
+  }
+  async function update(body: object) {
+    let status = 200;
+    await edit({ params: { id: 'q' }, body }, {
+      status(code: number) { status = code; return this; }, json() {},
+    }, (error: unknown) => { throw error; });
+    return status;
+  }
+  assert.equal(await update({ content: 'Edited' }), 200);
+  assert.equal(await update({ difficulty: 'Hard' }), 200);
+  assert.equal(question.content, 'Edited');
+  assert.equal(question.difficulty, 'Hard');
+  assert.equal(question.correctAnswer, 'Red + Blue');
+  assert.deepEqual(question.correctAnswers, ['Red', 'Blue']);
+  assert.equal(evaluateQuestionCorrectness(question, ['Blue', 'Red']), true);
+  assert.equal(await update({ correctAnswers: ['Green', 'Blue'] }), 200);
+  assert.equal(question.correctAnswer, 'Green, Blue');
+  assert.equal(evaluateQuestionCorrectness(question, ['Blue', 'Green']), true);
+  assert.equal(evaluateQuestionCorrectness(question, ['Blue']), false);
+  assert.equal(await update({ correctAnswer: 'A + C' }), 200);
+  assert.deepEqual(question.correctAnswers, ['A', 'C']);
+  assert.equal(evaluateQuestionCorrectness(question, ['Green', 'Red']), true);
+  assert.equal(save.mock.callCount(), 4);
+  for (const invalid of [
+    { correctAnswers: [] }, { correctAnswer: null }, { correctAnswer: ' ' }, { correctAnswers: null },
+    { correctAnswer: 'Red,' }, { correctAnswers: ['Blue', ''] }, { correctAnswers: ['Blue', 'Unknown'] },
+    { correctAnswers: [false] }, { correctAnswer: {} }, { correctAnswers: ['A', 'Red'] },
+    { correctAnswers: ['Blue'], correctAnswer: 'Red' }, { options: ['Red', 'Blue'] },
+  ]) {
+    const before = JSON.stringify(question);
+    assert.equal(await update({ content: 'Rejected', ...invalid }), 400);
+    assert.equal(JSON.stringify(question), before);
+    assert.equal(save.mock.callCount(), 4);
+  }
+});
 
 test('/question-groups returns group summaries from counts without loading Question documents', async () => {
   const groups = [

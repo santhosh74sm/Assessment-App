@@ -71,12 +71,10 @@ export function FlameMiniGameCanvas({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [activeZoomImage]);
 
-  // Match interaction state
-  const [matchState, setMatchState] = useState<Record<string, string>>(
-    () => typeof selectedAnswer === 'object' && selectedAnswer !== null && !Array.isArray(selectedAnswer)
-      ? Object.fromEntries(Object.entries(selectedAnswer).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
-      : {}
-  );
+  // The parent restores each question's answer, including after navigation.
+  const matchState = typeof selectedAnswer === 'object' && selectedAnswer !== null && !Array.isArray(selectedAnswer)
+    ? Object.fromEntries(Object.entries(selectedAnswer).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
+    : {};
   const [selectedLeft, setSelectedLeft] = useState<string | null>(null);
 
   // Ranking question statements state
@@ -306,7 +304,6 @@ export function FlameMiniGameCanvas({
   const handlePairClick = (left: string, right: string) => {
     if (disabled) return;
     const updated = { ...matchState, [left]: right };
-    setMatchState(updated);
     onAnswerSubmit(updated);
     if (!checkReducedMotion()) {
       confetti({ particleCount: 20, spread: 40, origin: { y: 0.8 } });

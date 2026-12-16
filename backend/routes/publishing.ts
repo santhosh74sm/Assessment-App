@@ -18,8 +18,8 @@ import {
   computeStudentInsights,
   selectRandomQuestionsForRuleEngine,
 } from '../services/randomEngine.ts';
-import { to12Hour, to24Hour, toISODate } from '../../shared/date-time/format.ts';
-import { istScheduleToUtc } from '../../shared/date-time/schedule.ts';
+import { to12Hour } from '../../shared/date-time/format.ts';
+import { getAssessmentScheduleBounds, type AssessmentScheduleLike } from '../../shared/date-time/schedule.ts';
 import type { Question, QuestionAttemptLog } from '../types.ts';
 import { createStudentStatus, deleteStudentStatus, findStudentStatus, updateStudentStatus } from '../services/publishHistoryStudents.ts';
 import type { CreatePublishHistoryStudentStatusInput } from '../services/publishHistoryStudents.ts';
@@ -76,6 +76,26 @@ export function deduplicatePublishCandidates(studentLists: TargetStudentLean[][]
     }
   }
   return Array.from(uniqueStudents.values());
+}
+
+function validateSchedule(input: AssessmentScheduleLike, stored: AssessmentScheduleLike = {}) {
+  const { startDate = stored.startDate, endDate = stored.endDate,
+    startTime = stored.startTime, endTime = stored.endTime } = input;
+  if (typeof startDate !== 'string' || typeof endDate !== 'string' ||
+      (startTime != null && typeof startTime !== 'string') || (endTime != null && typeof endTime !== 'string')) {
+    return 'Invalid assessment date or time.';
+  }
+  const { start, end } = getAssessmentScheduleBounds({ startDate, startTime, endDate, endTime });
+  if (start.state === 'invalid' || end.state === 'invalid') return 'Invalid assessment date or time.';
+  if (start.instant && end.instant && end.instant <= start.instant) {
+    return 'End Date & Time must be after Start Date & Time.';
+  }
+  return {
+    startDate, endDate,
+    startTime: to12Hour(startTime?.trim() || '00:00'),
+    endTime: to12Hour(endTime?.trim() || '23:59'),
+    startAtUtc: start.instant, endAtUtc: end.instant,
+  };
 }
 
 function buildQuestionSnapshot(q: Question) {
@@ -738,6 +758,8 @@ router.post('/publish', authenticate, requireRole('super_admin'), parseJson5MiB,
     if (!idempotencyKey || idempotencyKey.length > 128) {
       return res.status(400).json({ error: 'A valid Idempotency-Key header is required to publish safely.' });
     }
+    const schedule = validateSchedule(req.body);
+    if (typeof schedule === 'string') return res.status(400).json({ error: schedule });
     const requestFingerprint = crypto.createHash('sha256').update(JSON.stringify(canonicalizeRequestValue({
       publishName, publishMode, target, targets, startDate, startTime, endDate, endTime,
       selectedQuestionIds, randomCount, shuffle,
@@ -779,14 +801,6 @@ router.post('/publish', authenticate, requireRole('super_admin'), parseJson5MiB,
 
     if (!publishName || !publishMode || targetList.length === 0 || !startDate || !endDate) {
       return res.status(400).json({ error: 'Publish Name, Mode, at least one Target Configuration, and Dates are mandatory.' });
-    }
-
-    if (startDate && endDate && startDate !== 'Today' && endDate !== 'Open') {
-      const startISO = `${toISODate(startDate)}T${to24Hour(startTime || '00:00')}`;
-      const endISO = `${toISODate(endDate)}T${to24Hour(endTime || '23:59')}`;
-      if (endISO <= startISO) {
-        return res.status(400).json({ error: 'End Date & Time must be after Start Date & Time.' });
-      }
     }
 
     if (publishMode === 'Selected Questions' && (!selectedQuestionIds || selectedQuestionIds.length === 0)) {
@@ -982,12 +996,7 @@ router.post('/publish', authenticate, requireRole('super_admin'), parseJson5MiB,
           studentIds: allTargetStudentIds,
         },
         targets: targetsRecord,
-        startDate,
-        startTime: to12Hour(startTime || '12:00 AM'),
-        endDate,
-        endTime: to12Hour(endTime || '11:59 PM'),
-        startAtUtc: istScheduleToUtc(startDate, to12Hour(startTime || '12:00 AM')),
-        endAtUtc: istScheduleToUtc(endDate, to12Hour(endTime || '11:59 PM')),
+        ...schedule,
         questionIds: selectedQuestionIds || [],
         questionsSnapshot: eligibleQuestionsSnapshot,
         randomCount: randomCount ? Number(randomCount) : undefined,
@@ -1037,9 +1046,9 @@ router.post('/publish', authenticate, requireRole('super_admin'), parseJson5MiB,
         date: startDate,
         time: to12Hour(startTime || new Date().toLocaleTimeString()),
         startDate,
-        startTime: to12Hour(startTime || '12:00 AM'),
+        startTime: schedule.startTime,
         endDate,
-        endTime: to12Hour(endTime || '11:59 PM'),
+        endTime: schedule.endTime,
         schoolId: allTargetSchoolIds[0] || '',
         schoolName: combinedSchoolNames,
         schoolIds: allTargetSchoolIds,
@@ -1300,10 +1309,6 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response, next
       publishMode,
       target,
       targets,
-      startDate,
-      startTime,
-      endDate,
-      endTime,
       randomCount,
       shuffle,
     } = req.body;
@@ -1312,6 +1317,10 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response, next
     if (!pubTest) {
       return res.status(404).json({ error: 'Assessment not found for update' });
     }
+
+    const schedule = validateSchedule(req.body, pubTest);
+    if (typeof schedule === 'string') return res.status(400).json({ error: schedule });
+    const { startDate, startTime, endDate, endTime } = schedule;
 
     const historyDoc = await PublishHistoryModel.findOne({ publishId }, {
       publishId: 1, publishedAt: 1, updatedAt: 1, publishName: 1, publishMode: 1,
@@ -1328,14 +1337,6 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response, next
 
     if (!publishName || !publishMode || targetList.length === 0 || !startDate || !endDate) {
       return res.status(400).json({ error: 'Publish Name, Mode, at least one Target Configuration, and Dates are mandatory.' });
-    }
-
-    if (startDate && endDate && startDate !== 'Today' && endDate !== 'Open') {
-      const startISO = `${toISODate(startDate)}T${to24Hour(startTime || '00:00')}`;
-      const endISO = `${toISODate(endDate)}T${to24Hour(endTime || '23:59')}`;
-      if (endISO <= startISO) {
-        return res.status(400).json({ error: 'End Date & Time must be after Start Date & Time.' });
-      }
     }
 
     if (publishMode === 'Selected Questions' && (!selectedQuestionIds || selectedQuestionIds.length === 0)) {
@@ -1438,12 +1439,7 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response, next
       studentIds: allTargetStudentIds,
     };
     pubTest.targets = targetsRecord;
-    pubTest.startDate = startDate;
-    pubTest.startTime = to12Hour(startTime || '12:00 AM');
-    pubTest.endDate = endDate;
-    pubTest.endTime = to12Hour(endTime || '11:59 PM');
-    pubTest.startAtUtc = istScheduleToUtc(startDate, pubTest.startTime);
-    pubTest.endAtUtc = istScheduleToUtc(endDate, pubTest.endTime);
+    Object.assign(pubTest, schedule);
     pubTest.questionIds = selectedQuestionIds || [];
     pubTest.questionsSnapshot = eligibleQuestionsSnapshot;
     pubTest.randomCount = randomCount ? Number(randomCount) : undefined;
@@ -1651,9 +1647,9 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response, next
       historyDoc.publishName = publishName.trim();
       historyDoc.publishMode = publishMode;
       historyDoc.startDate = startDate;
-      historyDoc.startTime = to12Hour(startTime || '12:00 AM');
+      historyDoc.startTime = startTime;
       historyDoc.endDate = endDate;
-      historyDoc.endTime = to12Hour(endTime || '11:59 PM');
+      historyDoc.endTime = endTime;
       historyDoc.schoolId = allTargetSchoolIds[0] || '';
       historyDoc.schoolName = combinedSchoolNames;
       historyDoc.schoolIds = allTargetSchoolIds;

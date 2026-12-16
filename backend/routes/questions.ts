@@ -86,6 +86,29 @@ function normalizeToOptionValue(val: string, options?: string[]): string {
   return trimmed.toLowerCase();
 }
 
+function validMultipleAnswers(single: unknown, list: unknown, options: string[] = []): string[] | null {
+  if (list !== undefined && !Array.isArray(list)) return null;
+  const choices = new Set(options.map(option => option.trim().toLowerCase()));
+  let answers: string[] | null = null;
+  let key: Set<string> | undefined;
+  for (const raw of [single, list]) {
+    if (raw === undefined) continue;
+    if (Array.isArray(raw)) {
+      if (raw.some(value => typeof value !== 'string' || !value.trim())) return null;
+    } else if (typeof raw !== 'string') return null;
+    else if (!choices.has(raw.trim().toLowerCase()) &&
+      raw.split(raw.includes(',') ? ',' : '+').some(part => !part.trim())) return null;
+    const values = parseMultipleCorrectAnswers(raw, options);
+    const normalized = new Set(values.map(value => normalizeToOptionValue(value, options)));
+    if (!values.length || normalized.size !== values.length ||
+        [...normalized].some(value => !choices.has(value))) return null;
+    if (key && (key.size !== normalized.size || [...key].some(value => !normalized.has(value)))) return null;
+    key = normalized;
+    answers = values;
+  }
+  return answers;
+}
+
 export function evaluateQuestionCorrectness(
   qItem: ScorableQuestionLike,
   studentAnswer: StudentAnswerValue
@@ -714,7 +737,11 @@ router.post('/questions', authenticate, requireRole('super_admin'), parseJson1Mi
     let finalCorrectAnswers: string[] = [];
 
     if (normalizedAnswerType === 'multiple') {
-      if (Array.isArray(correctAnswers) && correctAnswers.length > 0) {
+      if (!normalizedIsRanking) {
+        const key = validMultipleAnswers(correctAnswer, correctAnswers, parsedOptions);
+        if (!key) return res.status(400).json({ error: 'Select at least one valid correct option.' });
+        finalCorrectAnswers = key;
+      } else if (Array.isArray(correctAnswers) && correctAnswers.length > 0) {
         finalCorrectAnswers = correctAnswers.map((s: any) => String(s).trim()).filter(Boolean);
       } else if (Array.isArray(correctAnswer) && correctAnswer.length > 0) {
         finalCorrectAnswers = correctAnswer.map((s: any) => String(s).trim()).filter(Boolean);
@@ -809,6 +836,23 @@ router.put('/questions/:id', authenticate, requireRole('super_admin'), parseJson
       return res.status(404).json({ error: 'Question not found' });
     }
 
+    const normalizedAnswerType = answerType ? (answerType === 'multiple' ? 'multiple' : 'single') : (question.answerType || 'single');
+    const hasAnswerUpdate = correctAnswer !== undefined || correctAnswers !== undefined;
+    const ranking = isRanking ?? isRankingQuestion ?? (questionType !== undefined
+      ? String(questionType).toLowerCase() === 'ranking'
+      : question.isRanking || question.isRankingQuestion || question.questionType === 'Ranking');
+    const nextOptions = Array.isArray(options) ? options.map((s: unknown) => String(s).trim()).filter(Boolean)
+      : typeof options === 'string' && options.trim() ? options.split(',').map((s: string) => s.trim()).filter(Boolean)
+      : options === null ? [] : question.options;
+    let updatedKey: string[] | null = null;
+    if (normalizedAnswerType === 'multiple' && !ranking) {
+      const storedList = question.correctAnswers?.length ? question.correctAnswers : undefined;
+      updatedKey = hasAnswerUpdate
+        ? validMultipleAnswers(correctAnswer, correctAnswers, nextOptions)
+        : validMultipleAnswers(storedList ? undefined : question.correctAnswer, storedList, nextOptions);
+      if (!updatedKey) return res.status(400).json({ error: 'Select at least one valid correct option.' });
+    }
+
     if (groupId) {
       const grp = await QuestionGroupModel.findById(groupId);
       if (grp) {
@@ -828,15 +872,7 @@ router.put('/questions/:id', authenticate, requireRole('super_admin'), parseJson
     if (points !== undefined) {
       question.points = points !== null && points !== '' ? Number(points) : null;
     }
-    if (options !== undefined) {
-      if (Array.isArray(options)) {
-        question.options = options.map((s: any) => String(s).trim()).filter(Boolean);
-      } else if (typeof options === 'string' && options.trim()) {
-        question.options = options.split(',').map((s: any) => s.trim()).filter(Boolean);
-      } else if (options === null) {
-        question.options = [];
-      }
-    }
+    if (options !== undefined) question.options = nextOptions;
 
     if (isRanking !== undefined || isRankingQuestion !== undefined || questionType !== undefined) {
       const isRank = Boolean(
@@ -877,11 +913,12 @@ router.put('/questions/:id', authenticate, requireRole('super_admin'), parseJson
       question.imageLayout = imageLayout;
     }
 
-    const normalizedAnswerType: 'single' | 'multiple' =
-      answerType ? (answerType === 'multiple' ? 'multiple' : 'single') : (question.answerType || 'single');
-    question.answerType = normalizedAnswerType;
+    if (answerType !== undefined) question.answerType = normalizedAnswerType;
 
-    if (normalizedAnswerType === 'multiple') {
+    if (updatedKey && hasAnswerUpdate) {
+      question.correctAnswers = updatedKey;
+      question.correctAnswer = updatedKey.join(', ');
+    } else if (normalizedAnswerType === 'multiple' && hasAnswerUpdate) {
       let finalCorrectAnswers: string[] = [];
       if (Array.isArray(correctAnswers) && correctAnswers.length > 0) {
         finalCorrectAnswers = correctAnswers.map((s: any) => String(s).trim()).filter(Boolean);
@@ -892,7 +929,7 @@ router.put('/questions/:id', authenticate, requireRole('super_admin'), parseJson
       }
       question.correctAnswers = finalCorrectAnswers;
       question.correctAnswer = finalCorrectAnswers.length > 0 ? finalCorrectAnswers.join(', ') : null;
-    } else {
+    } else if (hasAnswerUpdate) {
       if (correctAnswer !== undefined && correctAnswer !== null && String(correctAnswer).trim() !== '') {
         const val = typeof correctAnswer === 'string' ? correctAnswer.trim() : correctAnswer;
         question.correctAnswer = val;

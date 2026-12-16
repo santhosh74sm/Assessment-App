@@ -509,6 +509,8 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
   };
 
   const currentQ = activeTest?.questions?.[currentQuestionIndex];
+  const matchPairs = Array.isArray(currentQ?.metadata?.pairs)
+    ? currentQ.metadata.pairs as { left: string; right: string }[] : currentQ?.pairs;
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
@@ -645,6 +647,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
 
             {/* Flame Puzzle Canvas Mini-Game */}
             <FlameMiniGameCanvas
+              key={matchPairs?.length ? currentQ.questionId : undefined}
               content={currentQ.content}
               points={currentQ.points}
               timeRemaining={timeRemaining}
@@ -654,7 +657,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
               isRankingQuestion={Boolean(currentQ.isRanking || currentQ.isRankingQuestion || String(currentQ.questionType || '').toLowerCase() === 'ranking')}
               questionType={currentQ.questionType}
               defaultInput={currentQ.defaultInput !== undefined ? Boolean(currentQ.defaultInput) : true}
-              pairs={Array.isArray(currentQ.metadata?.pairs) ? currentQ.metadata.pairs as { left: string; right: string }[] : currentQ.pairs}
+              pairs={matchPairs}
               images={currentQ.images || []}
               imageLayout={currentQ.imageLayout || 'auto'}
               onAnswerSubmit={(ans) => {

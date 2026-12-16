@@ -73,6 +73,7 @@ function install(target: any, key: string, replacement: any, restore: Array<() =
 }
 
 function createPublishHarness(options: {
+  storedSchedule?: Record<string, string>;
   existingStatus?: string;
   ranking?: boolean;
   transferred?: boolean;
@@ -195,7 +196,7 @@ function createPublishHarness(options: {
     state.statuses.push({ ...row, publishId: String(publishId), _id: 'old-status' });
   }
   const history = new PublishHistoryModel({ publishId: String(publishId) });
-  install(PublishedTestModel, 'findById', () => queryResult(new PublishedTestModel({ _id: publishId })), restore);
+  install(PublishedTestModel, 'findById', () => queryResult(new PublishedTestModel({ _id: publishId, ...options.storedSchedule })), restore);
   install(PublishHistoryModel, 'findOne', () => queryResult(history), restore);
   install(PublishHistoryStudentsModel, 'find', (filter: any) => queryResult(session.state().statuses.filter(
     row => filter.$or.some((part: any) => part.studentId === row.studentId)
@@ -245,7 +246,7 @@ function createPublishHarness(options: {
   const publishRoute = (router as any).stack.find((layer: any) =>
     layer.route?.path === '/publish' && layer.route.methods.post
   );
-  const invoke = async (headers: Record<string, string> = {}, updatePath?: string) => {
+  const invoke = async (headers: Record<string, string> = {}, updatePath?: string, schedule?: Record<string, unknown>) => {
     const route = updatePath ? (router as any).stack.find((layer: any) =>
       layer.route?.path === updatePath && layer.route.methods.put) : publishRoute;
     const handler = route.route.stack.at(-1).handle;
@@ -259,6 +260,7 @@ function createPublishHarness(options: {
       params: { publishId: String(publishId) },
       body: {
         ...requestBody,
+        ...(schedule && { startDate: undefined, endDate: undefined, ...schedule }),
       },
       user: { username: 'admin', role: 'super_admin' },
       get(name: string) {
@@ -307,6 +309,46 @@ test('publishing creates one child status per assigned student, linked to the sa
 
 const [a, b, c] = ['a', 'b', 'c'].map(letter => letter.repeat(24));
 const editPath = '/publish/:publishId';
+
+const validSchedule = { startDate: '2028-02-29', startTime: '10:00 AM', endDate: '2028-02-29', endTime: '11:00' };
+
+test('publish and republish reject impossible, reversed or equal schedules before writes', async () => {
+  for (const path of [undefined, editPath, '/published-tests/:publishId']) {
+    const h = createPublishHarness({ existingStatus: 'NOT_STARTED', storedSchedule: validSchedule });
+    try {
+      const before = structuredClone(h.state);
+      for (const change of [
+        { endTime: '09:59' }, { endTime: '10:00' }, { startDate: '2028-03-01' },
+        { startDate: '2026-02-30' }, { endDate: '2028-04-31' }, { startDate: null },
+        { endDate: 'invalid' }, { startDate: 42 }, { startTime: '25:00' },
+        { startDate: 'Today', endDate: '2026-02-29' }, { startDate: 'invalid', endDate: 'Open' },
+      ]) {
+        const result = await h.invoke({}, path, path ? change : { ...validSchedule, ...change });
+        assert.equal(result.status, 400, JSON.stringify(change));
+        assert.deepEqual(h.state, before);
+      }
+      assert.equal(h.session.commitCount, 0);
+      assert.equal(h.createStatusCalls, 0);
+      if (!path) assert.equal(h.startSessionCalls, 0);
+    } finally { h.restore.reverse().forEach(restore => restore()); }
+  }
+});
+
+test('valid leap day and partial republish preserve IST times and history', async () => {
+  for (const path of [undefined, editPath]) {
+    const h = createPublishHarness({ storedSchedule: validSchedule });
+    try {
+      const result = await h.invoke({}, path, path ? { endTime: '11:30' } : validSchedule);
+      assert.equal(result.status, path ? 200 : 201);
+      const pub = h.state.publishedTests[0];
+      assert.equal(pub.startAtUtc.toISOString(), '2028-02-29T04:30:00.000Z');
+      assert.equal(pub.endAtUtc.toISOString(), path ? '2028-02-29T06:00:00.000Z' : '2028-02-29T05:30:00.000Z');
+      for (const field of ['startDate', 'startTime', 'endDate', 'endTime']) {
+        assert.equal(h.state.histories[0][field], pub[field]);
+      }
+    } finally { h.restore.reverse().forEach(restore => restore()); }
+  }
+});
 
 test('republish preserves started attempts and keeps ordinary single-choice keys', async () => {
   for (const existingStatus of ['IN_PROGRESS', 'COMPLETED', 'NOT_STARTED']) {
