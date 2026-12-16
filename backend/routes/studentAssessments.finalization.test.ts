@@ -18,11 +18,21 @@ interface State {
   statuses: Array<Record<string, any>>;
 }
 
-function createHarness(options: { missingHistory?: boolean; statusRows?: number; failStatusUpdate?: boolean } = {}) {
+function createHarness(options: {
+  missingHistory?: boolean;
+  statusRows?: number;
+  failStatusUpdate?: boolean;
+  assignmentStatus?: string;
+  exitType?: string | null;
+  concurrentStatusChange?: string;
+} = {}) {
   const state: State = {
     assignment: {
       _id: 'assignment-1', studentId: 'student-1', publishedTestId: 'publish-1',
-      status: 'IN_PROGRESS', timerVersion: 2, activeQuestionId: 'question-1', questions: [],
+      status: options.assignmentStatus || 'IN_PROGRESS',
+      exitType: options.exitType ?? null,
+      lockedAt: null,
+      timerVersion: 2, activeQuestionId: 'question-1', questions: [],
     },
     history: options.missingHistory ? null : { publishId: 'publish-1', completedCount: 0, incompleteCount: 0 },
     statuses: Array.from({ length: options.statusRows ?? 1 }, () => ({
@@ -32,6 +42,7 @@ function createHarness(options: { missingHistory?: boolean; statusRows?: number;
   };
   let queue = Promise.resolve();
   let createCalls = 0;
+  let incompleteTransitionFilter: Record<string, any> | undefined;
   const startSession = async () => {
     const session: any = {
       state: undefined as State | undefined,
@@ -60,6 +71,10 @@ function createHarness(options: { missingHistory?: boolean; statusRows?: number;
     async findOneAndUpdate(filter: Record<string, any>, update: Record<string, any>, { session }: { session: ClientSession }) {
       const draft = (session as any).state as State;
       const assignment = draft.assignment;
+      if (update.$set?.status === 'INCOMPLETE') incompleteTransitionFilter = structuredClone(filter);
+      if (assignment && update.$set?.status === 'INCOMPLETE' && options.concurrentStatusChange) {
+        assignment.status = options.concurrentStatusChange;
+      }
       if (!assignment || Object.entries(filter).some(([key, value]) => assignment[key] !== value)) return null;
       Object.assign(assignment, update.$set || {});
       for (const [key, value] of Object.entries(update.$inc || {})) assignment[key] = (assignment[key] || 0) + Number(value);
@@ -70,9 +85,7 @@ function createHarness(options: { missingHistory?: boolean; statusRows?: number;
         async session(session: ClientSession) {
           const draft = (session as any).state as State;
           if (!draft.assignment) return null;
-          const document = draft.assignment;
-          document.save = async () => { delete document.save; };
-          return document;
+          return structuredClone(draft.assignment);
         },
       };
     },
@@ -107,7 +120,12 @@ function createHarness(options: { missingHistory?: boolean; statusRows?: number;
       return { matchedCount: 1 };
     },
   } as unknown as AssignmentHistoryFinalizationDependencies;
-  return { state, dependencies, get statusWriteCalls() { return createCalls; } };
+  return {
+    state,
+    dependencies,
+    get statusWriteCalls() { return createCalls; },
+    get incompleteTransitionFilter() { return incompleteTransitionFilter; },
+  };
 }
 
 const assignmentFilter = {
@@ -215,7 +233,7 @@ test('missing parent Publish History aborts completion', async () => {
   assert.equal(harness.state.statuses[0].status, 'IN_PROGRESS');
 });
 
-test('incomplete finalization atomically saves status, score, exit type, date, and counter', async () => {
+test('IN_PROGRESS to EXIT atomically updates assignment, student status, and parent counter', async () => {
   const harness = createHarness();
   const result = await markAssignmentIncomplete('assignment-1', 'student-1', 'EXIT', undefined, harness.dependencies);
   assert.equal(result.status, 'INCOMPLETE');
@@ -224,15 +242,64 @@ test('incomplete finalization atomically saves status, score, exit type, date, a
   assert.equal(harness.state.statuses[0].exitType, 'EXIT');
   assert.equal(typeof harness.state.statuses[0].completionDate, 'string');
   assert.equal(harness.state.history?.incompleteCount, 1);
+  assert.equal(harness.incompleteTransitionFilter?.status, 'IN_PROGRESS');
 });
 
-test('repeated incomplete finalization preserves EXIT and LOGOUT identity without incrementing twice', async () => {
+test('IN_PROGRESS to LOGOUT preserves LOGOUT as the terminal exit type', async () => {
+  const harness = createHarness();
+  const result = await markAssignmentIncomplete('assignment-1', 'student-1', 'LOGOUT', undefined, harness.dependencies);
+  assert.equal(result.status, 'INCOMPLETE');
+  assert.equal(harness.state.assignment?.status, 'INCOMPLETE');
+  assert.equal(harness.state.assignment?.exitType, 'LOGOUT');
+  assert.equal(harness.state.statuses[0].exitType, 'LOGOUT');
+});
+
+test('IN_PROGRESS to LOCK uses the existing EXIT terminal behavior', async () => {
+  const harness = createHarness();
+  const result = await markAssignmentIncomplete('assignment-1', 'student-1', 'EXIT', 'Assessment security lock', harness.dependencies);
+  assert.equal(result.status, 'INCOMPLETE');
+  assert.equal(harness.state.assignment?.status, 'INCOMPLETE');
+  assert.equal(harness.state.assignment?.exitType, 'EXIT');
+});
+
+test('NOT_STARTED exit and lock transitions conflict without changing assignment or history', async () => {
+  for (const transition of ['EXIT', 'LOCK'] as const) {
+    const harness = createHarness({ assignmentStatus: 'NOT_STARTED' });
+    const beforeAssignment = structuredClone(harness.state.assignment);
+    const beforeStatus = structuredClone(harness.state.statuses[0]);
+    const result = await markAssignmentIncomplete('assignment-1', 'student-1', 'EXIT', transition, harness.dependencies);
+    assert.equal('error' in result && result.code, 409, `${transition} should conflict`);
+    assert.deepEqual(harness.state.assignment, beforeAssignment);
+    assert.deepEqual(harness.state.statuses[0], beforeStatus);
+    assert.equal(harness.state.history?.incompleteCount, 0);
+  }
+});
+
+test('repeated EXIT or LOGOUT on INCOMPLETE conflicts without changing terminal metadata', async () => {
   const harness = createHarness();
   await markAssignmentIncomplete('assignment-1', 'student-1', 'EXIT', undefined, harness.dependencies);
-  await markAssignmentIncomplete('assignment-1', 'student-1', 'LOGOUT', undefined, harness.dependencies);
+  const beforeAssignment = structuredClone(harness.state.assignment);
+  const beforeStatus = structuredClone(harness.state.statuses[0]);
+  for (const exitType of ['EXIT', 'LOGOUT'] as const) {
+    const result = await markAssignmentIncomplete('assignment-1', 'student-1', exitType, undefined, harness.dependencies);
+    assert.equal('error' in result && result.code, 409);
+  }
+  assert.deepEqual(harness.state.assignment, beforeAssignment);
+  assert.deepEqual(harness.state.statuses[0], beforeStatus);
   assert.equal(harness.state.history?.incompleteCount, 1);
-  assert.equal(harness.state.statuses[0].exitType, 'LOGOUT');
-  assert.equal(harness.state.assignment?.exitType, 'LOGOUT');
+});
+
+test('COMPLETED and LOCKED_INCOMPLETE transitions conflict without changing data', async () => {
+  for (const status of ['COMPLETED', 'LOCKED_INCOMPLETE']) {
+    const harness = createHarness({ assignmentStatus: status, exitType: 'LOGOUT' });
+    const beforeAssignment = structuredClone(harness.state.assignment);
+    const beforeStatus = structuredClone(harness.state.statuses[0]);
+    const result = await markAssignmentIncomplete('assignment-1', 'student-1', 'EXIT', undefined, harness.dependencies);
+    assert.equal('error' in result && result.code, 409);
+    assert.deepEqual(harness.state.assignment, beforeAssignment);
+    assert.deepEqual(harness.state.statuses[0], beforeStatus);
+    assert.equal(harness.state.history?.incompleteCount, 0);
+  }
 });
 
 test('missing or duplicate status aborts incomplete finalization', async () => {
@@ -248,6 +315,31 @@ test('incomplete status update failure rolls back assignment and parent counter'
   const harness = createHarness({ failStatusUpdate: true });
   await assert.rejects(markAssignmentIncomplete('assignment-1', 'student-1', 'EXIT', undefined, harness.dependencies));
   assert.equal(harness.state.assignment?.status, 'IN_PROGRESS');
+  assert.equal(harness.state.history?.incompleteCount, 0);
+});
+
+test('concurrent exit and lock requests cannot overwrite terminal metadata', async () => {
+  const harness = createHarness();
+  const results = await Promise.all([
+    markAssignmentIncomplete('assignment-1', 'student-1', 'EXIT', 'Student exit', harness.dependencies),
+    markAssignmentIncomplete('assignment-1', 'student-1', 'LOGOUT', 'Lock request', harness.dependencies),
+  ]);
+  assert.equal(results.filter((result) => !('error' in result)).length, 1);
+  assert.equal(results.filter((result) => 'error' in result && result.code === 409).length, 1);
+  assert.equal(harness.state.assignment?.status, 'INCOMPLETE');
+  assert.equal(harness.state.statuses[0].status, 'INCOMPLETE');
+  assert.equal(harness.state.assignment?.exitType, harness.state.statuses[0].exitType);
+  assert.equal(harness.state.history?.incompleteCount, 1);
+});
+
+test('atomic status predicate rejects an exit after a concurrent state change', async () => {
+  const harness = createHarness({ concurrentStatusChange: 'COMPLETED' });
+  const result = await markAssignmentIncomplete('assignment-1', 'student-1', 'EXIT', undefined, harness.dependencies);
+  assert.equal('error' in result && result.code, 409);
+  assert.equal(harness.state.assignment?.status, 'COMPLETED');
+  assert.equal(harness.state.assignment?.exitType, null);
+  assert.equal(harness.state.assignment?.lockedAt, null);
+  assert.equal(harness.state.statuses[0].status, 'IN_PROGRESS');
   assert.equal(harness.state.history?.incompleteCount, 0);
 });
 

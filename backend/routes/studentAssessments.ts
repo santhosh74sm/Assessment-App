@@ -156,8 +156,8 @@ export async function markAssignmentIncomplete(
     if (!assignment) return { error: 'Assessment not found', code: 404 };
     if (assignment.studentId !== studentId) return { error: 'Access forbidden', code: 403 };
 
-    if (assignment.status === 'COMPLETED') {
-      return { error: 'Assessment is already submitted and completed.', code: 400 };
+    if (assignment.status !== 'IN_PROGRESS') {
+      return { error: 'Assessment is not in progress and cannot be exited or locked.', code: 409 };
     }
 
     let earnedTotal = 0;
@@ -181,24 +181,34 @@ export async function markAssignmentIncomplete(
       }
     }
 
-    const wasAlreadyIncomplete = assignment.status === 'INCOMPLETE' || assignment.status === 'LOCKED_INCOMPLETE';
     const completedAt = new Date();
-    assignment.status = 'INCOMPLETE';
-    assignment.exitType = exitType;
-    assignment.lockedAt = new Date();
-    assignment.totalPointsEarned = earnedTotal;
-    assignment.correctCount = correctCount;
-    assignment.wrongCount = wrongCount;
-    assignment.totalTimeTakenSeconds = totalTime;
-    assignment.scoreOutOf100 = possibleTotal > 0 ? Math.round((earnedTotal / possibleTotal) * 100) : 0;
-    await assignment.save({ session });
+    const scoreOutOf100 = possibleTotal > 0 ? Math.round((earnedTotal / possibleTotal) * 100) : 0;
+    const incompleteAssignment = await dependencies.assignmentModel.findOneAndUpdate(
+      { _id: assignmentId, studentId, status: 'IN_PROGRESS' },
+      {
+        $set: {
+          status: 'INCOMPLETE',
+          exitType,
+          lockedAt: completedAt,
+          totalPointsEarned: earnedTotal,
+          correctCount,
+          wrongCount,
+          totalTimeTakenSeconds: totalTime,
+          scoreOutOf100,
+        },
+      },
+      { new: true, session },
+    );
+    if (!incompleteAssignment) {
+      return { error: 'Assessment is no longer in progress and cannot be exited or locked.', code: 409 };
+    }
 
     await dependencies.updateStudentStatus(
-      { publishId: assignment.publishedTestId, studentId },
+      { publishId: incompleteAssignment.publishedTestId, studentId },
       {
         status: 'INCOMPLETE',
         exitType,
-        scoreOutOf100: assignment.scoreOutOf100,
+        scoreOutOf100,
         completionDate: completedAt.toISOString().split('T')[0],
         completionTime: completedAt.toLocaleTimeString(),
       },
@@ -206,8 +216,8 @@ export async function markAssignmentIncomplete(
     );
 
     const historyResult = await dependencies.historyModel.updateOne(
-      { publishId: assignment.publishedTestId },
-      { $inc: { incompleteCount: wasAlreadyIncomplete ? 0 : 1 } },
+      { publishId: incompleteAssignment.publishedTestId },
+      { $inc: { incompleteCount: 1 } },
       { session },
     );
     assertHistoryMatched(historyResult);
@@ -216,7 +226,7 @@ export async function markAssignmentIncomplete(
       status: 'INCOMPLETE',
       exitType,
       message: reason || `Assessment marked INCOMPLETE (${exitType}).`,
-      scoreOutOf100: assignment.scoreOutOf100,
+      scoreOutOf100,
     };
   }, dependencies.startSession);
 }
