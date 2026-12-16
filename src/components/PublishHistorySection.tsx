@@ -2284,15 +2284,6 @@ export function PublishHistorySection({
       return hist.schoolCounts;
     }
 
-    if (Array.isArray(hist.studentsStatus) && hist.studentsStatus.length > 0) {
-      const countsMap = new Map<string, number>();
-      for (const st of hist.studentsStatus) {
-        const name = st.schoolName || hist.schoolName || 'School';
-        countsMap.set(name, (countsMap.get(name) || 0) + 1);
-      }
-      return Array.from(countsMap.entries()).map(([schoolName, count]) => ({ schoolName, count }));
-    }
-
     if (Array.isArray(hist.schoolNames) && hist.schoolNames.length > 0) {
       return hist.schoolNames.map((name: string) => ({
         schoolName: name,

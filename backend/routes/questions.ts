@@ -446,7 +446,7 @@ router.put('/question-groups/:id', authenticate, requireRole('super_admin'), par
         { 'questionsSnapshot.groupName': oldName },
         { 'questionsSnapshot.groupName': { $regex: new RegExp(`^${escapeRegExp(oldName)}$`, 'i') } },
       ],
-    });
+    }, { studentsStatus: 0 });
     for (const h of histDocs) {
       let changed = false;
       if (Array.isArray(h.questionsSnapshot)) {
@@ -621,7 +621,7 @@ router.delete('/question-groups/:id', authenticate, requireRole('super_admin'), 
           { 'questionsSnapshot._id': { $in: questionIdsToDelete } },
           { 'questionsSnapshot.questionId': { $in: questionIdsToDelete } },
         ],
-      });
+      }, { studentsStatus: 0 });
       for (const ph of matchingHistories) {
         let modified = false;
         if (Array.isArray(ph.questionIds)) {
@@ -1035,7 +1035,7 @@ router.put('/questions/:id', authenticate, requireRole('super_admin'), parseJson
         { 'questionsSnapshot.id': qIdStr },
         { 'questionsSnapshot._id': qIdStr },
       ],
-    });
+    }, { studentsStatus: 0 });
     for (const h of histPubTests) {
       let modified = false;
       if (Array.isArray(h.questionsSnapshot)) {
@@ -1272,7 +1272,7 @@ router.delete('/questions/:id', authenticate, requireRole('super_admin'), async 
         { 'questionsSnapshot._id': deletedIdStr },
         { 'questionsSnapshot.questionId': deletedIdStr },
       ],
-    });
+    }, { studentsStatus: 0 });
     for (const ph of matchingHistories) {
       let modified = false;
       if (Array.isArray(ph.questionIds) && ph.questionIds.includes(deletedIdStr)) {

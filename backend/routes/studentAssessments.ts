@@ -11,6 +11,12 @@ import {
   PublishHistoryModel,
 } from '../../database/models.ts';
 import {
+  findStudentStatus,
+  updateStudentStatus,
+  type PublishHistoryStudentIdentity,
+  type PublishHistoryStudentStatusUpdate,
+} from '../services/publishHistoryStudents.ts';
+import {
   AUTH_COOKIE_NAMES,
   authenticate,
   clearAuthCookies,
@@ -40,12 +46,23 @@ export interface AssignmentHistoryFinalizationDependencies {
   startSession: () => Promise<ClientSession>;
   assignmentModel: any;
   historyModel: any;
+  findStudentStatus: (identity: PublishHistoryStudentIdentity, session?: ClientSession) => Promise<any>;
+  updateStudentStatus: (identity: PublishHistoryStudentIdentity, updates: PublishHistoryStudentStatusUpdate, session?: ClientSession) => Promise<unknown>;
+}
+
+export class AssessmentStatusConflictError extends Error {
+  constructor() {
+    super('Student status does not match the in-progress assignment.');
+    this.name = 'AssessmentStatusConflictError';
+  }
 }
 
 const defaultFinalizationDependencies: AssignmentHistoryFinalizationDependencies = {
   startSession: () => mongoose.startSession(),
   assignmentModel: StudentTestAssignmentModel,
   historyModel: PublishHistoryModel,
+  findStudentStatus,
+  updateStudentStatus,
 };
 
 async function withAssignmentHistoryTransaction<T>(
@@ -73,6 +90,8 @@ function assertHistoryMatched(result: { matchedCount?: number } | null | undefin
 export async function finalizeCompletedAssignmentWithHistory(
   assignmentFilter: Record<string, any>,
   assignmentUpdate: Record<string, any>,
+  studentIdentity: PublishHistoryStudentIdentity,
+  studentStatusUpdate: PublishHistoryStudentStatusUpdate,
   historyFilter: Record<string, any>,
   historyUpdate: Record<string, any>,
   dependencies: AssignmentHistoryFinalizationDependencies = defaultFinalizationDependencies,
@@ -85,6 +104,7 @@ export async function finalizeCompletedAssignmentWithHistory(
     );
     if (!completedAssignment) return null;
 
+    await dependencies.updateStudentStatus(studentIdentity, studentStatusUpdate, session);
     const historyResult = await dependencies.historyModel.updateOne(
       historyFilter,
       historyUpdate,
@@ -93,6 +113,35 @@ export async function finalizeCompletedAssignmentWithHistory(
     assertHistoryMatched(historyResult);
     return completedAssignment;
   }, dependencies.startSession);
+}
+
+export async function startAssignmentWithStudentStatus(
+  assignmentFilter: Record<string, any>,
+  assignmentUpdate: Record<string, any>,
+  studentIdentity: PublishHistoryStudentIdentity,
+  dependencies: AssignmentHistoryFinalizationDependencies = defaultFinalizationDependencies,
+): Promise<any | null> {
+  return withAssignmentHistoryTransaction(async (session) => {
+    const startedAssignment = await dependencies.assignmentModel.findOneAndUpdate(
+      assignmentFilter,
+      assignmentUpdate,
+      { new: true, session },
+    );
+    if (!startedAssignment) return null;
+    await dependencies.updateStudentStatus(studentIdentity, { status: 'IN_PROGRESS', exitType: null }, session);
+    return startedAssignment;
+  }, dependencies.startSession);
+}
+
+export async function validateResumedStudentStatus(
+  identity: PublishHistoryStudentIdentity,
+  dependencies: AssignmentHistoryFinalizationDependencies = defaultFinalizationDependencies,
+): Promise<any> {
+  const status = await dependencies.findStudentStatus(identity);
+  if (status.status !== 'IN_PROGRESS') {
+    throw new AssessmentStatusConflictError();
+  }
+  return status;
 }
 
 export async function markAssignmentIncomplete(
@@ -133,6 +182,7 @@ export async function markAssignmentIncomplete(
     }
 
     const wasAlreadyIncomplete = assignment.status === 'INCOMPLETE' || assignment.status === 'LOCKED_INCOMPLETE';
+    const completedAt = new Date();
     assignment.status = 'INCOMPLETE';
     assignment.exitType = exitType;
     assignment.lockedAt = new Date();
@@ -143,18 +193,21 @@ export async function markAssignmentIncomplete(
     assignment.scoreOutOf100 = possibleTotal > 0 ? Math.round((earnedTotal / possibleTotal) * 100) : 0;
     await assignment.save({ session });
 
-    const historyUpdate: Record<string, any> = {
-      $set: {
-        'studentsStatus.$.status': 'INCOMPLETE',
-        'studentsStatus.$.exitType': exitType,
-        'studentsStatus.$.scoreOutOf100': assignment.scoreOutOf100,
+    await dependencies.updateStudentStatus(
+      { publishId: assignment.publishedTestId, studentId },
+      {
+        status: 'INCOMPLETE',
+        exitType,
+        scoreOutOf100: assignment.scoreOutOf100,
+        completionDate: completedAt.toISOString().split('T')[0],
+        completionTime: completedAt.toLocaleTimeString(),
       },
-    };
-    if (!wasAlreadyIncomplete) historyUpdate.$inc = { incompleteCount: 1 };
+      session,
+    );
 
     const historyResult = await dependencies.historyModel.updateOne(
-      { publishId: assignment.publishedTestId, 'studentsStatus.studentId': studentId },
-      historyUpdate,
+      { publishId: assignment.publishedTestId },
+      { $inc: { incompleteCount: wasAlreadyIncomplete ? 0 : 1 } },
       { session },
     );
     assertHistoryMatched(historyResult);
@@ -453,6 +506,14 @@ router.post('/student/tests/:assignmentId/start', authenticate, async (req: Requ
 
     // Finding 15 Fix: If test is already IN_PROGRESS, allow resuming the same attempt without restarting
     if (assignment.status === 'IN_PROGRESS') {
+      try {
+        await validateResumedStudentStatus({ publishId: assignment.publishedTestId, studentId });
+      } catch (statusError) {
+        if (statusError instanceof AssessmentStatusConflictError) {
+          return res.status(409).json({ error: 'This assessment status changed. Please refresh and resume it.' });
+        }
+        throw statusError;
+      }
       const existingActiveIndex = assignment.questions.findIndex(
         (question: any) => String(question.questionId) === String(assignment.activeQuestionId)
       );
@@ -609,7 +670,7 @@ router.post('/student/tests/:assignmentId/start', authenticate, async (req: Requ
     const startedAt = new Date();
     const firstQuestion = activeQuestions[0];
     const timerFields = getQuestionTimerFields(firstQuestion, startedAt);
-    const startedAssignment = await StudentTestAssignmentModel.findOneAndUpdate(
+    const startedAssignment = await startAssignmentWithStudentStatus(
       { _id: assignment._id, status: 'NOT_STARTED' },
       {
         $set: {
@@ -622,18 +683,12 @@ router.post('/student/tests/:assignmentId/start', authenticate, async (req: Requ
         },
         $inc: { timerVersion: 1 },
       },
-      { new: true }
+      { publishId: assignment.publishedTestId, studentId },
     );
     if (!startedAssignment) {
       return res.status(409).json({ error: 'This assessment changed while starting. Please refresh and resume it.' });
     }
     assignment = startedAssignment;
-
-    // Update student status in publish history
-    await PublishHistoryModel.updateOne(
-      { publishId: assignment.publishedTestId, 'studentsStatus.studentId': studentId },
-      { $set: { 'studentsStatus.$.status': 'IN_PROGRESS', 'studentsStatus.$.exitType': null } }
-    );
 
     const qMap = new Map<string, any>();
     for (const q of relevantQuestionDocs) {
@@ -1291,17 +1346,19 @@ router.post('/student/tests/:assignmentId/submit', authenticate, requireStudentR
         },
         $inc: { timerVersion: 1 },
       },
-      { publishId: assignment.publishedTestId, 'studentsStatus.studentId': studentId },
+      { publishId: assignment.publishedTestId, studentId },
+      {
+        status: 'COMPLETED',
+        scoreOutOf100: finalScore,
+        completionDate: completedAt.toISOString().split('T')[0],
+        completionTime: completedAt.toLocaleTimeString(),
+        exitType: null,
+      },
+      { publishId: assignment.publishedTestId },
       {
         $inc: {
           completedCount: 1,
           ...(wasPreviouslyIncomplete ? { incompleteCount: -1 } : {}),
-        },
-        $set: {
-          'studentsStatus.$.status': 'COMPLETED',
-          'studentsStatus.$.completionDate': completedAt.toISOString().split('T')[0],
-          'studentsStatus.$.completionTime': completedAt.toLocaleTimeString(),
-          'studentsStatus.$.scoreOutOf100': finalScore,
         },
       },
     );

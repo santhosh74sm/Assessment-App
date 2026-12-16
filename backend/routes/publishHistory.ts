@@ -9,6 +9,7 @@ import {
   PublishedTestModel,
   StudentTestAssignmentModel,
   PublishHistoryModel,
+  PublishHistoryStudentsModel,
   type IPublishHistoryDocument,
 } from '../../database/models.ts';
 import { authenticate, requireRole } from '../middleware/auth.ts';
@@ -64,14 +65,7 @@ router.get('/publish-history', authenticate, requireRole('super_admin'), async (
       let schoolCounts = schoolCountsMap.get(h.publishId) || [];
       // Fallback if no live assignments exist (e.g. legacy publish records)
       if (schoolCounts.length === 0) {
-        if (Array.isArray(h.studentsStatus) && h.studentsStatus.length > 0) {
-          const sMap = new Map<string, number>();
-          for (const st of (h.studentsStatus as Array<{ schoolName?: string }>)) {
-            const name = st.schoolName || h.schoolName || 'School';
-            sMap.set(name, (sMap.get(name) || 0) + 1);
-          }
-          schoolCounts = Array.from(sMap.entries()).map(([schoolName, count]) => ({ schoolName, count }));
-        } else if (h.schoolNames && h.schoolNames.length > 0) {
+        if (h.schoolNames && h.schoolNames.length > 0) {
           schoolCounts = h.schoolNames.map((name: string) => ({
             schoolName: name,
             count: Math.round((h.totalRecipients || 0) / (h.schoolNames?.length || 1)) || 1,
@@ -114,7 +108,7 @@ router.get('/publish-history/:publishId', authenticate, requireRole('super_admin
         { publishId },
         ...(mongoose.Types.ObjectId.isValid(publishId) ? [{ _id: new mongoose.Types.ObjectId(publishId) }] : []),
       ],
-    });
+    }, { studentsStatus: 0 });
     if (!historyDoc) return res.status(404).json({ error: 'Publish history record not found' });
 
     const resolvedPubId = historyDoc.publishId || publishId;
@@ -135,11 +129,31 @@ router.get('/publish-history/:publishId', authenticate, requireRole('super_admin
       assignMap.set(a.studentId, a);
     }
 
+    const statusRecords = await PublishHistoryStudentsModel.find({ publishId: resolvedPubId }).lean();
+    const statusMap = new Map<string, any>();
+    for (const status of statusRecords) {
+      const key = String(status.studentId || status.uniqueStudentId || '');
+      if (!key || statusMap.has(key)) {
+        return res.status(409).json({ error: 'Publish History contains missing or duplicate student status records.' });
+      }
+      statusMap.set(key, status);
+    }
+    for (const assignment of liveAssignments) {
+      if (!statusMap.has(String(assignment.studentId))) {
+        return res.status(409).json({ error: 'Publish History student status is missing for an assigned student.' });
+      }
+    }
+    for (const studentId of statusMap.keys()) {
+      if (!assignMap.has(studentId)) {
+        return res.status(409).json({ error: 'Publish History contains an orphan student status record.' });
+      }
+    }
+
     const history = formatDoc(historyDoc);
 
     // Resolve canonical student details from UserModel to guarantee latest Name & Admission Number
     const allStudentIds = [
-      ...(history.studentsStatus || []).map((s: any) => s.studentId || s.uniqueStudentId),
+      ...statusRecords.map((s: any) => s.studentId || s.uniqueStudentId),
       ...liveAssignments.map((a: any) => a.studentId),
     ].filter(Boolean);
 
@@ -161,18 +175,16 @@ router.get('/publish-history/:publishId', authenticate, requireRole('super_admin
     }
 
     const processedStudentIds = new Set<string>();
-    const studentsStatus: any[] = (history.studentsStatus || []).map((s: any) => {
-      const sId = s.studentId || s.uniqueStudentId;
+    const studentsStatus: any[] = statusRecords.map((s: any) => {
+      const sId = String(s.studentId || s.uniqueStudentId);
       processedStudentIds.add(sId);
       const live = assignMap.get(sId);
       const userDoc = userMap.get(sId) || (live ? userMap.get(live.studentId) : null);
-      const effectiveStatus = live ? live.status : s.status;
+      const effectiveStatus = s.status;
       const effectiveExitType = (effectiveStatus === 'COMPLETED' || effectiveStatus === 'NOT_STARTED')
         ? null
-        : (live && (live.exitType === 'EXIT' || live.exitType === 'LOGOUT')
-          ? live.exitType
-          : (s.exitType === 'EXIT' || s.exitType === 'LOGOUT' ? s.exitType : null));
-      const effectiveScore = live ? live.scoreOutOf100 : s.scoreOutOf100;
+        : (s.exitType === 'EXIT' || s.exitType === 'LOGOUT' ? s.exitType : null);
+      const effectiveScore = s.scoreOutOf100;
       return {
         ...s,
         studentName: userDoc?.studentName || live?.studentName || s.studentName || 'Student',
@@ -188,26 +200,8 @@ router.get('/publish-history/:publishId', authenticate, requireRole('super_admin
       };
     });
 
-    for (const [stId, live] of assignMap.entries()) {
-      if (!processedStudentIds.has(stId)) {
-        const userDoc = userMap.get(stId);
-        studentsStatus.push({
-          studentId: stId,
-          uniqueStudentId: stId,
-          studentName: userDoc?.studentName || live.studentName || 'Student',
-          schoolAdmissionNumber: userDoc?.schoolAdmissionNumber || live.schoolAdmissionNumber || '',
-          schoolId: userDoc?.schoolId || live.schoolId || history.schoolId || '',
-          schoolName: userDoc?.schoolName || live.schoolName || history.schoolName || '',
-          className: userDoc?.className || live.className || '',
-          section: userDoc?.section || live.section || '',
-          assessmentName: history.publishName,
-          status: live.status,
-          exitType: (live.status === 'COMPLETED' || live.status === 'NOT_STARTED')
-            ? null
-            : (live.exitType === 'EXIT' || live.exitType === 'LOGOUT' ? live.exitType : null),
-          scoreOutOf100: live.scoreOutOf100 != null ? live.scoreOutOf100 : 0,
-        });
-      }
+    if (processedStudentIds.size !== assignMap.size) {
+      return res.status(409).json({ error: 'Publish History student status records do not match its assignments.' });
     }
 
     // Resolve targets configuration: check historyDoc.targets, historyDoc.target, or PublishedTestModel.targets
@@ -524,7 +518,7 @@ router.post('/publish-history/:publishId/pause', authenticate, requireRole('supe
   try {
     const { publishId } = req.params;
     const pubTest = await PublishedTestModel.findById(publishId);
-    const history = await PublishHistoryModel.findOne({ publishId });
+    const history = await PublishHistoryModel.findOne({ publishId }, { studentsStatus: 0 });
 
     if (!pubTest && !history) {
       return res.status(404).json({ error: 'Assessment not found' });
@@ -557,7 +551,7 @@ router.post('/publish-history/:publishId/resume', authenticate, requireRole('sup
   try {
     const { publishId } = req.params;
     const pubTest = await PublishedTestModel.findById(publishId);
-    const history = await PublishHistoryModel.findOne({ publishId });
+    const history = await PublishHistoryModel.findOne({ publishId }, { studentsStatus: 0 });
 
     if (!pubTest && !history) {
       return res.status(404).json({ error: 'Assessment not found' });
@@ -587,33 +581,43 @@ router.post('/publish-history/:publishId/resume', authenticate, requireRole('sup
 
 // Delete an Assessment (Super Admin Only)
 const handleDeletePublishedAssessment = async (req: Request, res: Response) => {
+  let session: mongoose.ClientSession | undefined;
   try {
     const { publishId } = req.params;
-    const pubTest = await PublishedTestModel.findById(publishId);
-    const history = await PublishHistoryModel.findOne({ publishId });
+    session = await mongoose.startSession();
+    let assessmentName = publishId;
+    let deletedAssignmentsCount = 0;
+    await session.withTransaction(async () => {
+    const pubTest = await PublishedTestModel.findById(publishId).session(session!);
+    const history = await PublishHistoryModel.findOne({ publishId }, { studentsStatus: 0 }).session(session!);
 
     if (!pubTest && !history) {
-      return res.status(404).json({ error: 'Published assessment not found for deletion' });
+      throw Object.assign(new Error('Published assessment not found for deletion'), { statusCode: 404 });
     }
 
-    const assessmentName = history?.publishName || pubTest?.publishName || publishId;
+    assessmentName = history?.publishName || pubTest?.publishName || publishId;
 
-    // Delete associated student assignments strictly for this published test only
-    const deletedAssignments = await StudentTestAssignmentModel.deleteMany({ publishedTestId: publishId });
+    await PublishHistoryStudentsModel.deleteMany({ publishId }, { session });
+    const deletedAssignments = await StudentTestAssignmentModel.deleteMany({ publishedTestId: publishId }, { session });
+    deletedAssignmentsCount = deletedAssignments.deletedCount || 0;
 
-    // Delete publish history record
-    await PublishHistoryModel.deleteOne({ publishId });
-
-    // Delete published test record
-    await PublishedTestModel.deleteOne({ _id: publishId });
+    const deletedHistory = await PublishHistoryModel.deleteOne({ publishId }, { session });
+    const deletedPublication = await PublishedTestModel.deleteOne({ _id: publishId }, { session });
+    if ((history && deletedHistory.deletedCount !== 1) || (pubTest && deletedPublication.deletedCount !== 1)) {
+      throw new Error('Published assessment records changed during deletion.');
+    }
+    });
 
     return res.json({
       success: true,
       message: `Assessment '${assessmentName}' and all associated student assignments deleted successfully.`,
-      deletedAssignmentsCount: deletedAssignments.deletedCount,
+      deletedAssignmentsCount,
     });
   } catch (err: any) {
+    if (err?.statusCode === 404) return res.status(404).json({ error: err.message });
     return res.status(500).json({ error: 'Failed to delete assessment' });
+  } finally {
+    if (session) await session.endSession();
   }
 };
 

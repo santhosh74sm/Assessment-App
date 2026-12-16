@@ -10,6 +10,7 @@ import {
   AuthSessionModel,
   PublishedTestModel,
   PublishHistoryModel,
+  PublishHistoryStudentsModel,
   QuestionGroupModel,
   QuestionModel,
   SchoolModel,
@@ -26,6 +27,7 @@ const applicationModels = [
   PublishedTestModel,
   StudentTestAssignmentModel,
   PublishHistoryModel,
+  PublishHistoryStudentsModel,
   AssessmentTemplateModel,
 ];
 

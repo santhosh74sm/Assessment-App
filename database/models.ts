@@ -608,6 +608,60 @@ export const PublishHistorySchema = new Schema<IPublishHistoryDocument>(
 );
 
 PublishHistorySchema.index({ updatedAt: -1, createdAt: -1 });
+
+// ==========================================
+// 7A. PUBLISH HISTORY STUDENT STATUS MODEL
+// ==========================================
+export interface IPublishHistoryStudentDocument extends Document {
+  publishHistoryId: mongoose.Types.ObjectId;
+  publishId: string;
+  studentId: string;
+  uniqueStudentId?: string;
+  studentName?: string;
+  schoolAdmissionNumber?: string;
+  schoolId?: string;
+  schoolName?: string;
+  className?: string;
+  section?: string;
+  status?: string;
+  scoreOutOf100?: number;
+  exitType?: string | null;
+  completionDate?: string;
+  completionTime?: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export const PublishHistoryStudentSchema = new Schema<IPublishHistoryStudentDocument>(
+  {
+    publishHistoryId: { type: Schema.Types.ObjectId, ref: 'PublishHistory', required: true },
+    publishId: { type: String, required: true },
+    studentId: { type: String, required: true },
+    uniqueStudentId: { type: String },
+    studentName: { type: String },
+    schoolAdmissionNumber: { type: String },
+    schoolId: { type: String },
+    schoolName: { type: String },
+    className: { type: String },
+    section: { type: String },
+    // Keep these open to historical values: the existing embedded Mixed array has no enum constraint.
+    status: { type: String },
+    scoreOutOf100: { type: Number },
+    exitType: { type: String },
+    completionDate: { type: String },
+    completionTime: { type: String },
+  },
+  {
+    timestamps: true,
+    strict: false,
+    collection: 'PublishHistoryStudents',
+  },
+);
+
+// Parent lookup/cascade and current publication-plus-student status lookups.
+PublishHistoryStudentSchema.index({ publishHistoryId: 1 });
+PublishHistoryStudentSchema.index({ publishId: 1, studentId: 1 }, { unique: true });
+
 export const UserModel = mongoose.models.User || mongoose.model<IUserDocument>('User', UserSchema);
 export const AuthSessionModel = mongoose.models.AuthSession || mongoose.model<IAuthSessionDocument>('AuthSession', AuthSessionSchema);
 export const FirstAdminSetupStateModel = mongoose.models.FirstAdminSetupState || mongoose.model<IFirstAdminSetupStateDocument>('FirstAdminSetupState', FirstAdminSetupStateSchema);
@@ -617,6 +671,11 @@ export const QuestionModel = mongoose.models.Question || mongoose.model<IQuestio
 export const PublishedTestModel = mongoose.models.PublishedTest || mongoose.model<IPublishedTestDocument>('PublishedTest', PublishedTestSchema);
 export const StudentTestAssignmentModel = mongoose.models.StudentTestAssignment || mongoose.model<IStudentTestAssignmentDocument>('StudentTestAssignment', StudentTestAssignmentSchema);
 export const PublishHistoryModel = mongoose.models.PublishHistory || mongoose.model<IPublishHistoryDocument>('PublishHistory', PublishHistorySchema);
+export const PublishHistoryStudentsModel = mongoose.models.PublishHistoryStudents || mongoose.model<IPublishHistoryStudentDocument>(
+  'PublishHistoryStudents',
+  PublishHistoryStudentSchema,
+  'PublishHistoryStudents',
+);
 
 // ==========================================
 // 8. ASSESSMENT TEMPLATE SCHEMA & MODEL

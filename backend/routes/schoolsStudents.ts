@@ -2,9 +2,11 @@ import express from 'express';
 import type { Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
-import { UserModel, SchoolModel, StudentTestAssignmentModel, PublishHistoryModel } from '../../database/models.ts';
+import mongoose from 'mongoose';
+import { UserModel, SchoolModel, StudentTestAssignmentModel, PublishHistoryModel, PublishHistoryStudentsModel } from '../../database/models.ts';
 import { authenticate, requireRole } from '../middleware/auth.ts';
 import type { School, User } from '../types.ts';
+import { deleteStudentStatus } from '../services/publishHistoryStudents.ts';
 
 interface SchoolsStudentsRouteHelpers {
   parseJson1MiB: express.RequestHandler;
@@ -18,6 +20,111 @@ interface SchoolsStudentsRouteHelpers {
   formatDocs: <T = any>(docs: unknown) => T[];
   rejectStudentRole: (message: string) => express.RequestHandler;
   generateSecureTemporaryPassword: (length?: number) => string;
+}
+
+export interface StudentProfileSyncDependencies {
+  startSession: () => Promise<mongoose.ClientSession>;
+  assignmentModel: typeof StudentTestAssignmentModel;
+  statusModel: typeof PublishHistoryStudentsModel;
+}
+
+export async function syncStudentProfileHistory(
+  student: any,
+  studentIdentifiers: string[],
+  dependencies: StudentProfileSyncDependencies = {
+    startSession: () => mongoose.startSession(),
+    assignmentModel: StudentTestAssignmentModel,
+    statusModel: PublishHistoryStudentsModel,
+  },
+): Promise<void> {
+  const session = await dependencies.startSession();
+  try {
+    await session.withTransaction(async () => {
+      await student.save({ session });
+      const assignmentFilter = {
+        studentId: { $in: studentIdentifiers },
+        $or: [
+          { schoolId: student.schoolId },
+          { schoolId: { $exists: false } },
+          { schoolId: '' },
+          { schoolId: null },
+        ],
+      };
+      const assignments = await dependencies.assignmentModel.find(assignmentFilter, {
+        publishedTestId: 1, studentId: 1,
+      }).session(session).lean();
+      await dependencies.assignmentModel.updateMany(
+        assignmentFilter,
+        {
+          $set: {
+            studentName: student.studentName,
+            schoolAdmissionNumber: student.schoolAdmissionNumber,
+            className: student.className,
+            section: student.section,
+          },
+        },
+        { session },
+      );
+
+      const statusFilter = {
+        $or: [
+          { studentId: { $in: studentIdentifiers } },
+          { uniqueStudentId: { $in: studentIdentifiers } },
+        ],
+      };
+      const statuses = await dependencies.statusModel.find(statusFilter).session(session).lean();
+      const seenByPublication = new Map<string, Set<string>>();
+      for (const status of statuses) {
+        const publication = String(status.publishId);
+        const identifiers = Array.from(new Set([status.studentId, status.uniqueStudentId].filter(Boolean).map(String)));
+        const seen = seenByPublication.get(publication) || new Set<string>();
+        if (identifiers.some((identifier) => seen.has(identifier))) {
+          throw new Error('Duplicate PublishHistoryStudents records prevent profile synchronization.');
+        }
+        identifiers.forEach((identifier) => seen.add(identifier));
+        seenByPublication.set(publication, seen);
+      }
+      for (const assignment of assignments) {
+        const matching = statuses.filter((status) =>
+          String(status.publishId) === String(assignment.publishedTestId) &&
+          [status.studentId, status.uniqueStudentId].some((identifier) => String(identifier || '') === String(assignment.studentId))
+        );
+        if (matching.length !== 1) {
+          throw new Error(matching.length === 0
+            ? 'A PublishHistoryStudents record is missing for a student assignment.'
+            : 'Duplicate PublishHistoryStudents records prevent profile synchronization.');
+        }
+      }
+      for (const status of statuses) {
+        const matching = assignments.filter((assignment) =>
+          String(assignment.publishedTestId) === String(status.publishId) &&
+          [status.studentId, status.uniqueStudentId].some((identifier) => String(identifier || '') === String(assignment.studentId))
+        );
+        if (matching.length !== 1) {
+          throw new Error(matching.length === 0
+            ? 'An orphan PublishHistoryStudents record prevents profile synchronization.'
+            : 'Duplicate student assignments prevent profile synchronization.');
+        }
+      }
+      const updateResult = await dependencies.statusModel.updateMany(
+        statusFilter,
+        {
+          $set: {
+            studentName: student.studentName,
+            schoolAdmissionNumber: student.schoolAdmissionNumber,
+            className: student.className,
+            section: student.section,
+          },
+        },
+        { session },
+      );
+      if (updateResult.matchedCount !== statuses.length) {
+        throw new Error('PublishHistoryStudents records changed during profile synchronization.');
+      }
+    }, { readConcern: { level: 'local' }, writeConcern: { w: 'majority' } });
+  } finally {
+    await session.endSession();
+  }
 }
 
 export function createSchoolsStudentsRouter({
@@ -255,25 +362,47 @@ router.delete('/schools/:schoolId', authenticate, requireRole('super_admin'), as
     const schoolIdStr = school._id.toString();
     const schoolName = school.name;
 
-    // 1. Delete all School Admin account(s) belonging to this school
-    await UserModel.deleteMany({ role: 'school_admin', schoolId: schoolIdStr });
+    const session = await mongoose.startSession();
+    try {
+      await session.withTransaction(async () => {
+        await UserModel.deleteMany({ role: 'school_admin', schoolId: schoolIdStr }, { session });
+        await UserModel.deleteMany({ role: 'student', schoolId: schoolIdStr }, { session });
 
-    // 2. Delete all Student account(s) belonging to this school
-    await UserModel.deleteMany({ role: 'student', schoolId: schoolIdStr });
+        const assignmentFilter = {
+          $or: [
+            { schoolId: schoolIdStr },
+            { schoolId: school.id },
+            { schoolName: school.name },
+          ],
+          status: 'NOT_STARTED',
+        };
+        const assignments = await StudentTestAssignmentModel.find(assignmentFilter).session(session).lean();
+        const removedByPublish = new Map<string, number>();
+        for (const assignment of assignments) {
+          await deleteStudentStatus(
+            { publishId: assignment.publishedTestId, studentId: assignment.studentId },
+            session,
+          );
+          removedByPublish.set(assignment.publishedTestId, (removedByPublish.get(assignment.publishedTestId) || 0) + 1);
+        }
+        const deleted = await StudentTestAssignmentModel.deleteMany(assignmentFilter, { session });
+        if ((deleted.deletedCount || 0) !== assignments.length) {
+          throw new Error('School assessment assignments changed during deletion.');
+        }
+        for (const [publishId, count] of removedByPublish) {
+          const result = await PublishHistoryModel.updateOne(
+            { publishId, totalRecipients: { $gte: count } },
+            { $inc: { totalRecipients: -count } },
+            { session },
+          );
+          if (result.matchedCount !== 1) throw new Error('Publish History recipient count could not be updated.');
+        }
 
-    // 3. Delete active / NOT_STARTED assessment assignments for this school
-    // Note: Preserve historical COMPLETED, INCOMPLETE, LOCKED_INCOMPLETE attempt records!
-    await StudentTestAssignmentModel.deleteMany({
-      $or: [
-        { schoolId: schoolIdStr },
-        { schoolId: school.id },
-        { schoolName: school.name },
-      ],
-      status: 'NOT_STARTED',
-    });
-
-    // 4. Delete the School Workspace record
-    await SchoolModel.findByIdAndDelete(school._id);
+        await SchoolModel.deleteOne({ _id: school._id }, { session });
+      }, { readConcern: { level: 'local' }, writeConcern: { w: 'majority' } });
+    } finally {
+      await session.endSession();
+    }
 
     return res.json({
       success: true,
@@ -526,8 +655,6 @@ router.put('/students/:id', authenticate, rejectStudentRole('Students cannot edi
     student.className = className.trim();
     student.section = cleanSection;
 
-    await student.save();
-
     const studentIdentifiers = [
       student.uniqueStudentId,
       student.username,
@@ -537,86 +664,7 @@ router.put('/students/:id', authenticate, rejectStudentRole('Students cannot edi
     // 1. Synchronize all StudentTestAssignment documents for this student across all historical/completed/active assessments
     // Strictly updates only studentName, schoolAdmissionNumber, className, and section.
     // Scores, answers, time taken, completion status, and test results are completely preserved.
-    await StudentTestAssignmentModel.updateMany(
-      {
-        studentId: { $in: studentIdentifiers },
-        $or: [
-          { schoolId: student.schoolId },
-          { schoolId: { $exists: false } },
-          { schoolId: '' },
-          { schoolId: null },
-        ],
-      },
-      {
-        $set: {
-          studentName: student.studentName,
-          schoolAdmissionNumber: student.schoolAdmissionNumber,
-          className: student.className,
-          section: student.section,
-        },
-      }
-    );
-
-    // 2. Synchronize all PublishHistory documents where this student appears in studentsStatus
-    // Updates studentName, schoolAdmissionNumber, className, and section in studentsStatus.
-    // Historical completion stats, dates, times, exit types, and scores are completely preserved.
-    const matchingHistories = await PublishHistoryModel.find({
-      studentsStatus: {
-        $elemMatch: {
-          $or: [
-            { studentId: { $in: studentIdentifiers } },
-            { uniqueStudentId: { $in: studentIdentifiers } },
-          ],
-        },
-      },
-    });
-
-    for (const hDoc of matchingHistories) {
-      let docModified = false;
-      if (Array.isArray(hDoc.studentsStatus)) {
-        for (const st of hDoc.studentsStatus) {
-          const sKey = st.studentId || st.uniqueStudentId;
-          if (studentIdentifiers.includes(sKey)) {
-            st.studentName = student.studentName;
-            st.schoolAdmissionNumber = student.schoolAdmissionNumber;
-            st.className = student.className;
-            st.section = student.section;
-            docModified = true;
-          }
-        }
-      }
-      if (docModified) {
-        hDoc.markModified('studentsStatus');
-        await hDoc.save();
-      }
-    }
-
-    await PublishHistoryModel.updateMany(
-      {
-        $or: [
-          { 'studentsStatus.studentId': { $in: studentIdentifiers } },
-          { 'studentsStatus.uniqueStudentId': { $in: studentIdentifiers } },
-        ],
-      },
-      {
-        $set: {
-          'studentsStatus.$[elem].studentName': student.studentName,
-          'studentsStatus.$[elem].schoolAdmissionNumber': student.schoolAdmissionNumber,
-          'studentsStatus.$[elem].className': student.className,
-          'studentsStatus.$[elem].section': student.section,
-        },
-      },
-      {
-        arrayFilters: [
-          {
-            $or: [
-              { 'elem.studentId': { $in: studentIdentifiers } },
-              { 'elem.uniqueStudentId': { $in: studentIdentifiers } },
-            ],
-          },
-        ],
-      }
-    );
+    await syncStudentProfileHistory(student, studentIdentifiers);
 
     return res.json({
       message: 'Student updated successfully',
@@ -661,34 +709,47 @@ router.delete('/students/:id', authenticate, async (req: Request, res: Response)
     }
 
     const studentUniqueId = student.uniqueStudentId;
-
-    // Delete student user account document from MongoDB Atlas
-    await UserModel.findByIdAndDelete(student._id);
-
-    // Finding 7 Fix: Safely clean up unstarted assignments and synchronize PublishHistory,
-    // while preserving completed and incomplete historical audit records.
-    const notStartedAssignments = await StudentTestAssignmentModel.find({
-      studentId: studentUniqueId,
-      status: 'NOT_STARTED',
-    });
-
-    for (const a of notStartedAssignments) {
-      await PublishHistoryModel.updateOne(
-        { publishId: a.publishedTestId },
-        {
-          $pull: { studentsStatus: { studentId: studentUniqueId, status: 'NOT_STARTED' } },
-          $inc: { totalRecipients: -1 },
+    const studentIdentifiers = [student.uniqueStudentId, student.username, student._id.toString()].filter(Boolean);
+    const session = await mongoose.startSession();
+    try {
+      await session.withTransaction(async () => {
+        const notStartedAssignments = await StudentTestAssignmentModel.find({
+          studentId: { $in: studentIdentifiers },
+          status: 'NOT_STARTED',
+        }).session(session).lean();
+        const removedByPublish = new Map<string, number>();
+        for (const assignment of notStartedAssignments) {
+          await deleteStudentStatus(
+            { publishId: assignment.publishedTestId, studentId: assignment.studentId },
+            session,
+          );
+          removedByPublish.set(assignment.publishedTestId, (removedByPublish.get(assignment.publishedTestId) || 0) + 1);
         }
-      );
+        const deletedAssignments = await StudentTestAssignmentModel.deleteMany({
+          studentId: { $in: studentIdentifiers }, status: 'NOT_STARTED',
+        }, { session });
+        if ((deletedAssignments.deletedCount || 0) !== notStartedAssignments.length) {
+          throw new Error('Student assignments changed during deletion.');
+        }
+        for (const [publishId, count] of removedByPublish) {
+          const result = await PublishHistoryModel.updateOne(
+            { publishId, totalRecipients: { $gte: count } },
+            { $inc: { totalRecipients: -count } },
+            { session },
+          );
+          if (result.matchedCount !== 1) throw new Error('Publish History recipient count could not be updated.');
+        }
+        await StudentTestAssignmentModel.updateMany(
+          { studentId: { $in: studentIdentifiers } },
+          { $set: { studentName: `${student.studentName || 'Student'} (Deleted)` } },
+          { session },
+        );
+        const deletedUser = await UserModel.deleteOne({ _id: student._id }, { session });
+        if (deletedUser.deletedCount !== 1) throw new Error('Student account changed during deletion.');
+      }, { readConcern: { level: 'local' }, writeConcern: { w: 'majority' } });
+    } finally {
+      await session.endSession();
     }
-    await StudentTestAssignmentModel.deleteMany({ studentId: studentUniqueId, status: 'NOT_STARTED' });
-
-    // For any historical attempts (COMPLETED / INCOMPLETE / IN_PROGRESS), preserve the record for audit integrity
-    // and tag student name with '(Deleted)'
-    await StudentTestAssignmentModel.updateMany(
-      { studentId: studentUniqueId },
-      { $set: { studentName: `${student.studentName || 'Student'} (Deleted)` } }
-    );
 
     return res.json({
       success: true,

@@ -1,0 +1,184 @@
+import '../testRuntime.ts';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import mongoose from 'mongoose';
+import {
+  PublishHistoryModel,
+  PublishHistoryStudentsModel,
+  PublishedTestModel,
+  QuestionGroupModel,
+  QuestionModel,
+  SchoolModel,
+  StudentTestAssignmentModel,
+  UserModel,
+} from '../../database/models.ts';
+import { readFileSync } from 'node:fs';
+import { createPublishHistoryRouter } from './publishHistory.ts';
+
+function replace(target: any, key: string, value: any, restores: Array<() => void>) {
+  const descriptor = Object.getOwnPropertyDescriptor(target, key);
+  Object.defineProperty(target, key, { configurable: true, writable: true, value });
+  restores.push(() => descriptor ? Object.defineProperty(target, key, descriptor) : delete target[key]);
+}
+
+function query<T>(value: T) {
+  const q: any = {
+    session() { return q; },
+    lean: async () => value,
+    sort() { return q; },
+    then(resolve: (value: T) => unknown, reject: (reason: unknown) => unknown) { return Promise.resolve(value).then(resolve, reject); },
+  };
+  return q;
+}
+
+function makeRouter() {
+  return createPublishHistoryRouter({
+    formatDoc: <T = any>(doc: unknown) => doc as T,
+    formatDocs: <T = any>(docs: unknown) => docs as T[],
+  });
+}
+
+function getHandler(router: any, path: string, method: 'get' | 'delete') {
+  const route = router.stack.find((layer: any) => layer.route?.path === path && layer.route.methods[method]);
+  return route.route.stack.at(-1).handle;
+}
+
+async function invoke(handler: any, publishId = 'publish-1') {
+  let status = 200;
+  let body: any;
+  const res = { status(value: number) { status = value; return this; }, json(value: any) { body = value; return this; } };
+  await handler({ params: { publishId } }, res, () => {});
+  return { status, body };
+}
+
+test('Publish History detail preserves API status lists while sourcing them from child documents', async () => {
+  const restores: Array<() => void> = [];
+  const history = {
+    _id: 'history-id', publishId: 'publish-1', publishName: 'Assessment',
+    studentsStatus: [{ studentId: 'stale-embedded', status: 'COMPLETED' }],
+    targets: [], questionsSnapshot: [], questionIds: [], schoolName: 'North',
+  };
+  const assignment = { studentId: 'student-1', status: 'COMPLETED', schoolName: 'North', scoreOutOf100: 90 };
+  const status = { publishId: 'publish-1', studentId: 'student-1', uniqueStudentId: 'student-1', status: 'COMPLETED', scoreOutOf100: 90, schoolName: 'North' };
+  replace(PublishHistoryModel, 'findOne', () => Promise.resolve(history), restores);
+  replace(PublishedTestModel, 'findById', () => ({ lean: async () => null }), restores);
+  replace(StudentTestAssignmentModel, 'find', async () => [assignment], restores);
+  replace(PublishHistoryStudentsModel, 'find', () => query([status]), restores);
+  replace(UserModel, 'find', () => query([]), restores);
+  replace(SchoolModel, 'find', async () => [], restores);
+  replace(QuestionModel, 'find', () => query([]), restores);
+  replace(QuestionGroupModel, 'find', () => query([]), restores);
+  try {
+    const response = await invoke(getHandler(makeRouter(), '/publish-history/:publishId', 'get'));
+    assert.equal(response.status, 200);
+    assert.equal(response.body.studentsStatus[0].studentId, 'student-1');
+    assert.equal(response.body.studentsStatus[0].scoreOutOf100, 90);
+    assert.equal(response.body.completedStudents.length, 1);
+    assert.equal(response.body.studentsStatus.some((row: any) => row.studentId === 'stale-embedded'), false);
+  } finally {
+    restores.reverse().forEach((restore) => restore());
+  }
+});
+
+test('Publish History list keeps summary fields and school counts without reading embedded student arrays', async () => {
+  const restores: Array<() => void> = [];
+  let projection: any;
+  const historyRow = { publishId: 'publish-1', publishName: 'A', totalRecipients: 2, schoolName: 'North' };
+  replace(PublishHistoryModel, 'find', (_filter: any, selected: any) => {
+    projection = selected;
+    return query([historyRow]);
+  }, restores);
+  replace(PublishedTestModel, 'find', () => query([]), restores);
+  replace(StudentTestAssignmentModel, 'aggregate', async () => [{ _id: { publishedTestId: 'publish-1', schoolName: 'North', schoolId: 'school-1' }, count: 2 }], restores);
+  try {
+    const response = await invoke(getHandler(makeRouter(), '/publish-history', 'get'));
+    assert.equal(response.status, 200);
+    assert.deepEqual(response.body[0].schoolCounts, [{ schoolName: 'North', schoolId: 'school-1', count: 2 }]);
+    assert.equal(projection.studentsStatus, 0);
+    assert.equal('studentsStatus' in response.body[0], false);
+  } finally {
+    restores.reverse().forEach((restore) => restore());
+  }
+});
+
+test('Publish History detail explicitly rejects missing and duplicate child status rows', async () => {
+  for (const statuses of [[], [
+    { publishId: 'publish-1', studentId: 'student-1' },
+    { publishId: 'publish-1', studentId: 'student-1' },
+  ]]) {
+    const restores: Array<() => void> = [];
+    replace(PublishHistoryModel, 'findOne', () => Promise.resolve({ _id: 'h', publishId: 'publish-1', studentsStatus: [{ studentId: 'legacy' }] }), restores);
+    replace(PublishedTestModel, 'findById', () => ({ lean: async () => null }), restores);
+    replace(StudentTestAssignmentModel, 'find', async () => [{ studentId: 'student-1', status: 'IN_PROGRESS' }], restores);
+    replace(PublishHistoryStudentsModel, 'find', () => query(statuses), restores);
+    try {
+      const response = await invoke(getHandler(makeRouter(), '/publish-history/:publishId', 'get'));
+      assert.equal(response.status, 409);
+      assert.match(response.body.error, /student status/i);
+    } finally {
+      restores.reverse().forEach((restore) => restore());
+    }
+  }
+});
+
+test('assessment deletion removes children, assignments, history, and publication in one transaction', async () => {
+  const restores: Array<() => void> = [];
+  const calls: string[] = [];
+  const session: any = {
+    async withTransaction(callback: () => Promise<void>) { await callback(); calls.push('commit'); },
+    async endSession() {},
+  };
+  replace(mongoose, 'startSession', async () => session, restores);
+  replace(PublishedTestModel, 'findById', () => ({ session: () => Promise.resolve({ _id: 'publish-1', publishName: 'A' }) }), restores);
+  replace(PublishHistoryModel, 'findOne', () => ({ session: () => Promise.resolve({ publishName: 'A' }) }), restores);
+  replace(PublishHistoryStudentsModel, 'deleteMany', async (_filter: any, options: any) => { assert.equal(options.session, session); calls.push('children'); return { deletedCount: 1 }; }, restores);
+  replace(StudentTestAssignmentModel, 'deleteMany', async (_filter: any, options: any) => { assert.equal(options.session, session); calls.push('assignments'); return { deletedCount: 2 }; }, restores);
+  replace(PublishHistoryModel, 'deleteOne', async (_filter: any, options: any) => { assert.equal(options.session, session); calls.push('history'); return { deletedCount: 1 }; }, restores);
+  replace(PublishedTestModel, 'deleteOne', async (_filter: any, options: any) => { assert.equal(options.session, session); calls.push('published'); return { deletedCount: 1 }; }, restores);
+  try {
+    const response = await invoke(getHandler(makeRouter(), '/publish-history/:publishId', 'delete'));
+    assert.equal(response.status, 200);
+    assert.equal(response.body.deletedAssignmentsCount, 2);
+    assert.deepEqual(calls, ['children', 'assignments', 'history', 'published', 'commit']);
+  } finally {
+    restores.reverse().forEach((restore) => restore());
+  }
+});
+
+test('assessment deletion failure does not report success or commit partial cleanup', async () => {
+  const restores: Array<() => void> = [];
+  let committed = false;
+  const session: any = {
+    async withTransaction(callback: () => Promise<void>) { await callback(); committed = true; },
+    async endSession() {},
+  };
+  replace(mongoose, 'startSession', async () => session, restores);
+  replace(PublishedTestModel, 'findById', () => ({ session: () => Promise.resolve({ _id: 'publish-1' }) }), restores);
+  replace(PublishHistoryModel, 'findOne', () => ({ session: () => Promise.resolve({ publishName: 'A' }) }), restores);
+  replace(PublishHistoryStudentsModel, 'deleteMany', async () => { throw new Error('child cleanup failed'); }, restores);
+  try {
+    const response = await invoke(getHandler(makeRouter(), '/publish-history/:publishId', 'delete'));
+    assert.equal(response.status, 500);
+    assert.equal(committed, false);
+  } finally {
+    restores.reverse().forEach((restore) => restore());
+  }
+});
+
+test('runtime routes no longer read or write the embedded student status array', () => {
+  const routeFiles = [
+    '../routes/publishing.ts',
+    '../routes/studentAssessments.ts',
+    '../routes/reports.ts',
+    '../routes/schoolsStudents.ts',
+  ];
+  for (const relativePath of routeFiles) {
+    const source = readFileSync(new URL(relativePath, import.meta.url), 'utf8');
+    assert.doesNotMatch(source, /(?:history|historyDoc|hDoc|ph)\.studentsStatus|studentsStatus\s*=\s*(?!0\b)/);
+  }
+  const historyRoutes = readFileSync(new URL('./publishHistory.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(historyRoutes, /history(?:Doc)?\.studentsStatus/);
+  const dashboard = readFileSync(new URL('../../src/components/PublishHistorySection.tsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(dashboard, /hist\.studentsStatus/);
+  assert.match(dashboard, /detail\?\.studentsStatus/);
+});

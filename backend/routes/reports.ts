@@ -13,6 +13,7 @@ import { authenticate, requireRole } from '../middleware/auth.ts';
 import { hasAutomaticallyScorableAnswer } from '../services/questionScoring.ts';
 import { serializeStudentQuestion } from '../services/studentQuestionSerializer.ts';
 import type { QuestionAttemptLog, User } from '../types.ts';
+import { updateStudentStatus } from '../services/publishHistoryStudents.ts';
 
 interface ReportsRouteHelpers {
   parseJson1MiB: express.RequestHandler;
@@ -23,6 +24,27 @@ interface ReportsRouteHelpers {
   ) => { page: number; pageSize: number; offset: number } | null;
   escapeRegExp: (value: string) => string;
   formatDocs: <T = any>(docs: unknown) => T[];
+}
+
+export async function persistAssignmentScoreAndStatus(
+  assignment: any,
+  scoreOutOf100: number,
+  startSession: () => Promise<mongoose.ClientSession> = () => mongoose.startSession(),
+  updateStatus: typeof updateStudentStatus = updateStudentStatus,
+): Promise<void> {
+  const session = await startSession();
+  try {
+    await session.withTransaction(async () => {
+      await assignment.save({ session });
+      await updateStatus(
+        { publishId: assignment.publishedTestId, studentId: assignment.studentId },
+        { scoreOutOf100 },
+        session,
+      );
+    }, { readConcern: { level: 'local' }, writeConcern: { w: 'majority' } });
+  } finally {
+    await session.endSession();
+  }
 }
 
 export function createReportsRouter({
@@ -195,7 +217,7 @@ router.get('/reports/students/:studentId', authenticate, async (req: Request, re
     const publishIds = Array.from(new Set(sortedAssignments.map((a) => a.publishedTestId).filter(Boolean)));
     const publishedTests = await PublishedTestModel.find({ _id: { $in: publishIds } }).lean();
     const pubMap = new Map<string, any>(publishedTests.map((pt: any) => [pt._id.toString(), pt]));
-    const publishHistories = await PublishHistoryModel.find({ publishId: { $in: publishIds } }).lean();
+    const publishHistories = await PublishHistoryModel.find({ publishId: { $in: publishIds } }, { studentsStatus: 0 }).lean();
     const histMap = new Map<string, any>(publishHistories.map((ph: any) => [ph.publishId, ph]));
 
     // Fetch only needed questions and groups for this student's attempts
@@ -495,24 +517,7 @@ router.put(
       assignment.wrongCount = wrongCount;
       assignment.scoreOutOf100 = finalScore;
       assignment.markModified('questions');
-      await assignment.save();
-
-      // Synchronize student's score in PublishHistoryModel
-      try {
-        await PublishHistoryModel.updateOne(
-          {
-            publishId: assignment.publishedTestId,
-            'studentsStatus.studentId': assignment.studentId,
-          },
-          {
-            $set: {
-              'studentsStatus.$.scoreOutOf100': finalScore,
-            },
-          }
-        );
-      } catch (hErr: any) {
-        console.error('[PublishHistory Score Sync Error]:', hErr.message);
-      }
+      await persistAssignmentScoreAndStatus(assignment, finalScore);
 
       return res.json({
         success: true,

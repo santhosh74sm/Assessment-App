@@ -10,6 +10,7 @@ import {
   PublishedTestModel,
   StudentTestAssignmentModel,
   PublishHistoryModel,
+  PublishHistoryStudentsModel,
 } from '../../database/models.ts';
 import { authenticate, requireRole } from '../middleware/auth.ts';
 import {
@@ -19,6 +20,8 @@ import {
 import { to12Hour, to24Hour, toISODate } from '../../shared/date-time/format.ts';
 import { istScheduleToUtc } from '../../shared/date-time/schedule.ts';
 import type { Question, QuestionAttemptLog } from '../types.ts';
+import { createStudentStatus, deleteStudentStatus, findStudentStatus, updateStudentStatus } from '../services/publishHistoryStudents.ts';
+import type { CreatePublishHistoryStudentStatusInput } from '../services/publishHistoryStudents.ts';
 
 export interface RawTargetInput {
   schoolId?: unknown;
@@ -39,6 +42,7 @@ export interface TargetStudentLean {
   studentName?: string;
   schoolId?: string;
   schoolName?: string;
+  schoolAdmissionNumber?: string;
   className?: string;
   section?: string;
   username?: string;
@@ -56,6 +60,21 @@ interface PublishingRouteHelpers {
   formatDoc: <T = any>(doc: unknown) => T;
   formatDocs: <T = any>(docs: unknown) => T[];
   canonicalizeRequestValue: (value: unknown) => unknown;
+  createPublishHistoryStudentStatus?: (
+    input: CreatePublishHistoryStudentStatusInput,
+    session?: mongoose.ClientSession,
+  ) => Promise<unknown>;
+}
+
+export function deduplicatePublishCandidates(studentLists: TargetStudentLean[][]): TargetStudentLean[] {
+  const uniqueStudents = new Map<string, TargetStudentLean>();
+  for (const studentList of studentLists) {
+    for (const student of studentList) {
+      const key = String(student.uniqueStudentId || student._id || '').trim();
+      if (key && !uniqueStudents.has(key)) uniqueStudents.set(key, student);
+    }
+  }
+  return Array.from(uniqueStudents.values());
 }
 
 export function createPublishingRouter({
@@ -66,6 +85,7 @@ export function createPublishingRouter({
   formatDoc,
   formatDocs,
   canonicalizeRequestValue,
+  createPublishHistoryStudentStatus = createStudentStatus,
 }: PublishingRouteHelpers) {
   const router = express.Router();
 // ==========================================
@@ -659,6 +679,7 @@ router.post('/publish', authenticate, requireRole('super_admin'), parseJson5MiB,
         // Repair a prior failed attempt by removing only records tied to this request before retrying.
         try {
           await StudentTestAssignmentModel.deleteMany({ publishedTestId: String(previousRequest._id) });
+          await PublishHistoryStudentsModel.deleteMany({ publishId: String(previousRequest._id) });
           await PublishHistoryModel.deleteOne({ publishId: String(previousRequest._id) });
           await PublishedTestModel.deleteOne({ _id: previousRequest._id, publishState: 'FAILED' });
           console.log(`[Publish Repair] Cleaned up prior failed attempt ${previousRequest._id} for safe retry.`);
@@ -671,7 +692,7 @@ router.post('/publish', authenticate, requireRole('super_admin'), parseJson5MiB,
           return res.status(409).json({ error: 'This Idempotency-Key was already used for a different publication request.' });
         }
         if (previousRequest.publishState === 'COMPLETE') {
-          const history = await PublishHistoryModel.findOne({ publishId: String(previousRequest._id) });
+          const history = await PublishHistoryModel.findOne({ publishId: String(previousRequest._id) }, { _id: 1 });
           const assignmentCount = await StudentTestAssignmentModel.countDocuments({ publishedTestId: String(previousRequest._id) });
           return res.status(200).json({
             message: `Assessment '${previousRequest.publishName}' was already published for this request.`,
@@ -736,18 +757,8 @@ router.post('/publish', authenticate, requireRole('super_admin'), parseJson5MiB,
 
     const schoolMap = new Map<string, any>(schools.map((s: any) => [s._id.toString(), s]));
 
-    // Deduplicate candidate students across all targets using uniqueStudentId / _id
-    const uniqueStudentsMap = new Map<string, any>();
-    for (const studentList of validation.targetStudentsMap!) {
-      for (const student of studentList) {
-        const key = String(student.uniqueStudentId || student._id).trim();
-        if (!uniqueStudentsMap.has(key)) {
-          uniqueStudentsMap.set(key, student);
-        }
-      }
-    }
-
-    const candidateStudents = Array.from(uniqueStudentsMap.values());
+    // Deduplicate candidate students across all targets using uniqueStudentId / _id.
+    const candidateStudents = deduplicatePublishCandidates(validation.targetStudentsMap!);
     if (candidateStudents.length === 0) {
       return res.status(400).json({ error: 'No students found matching the selected target criteria across all targets.' });
     }
@@ -860,7 +871,7 @@ router.post('/publish', authenticate, requireRole('super_admin'), parseJson5MiB,
       questionSelectionPlans.push(studentQuestionList.map((q) => q.id));
     }
 
-    // Build full assignment documents only for the active insertion batch.
+    // Build assignment documents only for the active insertion batch.
     const ASSIGNMENT_BATCH_SIZE = 100;
     const buildAssignmentBatch = (startIndex: number) => {
       const assignments: any[] = [];
@@ -900,7 +911,7 @@ router.post('/publish', authenticate, requireRole('super_admin'), parseJson5MiB,
           images: q.images || [],
           imageLayout: q.imageLayout || 'auto',
         }));
-        const stSchool = schoolMap.get(student.schoolId);
+        const stSchool = schoolMap.get(student.schoolId || '');
 
         assignments.push({
           publishedTestId,
@@ -925,31 +936,27 @@ router.post('/publish', authenticate, requireRole('super_admin'), parseJson5MiB,
       return assignments;
     };
 
-    // Multi-Document Transaction Execution & Fallback Strategy:
-    // When supported by MongoDB deployment (ReplicaSet / Atlas), groups PublishedTest,
-    // StudentTestAssignment, and PublishHistory writes atomically.
-    // If transactions are unsupported or disabled, falls back to resilient non-transactional
-    // writes with logged compensatory cleanup and recoverable failure state.
+    // Publication requires a multi-document transaction: the publication, assignments,
+    // history parent, and child statuses must all commit or abort together.
     const isTxDisabled =
       process.env.DISABLE_MONGO_TRANSACTIONS === 'true' ||
       ((process.env.NODE_ENV === 'test' || process.env.APP_ENV === 'test') &&
         req.get('X-Test-Disable-Transactions') === 'true');
 
-    let useTransaction = !isTxDisabled;
-    let session: mongoose.ClientSession | null = null;
-
-    if (useTransaction) {
-      try {
-        session = await mongoose.startSession();
-      } catch (sessErr: any) {
-        console.warn(`[Publish] Unable to start MongoDB session (${sessErr?.message || sessErr}). Falling back to non-transactional writes.`);
-        session = null;
-        useTransaction = false;
-      }
+    if (isTxDisabled) {
+      return res.status(503).json({ error: 'Publishing requires MongoDB multi-document transaction support.' });
     }
 
-    const executePublishWrites = async (activeSession: mongoose.ClientSession | null) => {
-      const sessionOptions = activeSession ? { session: activeSession } : undefined;
+    let session: mongoose.ClientSession;
+    try {
+      session = await mongoose.startSession();
+    } catch (sessErr: any) {
+      console.error(`[Publish] Unable to start required MongoDB transaction session: ${sessErr?.message || sessErr}`);
+      return res.status(503).json({ error: 'Publishing is temporarily unavailable because transaction support could not be started.' });
+    }
+
+    const executePublishWrites = async (activeSession: mongoose.ClientSession) => {
+      const sessionOptions = { session: activeSession };
 
       // 1. Create Published Test Record with targets array (fresh instance per attempt)
       const pubDoc = new PublishedTestModel({
@@ -995,14 +1002,18 @@ router.post('/publish', authenticate, requireRole('super_admin'), parseJson5MiB,
       }
 
       // 2. Insert student assignments into MongoDB
+      const createdAssignments: any[] = [];
       for (let startIndex = 0; startIndex < candidateStudents.length; startIndex += ASSIGNMENT_BATCH_SIZE) {
         // Each retry builds fresh documents from the stable question plan, so retain only this batch.
         const assignmentsToInsert = buildAssignmentBatch(startIndex);
-        if (activeSession) {
-          await StudentTestAssignmentModel.insertMany(assignmentsToInsert, { session: activeSession, ordered: true });
-        } else {
-          await StudentTestAssignmentModel.insertMany(assignmentsToInsert, { ordered: true });
+        const insertedAssignments = await StudentTestAssignmentModel.insertMany(assignmentsToInsert, {
+          session: activeSession,
+          ordered: true,
+        });
+        if (!Array.isArray(insertedAssignments) || insertedAssignments.length !== assignmentsToInsert.length) {
+          throw new Error(`Expected ${assignmentsToInsert.length} student assignments to be inserted; received ${insertedAssignments?.length ?? 0}.`);
         }
+        createdAssignments.push(...insertedAssignments);
       }
 
       // Controlled failure injection for history (active strictly in test environment)
@@ -1041,21 +1052,34 @@ router.post('/publish', authenticate, requireRole('super_admin'), parseJson5MiB,
         status: 'ACTIVE',
         isPaused: false,
         publishedAt: new Date(),
-        studentsStatus: candidateStudents.map((s) => ({
-          studentId: s.uniqueStudentId!,
-          uniqueStudentId: s.uniqueStudentId!,
-          studentName: s.studentName!,
-          schoolAdmissionNumber: s.schoolAdmissionNumber || '',
-          schoolId: s.schoolId || '',
-          schoolName: (schoolMap.get(s.schoolId)?.name) || s.schoolName || '',
-          className: s.className!,
-          section: s.section!,
-          status: 'NOT_STARTED',
-        })),
       });
       await histDoc.save(sessionOptions);
 
-      // 4. Mark publication completion state atomically before commit
+      // 4. Create one child status only for each assignment confirmed as inserted.
+      const candidateByStudentId = new Map<string, TargetStudentLean>(
+        candidateStudents.map((student) => [String(student.uniqueStudentId || student._id || '').trim(), student]),
+      );
+      for (const assignment of createdAssignments) {
+        const student = candidateByStudentId.get(String(assignment.studentId || '').trim());
+        if (!assignment.studentId || !student) {
+          throw new Error('An inserted student assignment has no matching target student identity.');
+        }
+        await createPublishHistoryStudentStatus({
+          publishHistoryId: histDoc._id,
+          publishId: publishedTestId,
+          studentId: assignment.studentId,
+          ...(student.uniqueStudentId ? { uniqueStudentId: student.uniqueStudentId } : {}),
+          studentName: assignment.studentName,
+          schoolAdmissionNumber: assignment.schoolAdmissionNumber,
+          schoolId: assignment.schoolId,
+          schoolName: assignment.schoolName,
+          className: assignment.className,
+          section: assignment.section,
+          status: assignment.status,
+        }, activeSession);
+      }
+
+      // 5. Mark publication completion state atomically after every status row is created.
       pubDoc.publishState = 'COMPLETE';
       await pubDoc.save(sessionOptions);
 
@@ -1069,7 +1093,7 @@ router.post('/publish', authenticate, requireRole('super_admin'), parseJson5MiB,
     let txSuccess = false;
 
     try {
-      if (useTransaction && session) {
+      if (session) {
         while (attempt < MAX_TX_RETRIES && !txSuccess) {
           attempt++;
           try {
@@ -1107,9 +1131,8 @@ router.post('/publish', authenticate, requireRole('super_admin'), parseJson5MiB,
                 txErr.message.includes('Transaction numbers are only allowed on a replica set member or mongos'));
 
             if (isTxUnsupported) {
-              console.warn('[Publish] Multi-document transactions unsupported by current MongoDB deployment topology. Falling back to non-transactional mode with compensatory cleanup.');
-              useTransaction = false;
-              break;
+              console.error('[Publish] Multi-document transactions are required; refusing a non-transactional publication write.');
+              throw txErr;
             }
 
             // Duplicate key conflict (code 11000): another request already committed or holds the key; do not retry blindly
@@ -1135,73 +1158,17 @@ router.post('/publish', authenticate, requireRole('super_admin'), parseJson5MiB,
         }
       }
 
-      // Non-transactional fallback (when transactions are unsupported or disabled)
-      if (!txSuccess) {
-        try {
-          const result = await executePublishWrites(null);
-          newPublish = result.pubDoc;
-          historyRecord = result.histDoc;
-        } catch (directErr: any) {
-          console.error(`[Publish Non-Tx Error] Publishing writes failed for publishedTestId: ${publishedTestId}: ${directErr?.message || directErr}`);
-
-          let assignmentsDeleted = false;
-          let historyDeleted = false;
-          let pubTestCleaned = false;
-
-          // 1. Compensatory cleanup: Delete partial assignments
-          try {
-            if ((process.env.NODE_ENV === 'test' || process.env.APP_ENV === 'test') && req.get('X-Test-Fail-At') === 'cleanup_assignments') {
-              throw new Error('[Test Injection] Controlled compensatory cleanup failure');
-            }
-            const delRes = await StudentTestAssignmentModel.deleteMany({ publishedTestId });
-            assignmentsDeleted = true;
-            console.log(`[Publish Cleanup] Cleaned up ${delRes.deletedCount || 0} student assignments for ${publishedTestId}`);
-          } catch (cleanAssignErr: any) {
-            console.error(`[Publish Cleanup Error] Failed to delete partial assignments for publishedTestId: ${publishedTestId}: ${cleanAssignErr?.message || cleanAssignErr}`);
-          }
-
-          // 2. Compensatory cleanup: Delete partial history
-          try {
-            await PublishHistoryModel.deleteOne({ publishId: publishedTestId });
-            historyDeleted = true;
-          } catch (cleanHistErr: any) {
-            console.error(`[Publish Cleanup Error] Failed to delete partial history for publishedTestId: ${publishedTestId}: ${cleanHistErr?.message || cleanHistErr}`);
-          }
-
-          // 3. Compensatory cleanup: Delete incomplete PublishedTest record only if safe
-          if (assignmentsDeleted && historyDeleted) {
-            try {
-              await PublishedTestModel.deleteOne({ _id: newPublishId, publishState: { $ne: 'COMPLETE' } });
-              pubTestCleaned = true;
-              console.log(`[Publish Cleanup] Removed incomplete PublishedTest record ${publishedTestId}`);
-            } catch (cleanPubErr: any) {
-              console.error(`[Publish Cleanup Error] Failed to remove incomplete PublishedTest record ${publishedTestId}: ${cleanPubErr?.message || cleanPubErr}`);
-            }
-          }
-
-          // If cleanup could not fully remove incomplete records, record FAILED state with failure details for recovery
-          if (!pubTestCleaned) {
-            try {
-              await PublishedTestModel.updateOne(
-                { _id: newPublishId, publishState: { $ne: 'COMPLETE' } },
-                {
-                  $set: {
-                    publishState: 'FAILED',
-                    failureReason: String(directErr?.message || 'Publishing failed before completion'),
-                    failedAt: new Date(),
-                  },
-                }
-              );
-              console.warn(`[Publish Recovery] Marked publishedTestId ${publishedTestId} as 'FAILED' with failureReason for future repair.`);
-            } catch (markFailedErr: any) {
-              console.error(`[Publish Recovery Error] Failed to mark PublishedTest as FAILED for ${publishedTestId}: ${markFailedErr?.message || markFailedErr}`);
-            }
-          }
-
-          throw directErr;
-        }
-      }
+      if (!txSuccess) throw new Error('Publication transaction did not commit.');
     } catch (writeError: any) {
+      const transactionsUnsupported =
+        writeError?.code === 20 ||
+        writeError?.codeName === 'IllegalOperation' ||
+        (typeof writeError?.message === 'string' &&
+          writeError.message.includes('Transaction numbers are only allowed on a replica set member or mongos'));
+      if (transactionsUnsupported) {
+        return res.status(503).json({ error: 'Publishing requires MongoDB multi-document transaction support.' });
+      }
+
       const isDupKey = writeError?.code === 11000;
       const isConflict = writeError?.code === 112 || writeError?.hasErrorLabel?.('TransientTransactionError');
 
@@ -1223,7 +1190,7 @@ router.post('/publish', authenticate, requireRole('super_admin'), parseJson5MiB,
             return res.status(409).json({ error: 'This Idempotency-Key was already used for a different publication request.' });
           }
           if (racedRequest.publishState === 'COMPLETE') {
-            const history = await PublishHistoryModel.findOne({ publishId: String(racedRequest._id) });
+            const history = await PublishHistoryModel.findOne({ publishId: String(racedRequest._id) }, { _id: 1 });
             const assignmentCount = await StudentTestAssignmentModel.countDocuments({ publishedTestId: String(racedRequest._id) });
             return res.status(200).json({
               message: `Assessment '${racedRequest.publishName}' was already published for this request.`,
@@ -1285,7 +1252,7 @@ router.get('/published-tests/:publishId', authenticate, requireRole('super_admin
     if (!pubTest) {
       return res.status(404).json({ error: 'Published test not found' });
     }
-    const history = await PublishHistoryModel.findOne({ publishId });
+    const history = await PublishHistoryModel.findOne({ publishId }, { _id: 1 });
     const doc = formatDoc(pubTest);
     return res.json({
       ...doc,
@@ -1348,8 +1315,11 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response) => {
       startDate: 1, startTime: 1, endDate: 1, endTime: 1, schoolId: 1, schoolName: 1,
       schoolIds: 1, schoolNames: 1, classes: 1, sections: 1, targets: 1, totalRecipients: 1,
       assignedQuestionsCount: 1, questionIds: 1, questionsSnapshot: 1, randomCount: 1,
-      completedCount: 1, incompleteCount: 1, studentsStatus: 1,
+      completedCount: 1, incompleteCount: 1,
     }).session(session!);
+    if (!historyDoc) {
+      return res.status(409).json({ error: 'Publish History is required before this assessment can be updated.' });
+    }
 
     const targetList = Array.isArray(targets) && targets.length > 0 ? targets : target ? [target] : [];
 
@@ -1511,14 +1481,22 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response) => {
       if (student.id) targetStudentIdSet.add(String(student.id).trim());
     }
 
-    // Remove only stale, not-started assignments without loading every assignment document or ID.
-    await StudentTestAssignmentModel.deleteMany({
+    // Remove only stale, not-started assignments and their child statuses together.
+    const staleAssignmentFilter = {
       $and: [
         { $or: [{ publishedTestId: publishId }, { publishedTestId: pubTest._id ? pubTest._id.toString() : publishId }] },
         { status: 'NOT_STARTED' },
         { studentId: { $nin: Array.from(targetStudentIdSet) } },
       ],
-    }, { session });
+    };
+    const staleAssignments = await StudentTestAssignmentModel.find(staleAssignmentFilter).session(session!).lean();
+    for (const staleAssignment of staleAssignments) {
+      await deleteStudentStatus({ publishId: staleAssignment.publishedTestId, studentId: staleAssignment.studentId }, session);
+    }
+    const staleDeleteResult = await StudentTestAssignmentModel.deleteMany(staleAssignmentFilter, { session });
+    if ((staleDeleteResult.deletedCount || 0) !== staleAssignments.length) {
+      throw new Error('Stale student assignments changed during assessment update.');
+    }
     targetStudentIdSet.clear();
 
     // Process candidate students and their relevant history in bounded batches.
@@ -1703,11 +1681,47 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response) => {
             existing.totalQuestions = questionLogs.length;
           }
           await existing.save({ session });
+          await updateStudentStatus(
+            { publishId, studentId: existing.studentId },
+            {
+              studentName: existing.studentName,
+              schoolAdmissionNumber: existing.schoolAdmissionNumber,
+              schoolId: existing.schoolId,
+              schoolName: existing.schoolName,
+              className: existing.className,
+              section: existing.section,
+              status: existing.status,
+            },
+            session,
+          );
+        } else {
+          await findStudentStatus({ publishId, studentId: existing.studentId }, session);
         }
       }
       }
       if (assignmentBatch.length > 0) {
-        await StudentTestAssignmentModel.insertMany(assignmentBatch, { session, ordered: true });
+        const insertedAssignments = await StudentTestAssignmentModel.insertMany(assignmentBatch, { session, ordered: true });
+        if (insertedAssignments.length !== assignmentBatch.length) {
+          throw new Error('Not all student assignments were created during assessment update.');
+        }
+        for (const assignment of insertedAssignments) {
+          const student = studentBatch.find((candidate) =>
+            String(candidate.uniqueStudentId || candidate.username || candidate._id?.toString()).trim() === assignment.studentId
+          );
+          await createStudentStatus({
+            publishHistoryId: historyDoc._id,
+            publishId,
+            studentId: assignment.studentId,
+            ...(student?.uniqueStudentId ? { uniqueStudentId: student.uniqueStudentId } : {}),
+            studentName: assignment.studentName,
+            schoolAdmissionNumber: assignment.schoolAdmissionNumber,
+            schoolId: assignment.schoolId,
+            schoolName: assignment.schoolName,
+            className: assignment.className,
+            section: assignment.section,
+            status: assignment.status,
+          }, session);
+        }
       }
     }
 
@@ -1718,11 +1732,6 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response) => {
       studentId: 1, studentName: 1, schoolAdmissionNumber: 1, schoolId: 1, schoolName: 1,
       className: 1, section: 1, status: 1, scoreOutOf100: 1, exitType: 1,
     }).session(session!).lean().cursor({ batchSize: 100 });
-    const prevStatusMap = new Map<string, any>(
-      (historyDoc?.studentsStatus || []).map((s: any) => [s.studentId || s.uniqueStudentId, s])
-    );
-    if (historyDoc) historyDoc.studentsStatus = [];
-    const updatedStudentsStatus: any[] = [];
     let totalAssignments = 0;
     let currentCompleted = 0;
     let currentIncomplete = 0;
@@ -1730,25 +1739,6 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response) => {
       totalAssignments++;
       if (a.status === 'COMPLETED') currentCompleted++;
       if (a.status === 'INCOMPLETE' || a.status === 'LOCKED_INCOMPLETE') currentIncomplete++;
-      if (historyDoc) {
-        const prev = prevStatusMap.get(a.studentId);
-        prevStatusMap.delete(a.studentId);
-        updatedStudentsStatus.push({
-          studentId: a.studentId,
-          uniqueStudentId: a.studentId,
-          studentName: a.studentName || prev?.studentName || '',
-          schoolAdmissionNumber: a.schoolAdmissionNumber || prev?.schoolAdmissionNumber || '',
-          schoolId: a.schoolId || prev?.schoolId || '',
-          schoolName: a.schoolName || prev?.schoolName || '',
-          className: a.className || prev?.className || '',
-          section: a.section || prev?.section || '',
-          status: a.status,
-          scoreOutOf100: a.scoreOutOf100 || 0,
-          exitType: a.exitType || null,
-          completionDate: prev?.completionDate,
-          completionTime: prev?.completionTime,
-        });
-      }
     }
 
     // Update PublishHistory record with latest update timestamp and updated recipient list
@@ -1776,14 +1766,6 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response) => {
       historyDoc.completedCount = currentCompleted;
       historyDoc.incompleteCount = currentIncomplete;
 
-      // Remaining entries represent historical attempts not present in current assignments.
-      for (const [sId, prev] of prevStatusMap.entries()) {
-        if (prev.status && prev.status !== 'NOT_STARTED') {
-          updatedStudentsStatus.push(prev);
-        }
-      }
-
-      historyDoc.studentsStatus = updatedStudentsStatus;
       await historyDoc.save({ session });
     }
 

@@ -107,6 +107,27 @@ export interface PublishHistoryRecord {
   }[];
 }
 
+/** Persisted student status row for a Publish History record. */
+export interface PublishHistoryStudentStatus {
+  publishHistoryId: string;
+  publishId: string;
+  studentId: string;
+  uniqueStudentId?: string;
+  studentName?: string;
+  schoolAdmissionNumber?: string;
+  schoolId?: string;
+  schoolName?: string;
+  className?: string;
+  section?: string;
+  status?: string;
+  scoreOutOf100?: number;
+  exitType?: string | null;
+  completionDate?: string;
+  completionTime?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface AssessmentTemplate {
   id: string;
   name: string;
