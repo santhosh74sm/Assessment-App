@@ -5,6 +5,7 @@ import mongoose from 'mongoose';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { UserModel } from '../../database/models.ts';
+import { internalHttpError } from '../errors/httpError.ts';
 import { bootstrapFirstSuperAdmin, FirstAdminBootstrapError } from '../services/firstAdminBootstrap.ts';
 import {
   generateAccessToken,
@@ -48,7 +49,7 @@ export function createAuthenticationRouter({
 // ==========================================
 
 // Check if system has any users
-router.get('/auth/setup-status', async (_req: Request, res: Response) => {
+router.get('/auth/setup-status', async (_req: Request, res: Response, next: express.NextFunction) => {
   try {
     if (mongoose.connection.readyState !== 1) {
       return res.json({ hasUsers: true, isConnected: false, totalUsers: 0 });
@@ -56,7 +57,7 @@ router.get('/auth/setup-status', async (_req: Request, res: Response) => {
     const usersCount = await UserModel.countDocuments();
     return res.json({ hasUsers: usersCount > 0, totalUsers: usersCount, isConnected: true });
   } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to check setup status' });
+    return next(internalHttpError('Failed to check setup status', 'SETUP_STATUS_FAILED', err));
   }
 });
 
@@ -71,7 +72,7 @@ function shouldEnforceSecureCookie(req: Request): boolean {
 }
 
 // Setup First Super Admin (Only allowed when database has 0 users)
-router.post('/auth/setup-first-admin', firstAdminSetupRateLimiter, parseJson1MiB, async (req: Request, res: Response) => {
+router.post('/auth/setup-first-admin', firstAdminSetupRateLimiter, parseJson1MiB, async (req: Request, res: Response, next: express.NextFunction) => {
   if (mongoose.connection.readyState !== 1) {
     return res.status(503).json({
       error: 'Database service is temporarily unavailable. Cannot initialize administrator account.',
@@ -144,7 +145,7 @@ router.post('/auth/setup-first-admin', firstAdminSetupRateLimiter, parseJson1MiB
     if (err instanceof AuthSessionStoreUnavailableError) {
       return res.status(503).json({ error: 'Authentication session service is temporarily unavailable. Please try again shortly.' });
     }
-    return res.status(500).json({ error: 'Unable to create administrator account. Please try again.' });
+    return next(internalHttpError('Unable to create administrator account. Please try again.', 'ADMIN_SETUP_FAILED', err));
   }
 });
 
@@ -152,7 +153,7 @@ router.post('/auth/setup-first-admin', firstAdminSetupRateLimiter, parseJson1MiB
 // SEC-HIGH-04: Rate limiting on login attempts
 // SEC-HIGH-02: Safe regex escaping to prevent ReDoS
 // SEC-INFO-01: Removed /tmp/auth.log credential logging
-router.post('/auth/login', loginRateLimiter, parseJson1MiB, async (req: Request, res: Response) => {
+router.post('/auth/login', loginRateLimiter, parseJson1MiB, async (req: Request, res: Response, next: express.NextFunction) => {
   if (mongoose.connection.readyState !== 1) {
     return res.status(503).json({
       error: 'Authentication service is temporarily unavailable. Database connection is not ready. Please try again shortly.',
@@ -198,8 +199,7 @@ router.post('/auth/login', loginRateLimiter, parseJson1MiB, async (req: Request,
         isMatch = await bcrypt.compare(password.trim(), user.passwordHash);
       }
     } catch (bcryptErr: any) {
-      console.warn('[Auth] Error during password comparison, rejecting safely:', bcryptErr?.message || 'Comparison error');
-      isMatch = false;
+      return next(internalHttpError('Authentication could not be completed.', 'PASSWORD_VERIFY_FAILED', bcryptErr));
     }
 
     if (!isMatch) {
@@ -266,20 +266,18 @@ router.post('/auth/login', loginRateLimiter, parseJson1MiB, async (req: Request,
          err.message.includes('ECONNREFUSED') ||
          err.message.includes('ETIMEDOUT')))
     ) {
-      console.warn('[Auth Login] Database unavailable during login query:', err.message);
       return res.status(503).json({
         error: 'Authentication service is temporarily unavailable. Database connection is not ready. Please try again shortly.',
         isConnected: false,
       });
     }
 
-    console.error('[Auth Login Error]:', err.message || err);
-    return res.status(500).json({ error: 'Username or password is incorrect.' });
+    return next(internalHttpError('Username or password is incorrect.', 'AUTH_LOGIN_FAILED', err));
   }
 });
 
 // SEC-05: Refresh Access Token & Rotate Refresh Token with Replay Protection
-router.post('/auth/refresh', refreshRateLimiter, parseJson1MiB, async (req: Request, res: Response) => {
+router.post('/auth/refresh', refreshRateLimiter, parseJson1MiB, async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     if (!req.cookies) {
       req.cookies = parseCookies(req.headers.cookie);
@@ -351,7 +349,7 @@ router.post('/auth/refresh', refreshRateLimiter, parseJson1MiB, async (req: Requ
       expiresAt: nextRefresh.expiresAt,
     });
     if (!rotationSucceeded) {
-      console.warn(`[Security Alert] Replayed or revoked refresh token detected for user: ${decoded.username} (${decoded.userId}).`);
+      console.warn(JSON.stringify({ timestamp: new Date().toISOString(), event: 'refresh_token_replay_detected', requestId: (req as Request & { requestId?: string }).requestId }));
       return res.status(401).json({ error: 'Refresh token has already been used or revoked. Please sign in again.' });
     }
 
@@ -379,7 +377,6 @@ router.post('/auth/refresh', refreshRateLimiter, parseJson1MiB, async (req: Requ
       },
     });
   } catch (err: any) {
-    console.error('[Auth Refresh Error]:', err.message || err);
     if (err instanceof AuthSessionStoreUnavailableError) {
       return res.status(503).json({
         error: 'Authentication session service is temporarily unavailable. Please try again shortly.',
@@ -387,12 +384,12 @@ router.post('/auth/refresh', refreshRateLimiter, parseJson1MiB, async (req: Requ
       });
     }
     clearAuthCookies(res);
-    return res.status(500).json({ error: 'Failed to refresh authentication session.' });
+    return next(internalHttpError('Failed to refresh authentication session.', 'AUTH_REFRESH_FAILED', err));
   }
 });
 
 // SEC-MED-04 & SEC-05: User Logout & Token Revocation
-router.post('/auth/logout', authenticate, async (req: Request, res: Response) => {
+router.post('/auth/logout', authenticate, async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const refreshToken = req.cookies?.[AUTH_COOKIE_NAMES.REFRESH_TOKEN];
     if (refreshToken) {
@@ -407,18 +404,17 @@ router.post('/auth/logout', authenticate, async (req: Request, res: Response) =>
     clearAuthCookies(res);
     return res.json({ success: true, message: 'Logged out successfully' });
   } catch (err: any) {
-    console.error('[Auth Logout Error]:', err.message || err);
     if (err instanceof AuthSessionStoreUnavailableError) {
       return res.status(503).json({ error: 'Unable to confirm logout. Please try again shortly.', code: 'AUTH_SESSION_UNAVAILABLE' });
     }
-    return res.status(500).json({ error: 'Failed to process logout' });
+    return next(internalHttpError('Failed to process logout', 'AUTH_LOGOUT_FAILED', err));
   }
 });
 
 // Password Reset Request (Students and Admins)
 // SEC-HIGH-04: Rate limiting on forgot-password
 // SEC-HIGH-02: Safe regex escaping to prevent ReDoS
-router.post('/auth/forgot-password', forgotPasswordRateLimiter, parseJson1MiB, async (req: Request, res: Response) => {
+router.post('/auth/forgot-password', forgotPasswordRateLimiter, parseJson1MiB, async (req: Request, res: Response, next: express.NextFunction) => {
   if (mongoose.connection.readyState !== 1) {
     return res.status(503).json({
       error: 'Password reset service is temporarily unavailable. Database connection is not ready.',
@@ -461,15 +457,12 @@ router.post('/auth/forgot-password', forgotPasswordRateLimiter, parseJson1MiB, a
         'Please contact your Super Admin. The Super Admin will provide you with a temporary password. Use the temporary password to log in and create a new password.',
     });
   } catch (err: any) {
-    console.error('[Auth Forgot Password Error]:', err.message || err);
-    return res.status(500).json({
-      error: 'Unable to process reset request. Please try again.',
-    });
+    return next(internalHttpError('Unable to process reset request. Please try again.', 'PASSWORD_RESET_FAILED', err));
   }
 });
 
 // Force Password Change (Mandatory on first login or after password reset)
-router.post('/auth/change-password', authenticate, parseJson1MiB, async (req: Request, res: Response) => {
+router.post('/auth/change-password', authenticate, parseJson1MiB, async (req: Request, res: Response, next: express.NextFunction) => {
   if (mongoose.connection.readyState !== 1) {
     return res.status(503).json({
       error: 'Password change service is temporarily unavailable. Database connection is not ready.',
@@ -538,12 +531,12 @@ router.post('/auth/change-password', authenticate, parseJson1MiB, async (req: Re
     if (err instanceof AuthSessionStoreUnavailableError) {
       return res.status(503).json({ error: 'Authentication session service is temporarily unavailable. Please sign in again shortly.' });
     }
-    return res.status(500).json({ error: 'Unable to update password. Please try again.' });
+    return next(internalHttpError('Unable to update password. Please try again.', 'PASSWORD_CHANGE_FAILED', err));
   }
 });
 
 // Get Current User Profile
-router.get('/auth/me', authenticate, async (req: Request, res: Response) => {
+router.get('/auth/me', authenticate, async (req: Request, res: Response, next: express.NextFunction) => {
   if (mongoose.connection.readyState !== 1) {
     return res.status(503).json({
       error: 'Database service is temporarily unavailable. Please try again shortly.',
@@ -584,7 +577,7 @@ router.get('/auth/me', authenticate, async (req: Request, res: Response) => {
       token: req.token,
     });
   } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to get user profile' });
+    return next(internalHttpError('Failed to get user profile', 'AUTH_PROFILE_FAILED', err));
   }
 });
   return router;

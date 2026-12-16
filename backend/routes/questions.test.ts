@@ -4,6 +4,7 @@ import test from 'node:test';
 import { QuestionGroupModel, QuestionModel } from '../../database/models.ts';
 import { authenticate } from '../middleware/auth.ts';
 import { createQuestionsRouter } from './questions.ts';
+import { errorHandler } from '../middleware/errorHandler.ts';
 
 function createRouter() {
   const pass = (_req: any, _res: any, next: () => void) => next();
@@ -220,5 +221,43 @@ test('/questions uses page 1 and limit 50 by default', async () => {
   } finally {
     (QuestionModel as any).find = originalFind;
     (QuestionModel as any).countDocuments = originalCountDocuments;
+  }
+});
+
+test('/question-groups forwards unexpected failures with a safe centralized response', async () => {
+  const originalFind = QuestionGroupModel.find;
+  const originalLog = console.error;
+  const logs: string[] = [];
+  try {
+    (QuestionGroupModel as any).find = () => { throw new Error('mongodb://user:secret@private-host student personal data'); };
+    console.error = (value?: any) => { logs.push(String(value)); };
+    const router = createRouter();
+    const routeLayer = (router as any).stack.find((layer: any) =>
+      layer.route?.path === '/question-groups' && layer.route.methods.get
+    );
+    const response: any = {
+      statusCode: 200,
+      headersSent: false,
+      status(status: number) { this.statusCode = status; return this; },
+      json(body: unknown) { this.body = body; return this; },
+    };
+    const request: any = {
+      user: { role: 'super_admin' }, method: 'GET', path: '/api/question-groups',
+      baseUrl: '/api', route: { path: '/question-groups' }, requestId: 'question-test-123',
+    };
+    await routeLayer.route.stack.at(-1).handle(request, response, (error?: unknown) => {
+      if (error) errorHandler(error, request, response, () => {});
+    });
+    assert.equal(response.statusCode, 500);
+    assert.equal(response.body.error, 'Failed to fetch question groups');
+    assert.equal(response.body.code, 'QUESTION_GROUP_LIST_FAILED');
+    assert.equal(response.body.requestId, 'question-test-123');
+    assert.equal(JSON.stringify(response.body).includes('secret'), false);
+    assert.equal(logs.length, 1);
+    assert.equal(logs[0].includes('private-host'), false);
+    assert.equal(logs[0].includes('personal data'), false);
+  } finally {
+    console.error = originalLog;
+    (QuestionGroupModel as any).find = originalFind;
   }
 });

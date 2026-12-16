@@ -29,7 +29,6 @@ import {
   refreshRateLimiter,
   rejectStudentRole,
   requireStudentRole,
-  routeErrorHandler,
 } from './support.ts';
 
 const router = express.Router();
@@ -75,7 +74,5 @@ router.use(createReportsRouter({ parseJson1MiB, parseStudentListPagination, esca
 // 12. ASSESSMENT TEMPLATES
 // ==========================================
 router.use(createAssessmentTemplateRouter({ parseJson2MiB, formatDoc, formatDocs, escapeRegExp }));
-
-router.use(routeErrorHandler);
 
 export default router;

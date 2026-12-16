@@ -14,6 +14,7 @@ import {
   UserModel,
 } from '../../database/models.ts';
 import { createPublishingRouter, deduplicatePublishCandidates } from './publishing.ts';
+import { errorHandler } from '../middleware/errorHandler.ts';
 
 type MockState = {
   publishedTests: any[];
@@ -197,11 +198,11 @@ function createPublishHarness(options: {
   const invoke = async (headers: Record<string, string> = {}) => {
     let status = 200;
     let body: any;
-    const response = {
+    const response: any = {
       status(value: number) { status = value; return this; },
       json(value: any) { body = value; return this; },
     };
-    const request = {
+    const request: any = {
       body: {
         ...requestBody,
       },
@@ -210,8 +211,10 @@ function createPublishHarness(options: {
         if (name === 'Idempotency-Key') return headers['Idempotency-Key'] || 'idempotency-1';
         return headers[name] || '';
       },
+      method: 'POST', path: '/api/publish', baseUrl: '/api', route: { path: '/publish' }, requestId: 'publish-test-123',
     };
-    await handler(request, response, () => {});
+    response.headersSent = false;
+    await handler(request, response, (error?: unknown) => { if (error) errorHandler(error, request, response as any, () => {}); });
     return { status, body };
   };
 
@@ -259,6 +262,8 @@ test('child status creation failure aborts the complete publication transaction'
   try {
     const response = await harness.invoke();
     assert.equal(response.status, 500);
+    assert.equal(response.body.code, 'PUBLISH_WRITE_FAILED');
+    assert.match(response.body.error, /Failed to publish assessment/i);
     assert.equal(harness.state.publishedTests.length, 0);
     assert.equal(harness.state.assignments.length, 0);
     assert.equal(harness.state.histories.length, 0);

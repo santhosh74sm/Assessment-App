@@ -14,6 +14,7 @@ import {
 } from '../../database/models.ts';
 import { readFileSync } from 'node:fs';
 import { createPublishHistoryRouter } from './publishHistory.ts';
+import { errorHandler } from '../middleware/errorHandler.ts';
 
 function replace(target: any, key: string, value: any, restores: Array<() => void>) {
   const descriptor = Object.getOwnPropertyDescriptor(target, key);
@@ -46,8 +47,9 @@ function getHandler(router: any, path: string, method: 'get' | 'delete') {
 async function invoke(handler: any, publishId = 'publish-1') {
   let status = 200;
   let body: any;
-  const res = { status(value: number) { status = value; return this; }, json(value: any) { body = value; return this; } };
-  await handler({ params: { publishId } }, res, () => {});
+  const res: any = { headersSent: false, status(value: number) { status = value; this.statusCode = value; return this; }, json(value: any) { body = value; return this; }, statusCode: 200 };
+  const req: any = { params: { publishId }, method: 'DELETE', path: '/api/publish-history/publish-1', baseUrl: '/api', route: { path: '/publish-history/:publishId' }, requestId: 'history-test-123' };
+  await handler(req, res, (error?: unknown) => { if (error) errorHandler(error, req, res, () => {}); });
   return { status, body };
 }
 

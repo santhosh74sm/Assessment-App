@@ -13,6 +13,7 @@ import {
   type IPublishHistoryDocument,
 } from '../../database/models.ts';
 import { authenticate, requireRole } from '../middleware/auth.ts';
+import { internalHttpError } from '../errors/httpError.ts';
 import { to12Hour } from '../../shared/date-time/format.ts';
 
 interface PublishHistoryRouteHelpers {
@@ -27,7 +28,7 @@ export function createPublishHistoryRouter({ formatDoc, formatDocs }: PublishHis
 // ==========================================
 
 // Get All Publish History
-router.get('/publish-history', authenticate, requireRole('super_admin'), async (_req: Request, res: Response) => {
+router.get('/publish-history', authenticate, requireRole('super_admin'), async (_req: Request, res: Response, next: express.NextFunction) => {
   try {
     const history = await PublishHistoryModel.find({}, { questionsSnapshot: 0, studentsStatus: 0 }).sort({ updatedAt: -1, publishedAt: -1, createdAt: -1 });
 
@@ -95,12 +96,12 @@ router.get('/publish-history', authenticate, requireRole('super_admin'), async (
 
     return res.json(formatted);
   } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to fetch publish history' });
+    return next(internalHttpError('Failed to fetch publish history', 'PUBLISH_HISTORY_LIST_FAILED', err));
   }
 });
 
 // Get Specific Publish History Record with Who Completed & Who Did Not Complete
-router.get('/publish-history/:publishId', authenticate, requireRole('super_admin'), async (req: Request, res: Response) => {
+router.get('/publish-history/:publishId', authenticate, requireRole('super_admin'), async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const { publishId } = req.params;
     let historyDoc = await PublishHistoryModel.findOne({
@@ -509,12 +510,12 @@ router.get('/publish-history/:publishId', authenticate, requireRole('super_admin
       totalQuestionsCount: historicalQuestions.length,
     });
   } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to fetch publish history detail' });
+    return next(internalHttpError('Failed to fetch publish history detail', 'PUBLISH_HISTORY_DETAIL_FAILED', err));
   }
 });
 
 // Pause an Assessment (Super Admin Only)
-router.post('/publish-history/:publishId/pause', authenticate, requireRole('super_admin'), async (req: Request, res: Response) => {
+router.post('/publish-history/:publishId/pause', authenticate, requireRole('super_admin'), async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const { publishId } = req.params;
     const pubTest = await PublishedTestModel.findById(publishId);
@@ -542,12 +543,12 @@ router.post('/publish-history/:publishId/pause', authenticate, requireRole('supe
       message: `Assessment '${history?.publishName || pubTest?.publishName || publishId}' is now temporarily paused.`,
     });
   } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to pause assessment' });
+    return next(internalHttpError('Failed to pause assessment', 'ASSESSMENT_PAUSE_FAILED', err));
   }
 });
 
 // Resume an Assessment (Super Admin Only)
-router.post('/publish-history/:publishId/resume', authenticate, requireRole('super_admin'), async (req: Request, res: Response) => {
+router.post('/publish-history/:publishId/resume', authenticate, requireRole('super_admin'), async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const { publishId } = req.params;
     const pubTest = await PublishedTestModel.findById(publishId);
@@ -575,12 +576,12 @@ router.post('/publish-history/:publishId/resume', authenticate, requireRole('sup
       message: `Assessment '${history?.publishName || pubTest?.publishName || publishId}' has been resumed.`,
     });
   } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to resume assessment' });
+    return next(internalHttpError('Failed to resume assessment', 'ASSESSMENT_RESUME_FAILED', err));
   }
 });
 
 // Delete an Assessment (Super Admin Only)
-const handleDeletePublishedAssessment = async (req: Request, res: Response) => {
+const handleDeletePublishedAssessment = async (req: Request, res: Response, next: express.NextFunction) => {
   let session: mongoose.ClientSession | undefined;
   try {
     const { publishId } = req.params;
@@ -615,9 +616,15 @@ const handleDeletePublishedAssessment = async (req: Request, res: Response) => {
     });
   } catch (err: any) {
     if (err?.statusCode === 404) return res.status(404).json({ error: err.message });
-    return res.status(500).json({ error: 'Failed to delete assessment' });
+    return next(internalHttpError('Failed to delete assessment', 'ASSESSMENT_DELETE_FAILED', err));
   } finally {
-    if (session) await session.endSession();
+    if (session) {
+      try {
+        await session.endSession();
+      } catch {
+        console.error(JSON.stringify({ timestamp: new Date().toISOString(), event: 'assessment_delete_session_end_failed', requestId: (req as Request & { requestId?: string }).requestId }));
+      }
+    }
   }
 };
 

@@ -271,7 +271,6 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
     ]);
   } catch (dbErr: any) {
     const code = dbErr instanceof AuthSessionStoreUnavailableError ? 'AUTH_SESSION_UNAVAILABLE' : 'AUTH_STATE_UNAVAILABLE';
-    console.warn('[Auth] Persisted authentication state lookup failed:', dbErr?.message || dbErr);
     res.status(503).json({
       error: 'Authentication state is temporarily unavailable. Please try again shortly.',
       code,

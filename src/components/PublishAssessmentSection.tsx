@@ -38,6 +38,7 @@ import {
   formatAvailabilityWindow,
 } from '../utils/dateTime.ts';
 import { getAuthHeaders } from '../utils/csrf.ts';
+import { fetchTemplateListWithRetry } from '../utils/templateListLoader.ts';
 import { filterQuestionsForRandomPool, mergeOrderedQuestionIds, requestAllQuestionPages, toggleQuestionIds } from '../utils/questionBankApi.ts';
 import { getErrorMessage } from '../utils/errors.ts';
 import type { Question, School } from '../../shared/types/index.ts';
@@ -1912,6 +1913,7 @@ export function PublishAssessmentSection({
   const [savedTemplates, setSavedTemplates] = useState<PublishTemplate[]>([]);
   const [isLoadingTemplates, setIsLoadingTemplates] = useState(false);
   const [templateFetchError, setTemplateFetchError] = useState<string | null>(null);
+  const savedTemplatesRequestIdRef = useRef(0);
   const [showSaveTemplateModal, setShowSaveTemplateModal] = useState(false);
   const [templateNameInput, setTemplateNameInput] = useState('');
   const [saveTemplateError, setSaveTemplateError] = useState<string | null>(null);
@@ -2420,39 +2422,51 @@ export function PublishAssessmentSection({
   const getHeaders = () => getAuthHeaders(token);
   const headers = getHeaders();
 
-  const fetchSavedTemplates = async (retryCount = 0) => {
+  const fetchSavedTemplates = async () => {
     if (!token) return;
+    const requestId = ++savedTemplatesRequestIdRef.current;
     setIsLoadingTemplates(true);
     setTemplateFetchError(null);
     try {
-      const res = await fetch('/api/templates', {
-        credentials: 'same-origin',
-        headers: getHeaders(),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data)) {
-          setSavedTemplates(data);
-          setTemplateFetchError(null);
-        }
-      } else if ((res.status === 401 || res.status >= 500) && retryCount < 2) {
-        setTimeout(() => {
-          fetchSavedTemplates(retryCount + 1);
-        }, 800);
+      const isTemplate = (value: unknown): value is PublishTemplate => {
+        if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+        const template = value as Record<string, unknown>;
+        const hasStringIds = (ids: unknown) => Array.isArray(ids) && ids.every((id) => typeof id === 'string');
+        const hasTargets = Array.isArray(template.targets) && template.targets.every((target) => {
+          if (typeof target !== 'object' || target === null || Array.isArray(target)) return false;
+          const candidate = target as Record<string, unknown>;
+          return hasStringIds(candidate.selectedSchoolIds) &&
+            hasStringIds(candidate.selectedClasses) &&
+            hasStringIds(candidate.selectedSections) &&
+            hasStringIds(candidate.selectedStudentIds);
+        });
+        return (typeof template.id === 'string' || typeof template._id === 'string') &&
+          typeof template.name === 'string' &&
+          (template.publishMode === 'Selected Questions' || template.publishMode === 'Random Questions') &&
+          hasStringIds(template.selectedQuestionIds) &&
+          typeof template.shuffleQuestions === 'boolean' &&
+          (typeof template.randomCount === 'number' || template.randomCount === '') &&
+          hasTargets &&
+          (template.randomSelectedDifficulties === undefined || hasStringIds(template.randomSelectedDifficulties));
+      };
+      const result = await fetchTemplateListWithRetry(
+        () => fetch('/api/templates', { credentials: 'same-origin', headers: getHeaders() }),
+        isTemplate,
+        { isCurrent: () => savedTemplatesRequestIdRef.current === requestId },
+      );
+      if (requestId !== savedTemplatesRequestIdRef.current || (!result.ok && result.cancelled)) return;
+      if (result.ok) {
+        setSavedTemplates(result.data);
+        setTemplateFetchError(null);
       } else {
-        const errJson = await res.json().catch(() => ({}));
-        setTemplateFetchError(errJson.error || 'Unable to load saved tests.');
+        setTemplateFetchError(result.error);
       }
-    } catch (err: unknown) {
-      if (retryCount < 2) {
-        setTimeout(() => {
-          fetchSavedTemplates(retryCount + 1);
-        }, 1000);
-      } else {
+    } catch {
+      if (savedTemplatesRequestIdRef.current === requestId) {
         setTemplateFetchError('Unable to connect to server. Please check your connection.');
       }
     } finally {
-      setIsLoadingTemplates(false);
+      if (savedTemplatesRequestIdRef.current === requestId) setIsLoadingTemplates(false);
     }
   };
 

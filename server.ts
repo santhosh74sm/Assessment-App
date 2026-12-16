@@ -15,6 +15,8 @@ import {
 import { createHealthRouter } from './backend/routes/health.ts';
 import { getJwtSecret, parseCookies } from './backend/middleware/auth.ts';
 import { createRateLimiter } from './backend/middleware/rateLimiter.ts';
+import { errorHandler } from './backend/middleware/errorHandler.ts';
+import { requestIdMiddleware } from './backend/middleware/requestContext.ts';
 
 const apiIngressRateLimiter = createRateLimiter({
   prefix: 'api_ingress',
@@ -49,6 +51,8 @@ async function startServer() {
     trustProxySetting = process.env.NODE_ENV === 'production' ? 1 : 'loopback';
   }
   app.set('trust proxy', trustProxySetting);
+
+  app.use(requestIdMiddleware);
 
   // Parse command line arguments (--port, --host)
   let cliPort: number | undefined;
@@ -162,32 +166,6 @@ async function startServer() {
     res.status(404).json({ error: 'API endpoint not found' });
   });
 
-  // Database connection error handler: Return clear error if MongoDB Atlas is unavailable
-  app.use((err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {
-    if (err?.type === 'entity.too.large' || err?.status === 413) {
-      return res.status(413).json({ error: 'Request payload is too large.' });
-    }
-    if (err?.type === 'entity.parse.failed') {
-      return res.status(400).json({ error: 'Invalid JSON request body.' });
-    }
-    if (
-      err?.name === 'MongooseError' ||
-      err?.name === 'MongoNetworkError' ||
-      err?.name === 'MongoServerSelectionError' ||
-      (typeof err?.message === 'string' &&
-        (err.message.includes('buffering timed out') ||
-         err.message.includes('not connected') ||
-         err.message.includes('connect ECONNREFUSED')))
-    ) {
-      console.error('[Database Error] MongoDB Atlas unavailable:', err.message || err);
-      return res.status(503).json({
-        error: 'Database connection error: MongoDB Atlas is currently unavailable. Please verify your MongoDB connection string and network configuration.',
-        details: err.message,
-      });
-    }
-    next(err);
-  });
-
   // Determine whether running in production mode
   const distPath = path.resolve(process.cwd(), 'dist');
   const hasDist = fs.existsSync(path.resolve(distPath, 'index.html'));
@@ -249,6 +227,9 @@ async function startServer() {
     });
   }
 
+  // Final application-level error boundary. Keep it after route and SPA middleware.
+  app.use(errorHandler);
+
   let activeServer: any = null;
 
   function startListening(port: number, fallback?: number) {
@@ -283,7 +264,7 @@ async function startServer() {
   process.on('SIGINT', cleanShutdown);
 
   process.on('unhandledRejection', (reason) => {
-    console.warn('[System] Unhandled promise rejection notice:', reason);
+    console.warn(JSON.stringify({ timestamp: new Date().toISOString(), event: 'unhandledRejection', errorType: reason instanceof Error ? 'Error' : typeof reason }));
   });
 
   // Register database connection lifecycle listeners

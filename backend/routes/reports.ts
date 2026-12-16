@@ -10,6 +10,7 @@ import {
   PublishHistoryModel,
 } from '../../database/models.ts';
 import { authenticate, requireRole } from '../middleware/auth.ts';
+import { internalHttpError } from '../errors/httpError.ts';
 import { hasAutomaticallyScorableAnswer } from '../services/questionScoring.ts';
 import { serializeStudentQuestion } from '../services/studentQuestionSerializer.ts';
 import type { QuestionAttemptLog, User } from '../types.ts';
@@ -59,7 +60,7 @@ export function createReportsRouter({
 // ==========================================
 
 // Get unique classes for a school from actual student records in MongoDB Atlas
-router.get('/reports/schools/:schoolId/classes', authenticate, requireRole('super_admin'), async (req: Request, res: Response) => {
+router.get('/reports/schools/:schoolId/classes', authenticate, requireRole('super_admin'), async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const { schoolId } = req.params;
     const rawClasses = await UserModel.distinct('className', {
@@ -77,12 +78,12 @@ router.get('/reports/schools/:schoolId/classes', authenticate, requireRole('supe
 
     return res.json({ classes: cleanClasses });
   } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to fetch classes for school' });
+    return next(internalHttpError('Failed to fetch classes for school', 'REPORT_CLASSES_FAILED', err));
   }
 });
 
 // Get unique sections for a school and class from actual student records in MongoDB Atlas
-router.get('/reports/schools/:schoolId/sections', authenticate, requireRole('super_admin'), async (req: Request, res: Response) => {
+router.get('/reports/schools/:schoolId/sections', authenticate, requireRole('super_admin'), async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const { schoolId } = req.params;
     const { className } = req.query as { className?: string };
@@ -108,12 +109,12 @@ router.get('/reports/schools/:schoolId/sections', authenticate, requireRole('sup
 
     return res.json({ sections: cleanSections });
   } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to fetch sections for school and class' });
+    return next(internalHttpError('Failed to fetch sections for school and class', 'REPORT_SECTIONS_FAILED', err));
   }
 });
 
 // Super Admin Student Reports List (School -> Class -> Section -> Search)
-router.get('/reports/schools/:schoolId/students', authenticate, requireRole('super_admin'), async (req: Request, res: Response) => {
+router.get('/reports/schools/:schoolId/students', authenticate, requireRole('super_admin'), async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const pagination = parseStudentListPagination(req.query.page, req.query.pageSize, res);
     if (!pagination) return;
@@ -145,7 +146,7 @@ router.get('/reports/schools/:schoolId/students', authenticate, requireRole('sup
     ]);
     return res.json({ students: formatDocs<User>(students), pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) } });
   } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to fetch student reports list' });
+    return next(internalHttpError('Failed to fetch student reports list', 'STUDENT_REPORT_LIST_FAILED', err));
   }
 });
 
@@ -168,7 +169,7 @@ function formatAssessmentDateTime(dateVal?: Date | string | null): string {
 }
 
 // Student Individual Report & Timeline
-router.get('/reports/students/:studentId', authenticate, async (req: Request, res: Response) => {
+router.get('/reports/students/:studentId', authenticate, async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const { studentId } = req.params;
 
@@ -407,8 +408,7 @@ router.get('/reports/students/:studentId', authenticate, async (req: Request, re
       timeline,
     });
   } catch (err: any) {
-    console.error('[Student Report Error]:', err.message || err);
-    return res.status(500).json({ error: 'Failed to fetch student report' });
+    return next(internalHttpError('Failed to fetch student report', 'STUDENT_REPORT_FAILED', err));
   }
 });
 
@@ -425,7 +425,7 @@ router.put(
   authenticate,
   requireAssessmentScorer,
   parseJson1MiB,
-  async (req: Request, res: Response) => {
+  async (req: Request, res: Response, next: express.NextFunction) => {
     try {
       const { assignmentId, questionId } = req.params;
       const { score, notes } = req.body;
@@ -531,8 +531,7 @@ router.put(
         question: qItem,
       });
     } catch (err: any) {
-      console.error('[Assessor Score Error]:', err.message || err);
-      return res.status(500).json({ error: 'Failed to save score and notes.' });
+      return next(internalHttpError('Failed to save score and notes.', 'ASSESSOR_SCORE_SAVE_FAILED', err));
     }
   }
 );

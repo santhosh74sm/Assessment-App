@@ -88,8 +88,7 @@ export const handleSingleImageUpload = (req: Request, res: Response, next: NextF
         }
         return res.status(err.code.startsWith('LIMIT_') ? 413 : 400).json({ error: 'Image upload exceeds the allowed request limits.' });
       }
-      const message = err instanceof Error ? err.message : String(err);
-      return res.status(400).json({ error: message || 'Image upload failed' });
+      return res.status(400).json({ error: 'Unsupported image type. Only JPEG, PNG, WebP, and GIF are allowed.' });
     }
     next();
   });
@@ -107,8 +106,7 @@ export const handleMultipleImagesUpload = (req: Request, res: Response, next: Ne
         }
         return res.status(err.code.startsWith('LIMIT_') ? 413 : 400).json({ error: 'Image upload exceeds the allowed request limits.' });
       }
-      const message = err instanceof Error ? err.message : String(err);
-      return res.status(400).json({ error: message || 'Image upload failed' });
+      return res.status(400).json({ error: 'Unsupported image type. Only JPEG, PNG, WebP, and GIF are allowed.' });
     }
     next();
   });
@@ -243,22 +241,3 @@ export function generateSecureTemporaryPassword(length: number = 8): string {
 export function getServerAuthoritativeNow(): Date {
   return new Date();
 }
-
-export const routeErrorHandler = (err: any, _req: Request, res: Response, _next: NextFunction) => {
-  if (err?.type === 'entity.too.large' || err?.status === 413) {
-    return res.status(413).json({ error: 'Request payload is too large.' });
-  }
-  if (err?.type === 'entity.parse.failed') {
-    return res.status(400).json({ error: 'Invalid JSON request body.' });
-  }
-  if (err instanceof multer.MulterError) {
-    if (err.code === 'LIMIT_FILE_SIZE') {
-      return res.status(413).json({ error: 'File too large. Maximum file size is 10 MiB.' });
-    }
-    return res.status(413).json({ error: 'Upload exceeds the allowed file, field, or part limits.' });
-  }
-  if (err) {
-    return res.status(err.status || 400).json({ error: err.status >= 500 ? 'Request processing failed.' : 'Invalid request.' });
-  }
-  _next();
-};

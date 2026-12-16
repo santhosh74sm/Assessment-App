@@ -5,6 +5,7 @@ import crypto from 'crypto';
 import mongoose from 'mongoose';
 import { UserModel, SchoolModel, StudentTestAssignmentModel, PublishHistoryModel, PublishHistoryStudentsModel } from '../../database/models.ts';
 import { authenticate, requireRole } from '../middleware/auth.ts';
+import { HttpError, internalHttpError } from '../errors/httpError.ts';
 import type { School, User } from '../types.ts';
 import { deleteStudentStatus } from '../services/publishHistoryStudents.ts';
 
@@ -142,7 +143,7 @@ export function createSchoolsStudentsRouter({
 // ==========================================
 
 // Create School
-router.post('/schools', authenticate, requireRole('super_admin'), parseJson1MiB, async (req: Request, res: Response) => {
+router.post('/schools', authenticate, requireRole('super_admin'), parseJson1MiB, async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const { name, code } = req.body;
     if (!name || !code) {
@@ -162,12 +163,12 @@ router.post('/schools', authenticate, requireRole('super_admin'), parseJson1MiB,
 
     return res.status(201).json(formatDoc(newSchool));
   } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to create school' });
+    return next(internalHttpError('Failed to create school', 'SCHOOL_CREATE_FAILED', err));
   }
 });
 
 // List Schools
-router.get('/schools', authenticate, async (req: Request, res: Response) => {
+router.get('/schools', authenticate, async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const user = req.user!;
     if (user.role === 'super_admin') {
@@ -181,12 +182,12 @@ router.get('/schools', authenticate, async (req: Request, res: Response) => {
     const schools = await SchoolModel.find({ _id: user.schoolId });
     return res.json(formatDocs(schools));
   } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to fetch schools' });
+    return next(internalHttpError('Failed to fetch schools', 'SCHOOL_LIST_FAILED', err));
   }
 });
 
 // List Admins for a School
-router.get('/schools/:schoolId/admins', authenticate, requireRole('super_admin'), async (req: Request, res: Response) => {
+router.get('/schools/:schoolId/admins', authenticate, requireRole('super_admin'), async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const { schoolId } = req.params;
     const admins = await UserModel.find({ role: 'school_admin', schoolId }).sort({ createdAt: -1 });
@@ -204,12 +205,12 @@ router.get('/schools/:schoolId/admins', authenticate, requireRole('super_admin')
     }));
     return res.json(formatted);
   } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to fetch school admins' });
+    return next(internalHttpError('Failed to fetch school admins', 'SCHOOL_ADMIN_LIST_FAILED', err));
   }
 });
 
 // Super Admin Reset Password: Generates secure temporary password
-router.post('/super-admin/reset-password', authenticate, requireRole('super_admin'), parseJson1MiB, async (req: Request, res: Response) => {
+router.post('/super-admin/reset-password', authenticate, requireRole('super_admin'), parseJson1MiB, async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const { userId } = req.body;
     if (!userId) {
@@ -246,15 +247,12 @@ router.post('/super-admin/reset-password', authenticate, requireRole('super_admi
       message: 'Temporary password generated successfully.',
     });
   } catch (err: any) {
-    console.error('[Super Admin Reset Password Error]:', err.message || err);
-    return res.status(500).json({
-      error: 'Unable to generate temporary password. Please try again.',
-    });
+    return next(internalHttpError('Unable to generate temporary password. Please try again.', 'TEMP_PASSWORD_RESET_FAILED', err));
   }
 });
 
 // Create School Admin (Username = Admin ID, Password = Admin ID)
-router.post('/schools/:schoolId/admins', authenticate, requireRole('super_admin'), async (req: Request, res: Response) => {
+router.post('/schools/:schoolId/admins', authenticate, requireRole('super_admin'), async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const { schoolId } = req.params;
     const school = await SchoolModel.findById(schoolId);
@@ -299,12 +297,12 @@ router.post('/schools/:schoolId/admins', authenticate, requireRole('super_admin'
       },
     });
   } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to create school admin' });
+    return next(internalHttpError('Failed to create school admin', 'SCHOOL_ADMIN_CREATE_FAILED', err));
   }
 });
 
 // Delete School Admin
-router.delete('/schools/:schoolId/admins/:adminId', authenticate, requireRole('super_admin'), async (req: Request, res: Response) => {
+router.delete('/schools/:schoolId/admins/:adminId', authenticate, requireRole('super_admin'), async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const { schoolId, adminId } = req.params;
 
@@ -345,12 +343,12 @@ router.delete('/schools/:schoolId/admins/:adminId', authenticate, requireRole('s
       deletedId: admin._id.toString(),
     });
   } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to delete school admin' });
+    return next(internalHttpError('Failed to delete school admin', 'SCHOOL_ADMIN_DELETE_FAILED', err));
   }
 });
 
 // Delete School Workspace (Super Admin Only)
-router.delete('/schools/:schoolId', authenticate, requireRole('super_admin'), async (req: Request, res: Response) => {
+router.delete('/schools/:schoolId', authenticate, requireRole('super_admin'), async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const { schoolId } = req.params;
 
@@ -410,7 +408,7 @@ router.delete('/schools/:schoolId', authenticate, requireRole('super_admin'), as
       deletedSchoolId: schoolIdStr,
     });
   } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to delete school workspace' });
+    return next(internalHttpError('Failed to delete school workspace', 'SCHOOL_DELETE_FAILED', err));
   }
 });
 
@@ -419,7 +417,7 @@ router.delete('/schools/:schoolId', authenticate, requireRole('super_admin'), as
 // ==========================================
 
 // Register Student
-router.post('/students', authenticate, rejectStudentRole('Students cannot create candidate profiles'), parseJson1MiB, async (req: Request, res: Response) => {
+router.post('/students', authenticate, rejectStudentRole('Students cannot create candidate profiles'), parseJson1MiB, async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const {
       studentName,
@@ -486,9 +484,11 @@ router.post('/students', authenticate, rejectStudentRole('Students cannot create
     }
 
     if (!isUnique) {
-      return res.status(500).json({
-        error: 'Unable to generate a unique Student ID after multiple attempts. Please try again.',
-      });
+      return next(new HttpError({
+        status: 500,
+        code: 'STUDENT_ID_GENERATION_FAILED',
+        message: 'Unable to generate a unique Student ID after multiple attempts. Please try again.',
+      }));
     }
 
     // SEC-HIGH-01 & SEC-MED-03: Generate cryptographically secure initial temporary password
@@ -527,14 +527,13 @@ router.post('/students', authenticate, rejectStudentRole('Students cannot create
     ) {
       return res.status(400).json({ error: 'Admission Number already exists in this school.' });
     }
-    console.error('[Student Registration Error]:', err.message || err);
-    return res.status(500).json({ error: 'Failed to register student' });
+    return next(internalHttpError('Failed to register student', 'STUDENT_CREATE_FAILED', err));
   }
 });
 
 // List Students (Filtered by school, class, section, search)
 // SEC-HIGH-01: Prevent student accounts from enumerating other students
-router.get('/students', authenticate, async (req: Request, res: Response) => {
+router.get('/students', authenticate, async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const pagination = parseStudentListPagination(req.query.page, req.query.pageSize, res);
     if (!pagination) return;
@@ -584,13 +583,12 @@ router.get('/students', authenticate, async (req: Request, res: Response) => {
     ]);
     return res.json({ students: formatDocs<User>(list), pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) } });
   } catch (err: any) {
-    console.error('[List Students Error]:', err.message || err);
-    return res.status(500).json({ error: 'Failed to list students' });
+    return next(internalHttpError('Failed to list students', 'STUDENT_LIST_FAILED', err));
   }
 });
 
 // Update Student Profile
-router.put('/students/:id', authenticate, rejectStudentRole('Students cannot edit student profiles'), parseJson1MiB, async (req: Request, res: Response) => {
+router.put('/students/:id', authenticate, rejectStudentRole('Students cannot edit student profiles'), parseJson1MiB, async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const { id } = req.params;
     const { studentName, schoolAdmissionNumber, className, section } = req.body;
@@ -680,12 +678,12 @@ router.put('/students/:id', authenticate, rejectStudentRole('Students cannot edi
     ) {
       return res.status(400).json({ error: 'Admission Number already exists in this school.' });
     }
-    return res.status(500).json({ error: 'Failed to update student' });
+    return next(internalHttpError('Failed to update student', 'STUDENT_UPDATE_FAILED', err));
   }
 });
 
 // Delete Student
-router.delete('/students/:id', authenticate, async (req: Request, res: Response) => {
+router.delete('/students/:id', authenticate, async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const { id } = req.params;
 
@@ -757,7 +755,7 @@ router.delete('/students/:id', authenticate, async (req: Request, res: Response)
       deletedId: student._id.toString(),
     });
   } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to delete student' });
+    return next(internalHttpError('Failed to delete student', 'STUDENT_DELETE_FAILED', err));
   }
 });
   return router;

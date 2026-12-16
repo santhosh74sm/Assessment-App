@@ -12,11 +12,16 @@ import {
   StudentTestAssignmentModel,
   PublishHistoryModel,
 } from '../../database/models.ts';
+import { HttpError, internalHttpError } from '../errors/httpError.ts';
 import { authenticate, requireRole } from '../middleware/auth.ts';
 import { s3Service } from '../services/s3Service.ts';
 import { hasAutomaticallyScorableAnswer } from '../services/questionScoring.ts';
 import { serializeQuestionForRole } from '../services/studentQuestionSerializer.ts';
 import type { Question, QuestionAttemptLog, ScorableQuestionLike, StudentAnswerValue } from '../types.ts';
+
+function isExpectedImageValidationError(error: unknown): error is Error {
+  return error instanceof Error && /^(Image file is empty|Image file size|Unsupported image type|Unsupported image content|The uploaded file|The declared image type|The filename extension)/.test(error.message);
+}
 
 // Helpers for Single / Multiple selection answer parsing and evaluation
 function parseMultipleCorrectAnswers(raw: unknown, options?: string[] | string): string[] {
@@ -232,7 +237,7 @@ export function createQuestionsRouter({
 // ==========================================
 
 // Create Question Group
-router.post('/question-groups', authenticate, requireRole('super_admin'), parseJson1MiB, async (req: Request, res: Response) => {
+router.post('/question-groups', authenticate, requireRole('super_admin'), parseJson1MiB, async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const { name, description } = req.body;
     if (!name) return res.status(400).json({ error: 'Group name is required' });
@@ -252,14 +257,13 @@ router.post('/question-groups', authenticate, requireRole('super_admin'), parseJ
 
     return res.status(201).json(formatDoc(newGroup));
   } catch (err: any) {
-    console.error('[Create Question Group Error]:', err.message || err);
-    return res.status(500).json({ error: 'Failed to create question group' });
+    return next(internalHttpError('Failed to create question group', 'QUESTION_GROUP_CREATE_FAILED', err));
   }
 });
 
 // List Question Groups (With Question Counts & Difficulty Breakdown)
 // AUD-HIGH-01: Restricted to Super Admin to prevent Question Bank and answer key disclosure
-router.get('/question-groups', authenticate, requireRole('super_admin'), async (req: Request, res: Response) => {
+router.get('/question-groups', authenticate, requireRole('super_admin'), async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const groups = await QuestionGroupModel.find().sort({ createdAt: 1 });
     const questionCounts = await QuestionModel.aggregate([
@@ -328,8 +332,7 @@ router.get('/question-groups', authenticate, requireRole('super_admin'), async (
 
     return res.json(withCounts);
   } catch (err: any) {
-    console.error('[List Question Groups Error]:', err.message || err);
-    return res.status(500).json({ error: 'Failed to fetch question groups' });
+    return next(internalHttpError('Failed to fetch question groups', 'QUESTION_GROUP_LIST_FAILED', err));
   }
 });
 
@@ -338,7 +341,7 @@ router.get('/question-groups', authenticate, requireRole('super_admin'), async (
 // Keeps stable Question Group ID, description, questions, difficulty unchanged.
 // Synchronizes the new group name globally: live questions, published tests snapshots,
 // publish history records, and student assessment question records.
-router.put('/question-groups/:id', authenticate, requireRole('super_admin'), parseJson1MiB, async (req: Request, res: Response) => {
+router.put('/question-groups/:id', authenticate, requireRole('super_admin'), parseJson1MiB, async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const { id } = req.params;
     const { name } = req.body;
@@ -510,7 +513,7 @@ router.put('/question-groups/:id', authenticate, requireRole('super_admin'), par
       group: formatDoc(group),
     });
   } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to update question group' });
+    return next(internalHttpError('Failed to update question group', 'QUESTION_GROUP_UPDATE_FAILED', err));
   }
 });
 
@@ -519,7 +522,7 @@ router.put('/question-groups/:id', authenticate, requireRole('super_admin'), par
 // 1. The Question Group
 // 2. ALL questions belonging to that Question Group
 // Historical snapshots in PublishedTest, PublishHistory, and completed student attempts are strictly preserved.
-router.delete('/question-groups/:id', authenticate, requireRole('super_admin'), async (req: Request, res: Response) => {
+router.delete('/question-groups/:id', authenticate, requireRole('super_admin'), async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const { id } = req.params;
 
@@ -652,12 +655,12 @@ router.delete('/question-groups/:id', authenticate, requireRole('super_admin'), 
       deletedQuestionIds: questionIdsToDelete,
     });
   } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to delete question group' });
+    return next(internalHttpError('Failed to delete question group', 'QUESTION_GROUP_DELETE_FAILED', err));
   }
 });
 
 // Add Question
-router.post('/questions', authenticate, requireRole('super_admin'), parseJson1MiB, async (req: Request, res: Response) => {
+router.post('/questions', authenticate, requireRole('super_admin'), parseJson1MiB, async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const {
       groupId,
@@ -768,12 +771,12 @@ router.post('/questions', authenticate, requireRole('super_admin'), parseJson1Mi
 
     return res.status(201).json(formatDoc(newQuestion));
   } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to add question' });
+    return next(internalHttpError('Failed to add question', 'QUESTION_CREATE_FAILED', err));
   }
 });
 
 // Update Question (Super Admin Only)
-router.put('/questions/:id', authenticate, requireRole('super_admin'), parseJson1MiB, async (req: Request, res: Response) => {
+router.put('/questions/:id', authenticate, requireRole('super_admin'), parseJson1MiB, async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const { id } = req.params;
     const {
@@ -1082,12 +1085,12 @@ router.put('/questions/:id', authenticate, requireRole('super_admin'), parseJson
 
     return res.json(formatDoc(question));
   } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to update question' });
+    return next(internalHttpError('Failed to update question', 'QUESTION_UPDATE_FAILED', err));
   }
 });
 
 // SEC-06: List Questions (Filtered by groupId, difficulty) - Super Admin Only
-router.get('/questions', authenticate, requireRole('super_admin'), async (req: Request, res: Response) => {
+router.get('/questions', authenticate, requireRole('super_admin'), async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const { groupId, groupName, difficulty, search } = req.query as {
       groupId?: string;
@@ -1177,7 +1180,7 @@ router.get('/questions', authenticate, requireRole('super_admin'), async (req: R
     };
     return res.json(result);
   } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to list questions' });
+    return next(internalHttpError('Failed to list questions', 'QUESTION_LIST_FAILED', err));
   }
 });
 
@@ -1187,7 +1190,7 @@ router.get('/questions', authenticate, requireRole('super_admin'), async (req: R
 // - COMPLETED, IN_PROGRESS, INCOMPLETE, LOCKED_INCOMPLETE: preserve historical snapshot permanently.
 // - NOT_STARTED: safely remove the deleted question from pending unstarted assignments.
 // - Historical PublishedTest & PublishHistory snapshots remain strictly preserved!
-router.delete('/questions/:id', authenticate, requireRole('super_admin'), async (req: Request, res: Response) => {
+router.delete('/questions/:id', authenticate, requireRole('super_admin'), async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const { id } = req.params;
 
@@ -1299,7 +1302,9 @@ router.delete('/questions/:id', authenticate, requireRole('super_admin'), async 
     if (Array.isArray(question.images) && question.images.length > 0) {
       for (const img of question.images) {
         if (img?.s3Key) {
-          s3Service.deleteImage(img.s3Key).catch(() => {});
+          s3Service.deleteImage(img.s3Key).catch(() => {
+            console.warn(JSON.stringify({ timestamp: new Date().toISOString(), event: 'question_image_cleanup_failed', requestId: (req as Request & { requestId?: string }).requestId }));
+          });
         }
       }
     }
@@ -1310,7 +1315,7 @@ router.delete('/questions/:id', authenticate, requireRole('super_admin'), async 
       deletedId: deletedIdStr,
     });
   } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to delete question' });
+    return next(internalHttpError('Failed to delete question', 'QUESTION_DELETE_FAILED', err));
   }
 });
 
@@ -1319,12 +1324,12 @@ router.delete('/questions/:id', authenticate, requireRole('super_admin'), async 
 // ==========================================
 
 // Get AWS S3 storage status
-router.get('/s3/status', authenticate, async (_req: Request, res: Response) => {
+router.get('/s3/status', authenticate, async (_req: Request, res: Response, next: express.NextFunction) => {
   return res.json({ status: 'ok', s3: s3Service.getStatus() });
 });
 
 // Stream or serve S3 media object securely
-router.get('/media/image/:key(*)', async (req: Request, res: Response) => {
+router.get('/media/image/:key(*)', async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const s3Key = req.params.key;
     if (!s3Key) {
@@ -1350,8 +1355,7 @@ router.get('/media/image/:key(*)', async (req: Request, res: Response) => {
 
     media.stream.pipe(res);
   } catch (err: any) {
-    console.error('[Media Stream Error]:', err.message || err);
-    return res.status(500).json({ error: 'Failed to load media' });
+    return next(internalHttpError('Failed to load media', 'MEDIA_LOAD_FAILED', err));
   }
 });
 
@@ -1361,7 +1365,7 @@ router.post(
   authenticate,
   requireRole('super_admin'),
   handleSingleImageUpload,
-  async (req: Request, res: Response) => {
+  async (req: Request, res: Response, next: express.NextFunction) => {
     try {
       if (!req.file) {
         return res.status(400).json({ error: 'No image file provided. Field name must be "image".' });
@@ -1396,10 +1400,15 @@ router.post(
         image: imageMeta,
       });
     } catch (err: any) {
-      console.error('[Upload Image Error]:', err.message || err);
       const isStorageConfigError = typeof err?.message === 'string' &&
         (err.message.includes('Persistent image storage') || err.message.includes('AWS S3'));
-      return res.status(isStorageConfigError ? 503 : 400).json({ error: err.message || 'Failed to upload image' });
+      if (isStorageConfigError) {
+        return next(new HttpError({ status: 503, code: 'STORAGE_UNAVAILABLE', message: 'Persistent image storage is temporarily unavailable.', cause: err }));
+      }
+      if (isExpectedImageValidationError(err)) {
+        return res.status(400).json({ error: err.message });
+      }
+      return next(internalHttpError('Failed to upload image.', 'IMAGE_UPLOAD_FAILED', err));
     }
   }
 );
@@ -1410,7 +1419,7 @@ router.post(
   authenticate,
   requireRole('super_admin'),
   handleMultipleImagesUpload,
-  async (req: Request, res: Response) => {
+  async (req: Request, res: Response, next: express.NextFunction) => {
     try {
       const files = req.files as Express.Multer.File[];
       if (!files || files.length === 0) {
@@ -1446,16 +1455,21 @@ router.post(
         images: uploadedImages,
       });
     } catch (err: any) {
-      console.error('[Upload Multiple Images Error]:', err.message || err);
       const isStorageConfigError = typeof err?.message === 'string' &&
         (err.message.includes('Persistent image storage') || err.message.includes('AWS S3'));
-      return res.status(isStorageConfigError ? 503 : 400).json({ error: err.message || 'Failed to upload images' });
+      if (isStorageConfigError) {
+        return next(new HttpError({ status: 503, code: 'STORAGE_UNAVAILABLE', message: 'Persistent image storage is temporarily unavailable.', cause: err }));
+      }
+      if (isExpectedImageValidationError(err)) {
+        return res.status(400).json({ error: err.message });
+      }
+      return next(internalHttpError('Failed to upload images.', 'IMAGES_UPLOAD_FAILED', err));
     }
   }
 );
 
 // Delete Image from AWS S3 (Super Admin Only)
-router.delete('/uploads/image', authenticate, requireRole('super_admin'), parseJson1MiB, async (req: Request, res: Response) => {
+router.delete('/uploads/image', authenticate, requireRole('super_admin'), parseJson1MiB, async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const { s3Key } = req.body;
     if (!s3Key) {
@@ -1474,8 +1488,7 @@ router.delete('/uploads/image', authenticate, requireRole('super_admin'), parseJ
       s3Key,
     });
   } catch (err: any) {
-    console.error('[Delete S3 Image Error]:', err.message || err);
-    return res.status(500).json({ error: 'Failed to delete image from S3' });
+    return next(internalHttpError('Failed to delete image from S3', 'IMAGE_DELETE_FAILED', err));
   }
 });
 
@@ -1488,7 +1501,7 @@ router.post(
   requireRole('super_admin'),
   parseJson1MiB,
   handleExcelUpload,
-  async (req: Request, res: Response) => {
+  async (req: Request, res: Response, next: express.NextFunction) => {
     try {
       let fileBuffer: Buffer | null = null;
       let filename = 'import.xlsx';
@@ -1521,7 +1534,7 @@ router.post(
       } catch (loadErr: any) {
         return res.status(400).json({
           error: 'Invalid or corrupted Excel file. Please upload a valid .xlsx file.',
-          details: loadErr.message || 'Failed to parse workbook',
+          details: 'Failed to parse workbook.',
         });
       }
 
@@ -1820,8 +1833,7 @@ router.post(
         importedQuestions: createdDocs.map(formatDoc),
       });
     } catch (err: any) {
-      console.error('[Excel Import Error]:', err.message || err);
-      return res.status(500).json({ error: err.message || 'Failed to import Excel workbook' });
+      return next(internalHttpError('Failed to import Excel workbook', 'EXCEL_IMPORT_FAILED', err));
     }
   }
 );

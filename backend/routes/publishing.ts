@@ -13,6 +13,7 @@ import {
   PublishHistoryStudentsModel,
 } from '../../database/models.ts';
 import { authenticate, requireRole } from '../middleware/auth.ts';
+import { HttpError, internalHttpError } from '../errors/httpError.ts';
 import {
   computeStudentInsights,
   selectRandomQuestionsForRuleEngine,
@@ -359,7 +360,7 @@ async function validatePublishTargets(
   };
 }
 
-router.post('/publish/validate-targets', authenticate, requireRole('super_admin'), parseJson2MiB, async (req: Request, res: Response) => {
+router.post('/publish/validate-targets', authenticate, requireRole('super_admin'), parseJson2MiB, async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const { targets } = req.body;
     const result = await validatePublishTargets(targets, { collectStudents: false });
@@ -368,13 +369,13 @@ router.post('/publish/validate-targets', authenticate, requireRole('super_admin'
     }
     return res.json({ valid: true, message: 'All target configurations are valid and conflict-free.' });
   } catch (err: any) {
-    return res.status(500).json({ valid: false, error: 'Failed to validate targets' });
+    return next(internalHttpError('Failed to validate targets', 'PUBLISH_TARGET_VALIDATION_FAILED', err, { valid: false }));
   }
 });
 
 // Dynamic Class List for Target Configuration
 // Fetches unique classes from actual students in MongoDB Atlas matching selected school(s)
-router.get('/target-classes', authenticate, async (req: Request, res: Response) => {
+router.get('/target-classes', authenticate, async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const { schoolIds } = req.query as { schoolIds?: string };
 
@@ -419,13 +420,13 @@ router.get('/target-classes', authenticate, async (req: Request, res: Response) 
 
     return res.json({ classes: cleanClasses });
   } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to fetch dynamic classes' });
+    return next(internalHttpError('Failed to fetch dynamic classes', 'TARGET_CLASSES_FAILED', err));
   }
 });
 
 // Dynamic Section List for Target Configuration
 // Fetches unique sections from actual students in MongoDB Atlas matching selected school(s) and optional class(es)
-router.get('/target-sections', authenticate, async (req: Request, res: Response) => {
+router.get('/target-sections', authenticate, async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const { schoolIds, className, classes } = req.query as {
       schoolIds?: string;
@@ -496,14 +497,14 @@ router.get('/target-sections', authenticate, async (req: Request, res: Response)
 
     return res.json({ sections: cleanSections });
   } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to fetch dynamic sections' });
+    return next(internalHttpError('Failed to fetch dynamic sections', 'TARGET_SECTIONS_FAILED', err));
   }
 });
 
 // Dynamic Student List for Target Configuration
 // Fetches students from MongoDB Atlas matching selected school(s), class(es), and section(s)
 // SEC-HIGH-01: Block student role from accessing student enumeration endpoints
-router.get('/target-students', authenticate, async (req: Request, res: Response) => {
+router.get('/target-students', authenticate, async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     if (req.user!.role === 'student') {
       return res.status(403).json({ error: 'Access forbidden: Insufficient permissions' });
@@ -645,11 +646,11 @@ router.get('/target-students', authenticate, async (req: Request, res: Response)
       matchingSelectedIds: matchingIds,
     });
   } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to fetch target students' });
+    return next(internalHttpError('Failed to fetch target students', 'TARGET_STUDENTS_FAILED', err));
   }
 });
 
-router.post('/publish', authenticate, requireRole('super_admin'), parseJson5MiB, async (req: Request, res: Response) => {
+router.post('/publish', authenticate, requireRole('super_admin'), parseJson5MiB, async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const {
       publishName,
@@ -684,8 +685,7 @@ router.post('/publish', authenticate, requireRole('super_admin'), parseJson5MiB,
           await PublishedTestModel.deleteOne({ _id: previousRequest._id, publishState: 'FAILED' });
           console.log(`[Publish Repair] Cleaned up prior failed attempt ${previousRequest._id} for safe retry.`);
         } catch (repairErr: any) {
-          console.error(`[Publish Repair Error] Failed to clean up prior failed publish attempt for ${previousRequest._id}: ${repairErr?.message || repairErr}`);
-          return res.status(500).json({ error: 'Failed to recover prior incomplete publishing attempt. Please retry shortly.' });
+          return next(internalHttpError('Failed to recover prior incomplete publishing attempt. Please retry shortly.', 'PUBLISH_REPAIR_FAILED', repairErr));
         }
       } else {
         if (previousRequest.requestFingerprint !== requestFingerprint) {
@@ -951,8 +951,7 @@ router.post('/publish', authenticate, requireRole('super_admin'), parseJson5MiB,
     try {
       session = await mongoose.startSession();
     } catch (sessErr: any) {
-      console.error(`[Publish] Unable to start required MongoDB transaction session: ${sessErr?.message || sessErr}`);
-      return res.status(503).json({ error: 'Publishing is temporarily unavailable because transaction support could not be started.' });
+      return next(new HttpError({ status: 503, code: 'PUBLISH_TRANSACTION_UNAVAILABLE', message: 'Publishing is temporarily unavailable because transaction support could not be started.', cause: sessErr }));
     }
 
     const executePublishWrites = async (activeSession: mongoose.ClientSession) => {
@@ -1117,10 +1116,9 @@ router.post('/publish', authenticate, requireRole('super_admin'), parseJson5MiB,
                   throw new Error('[Test Injection] Controlled transaction abort failure');
                 }
                 await session.abortTransaction();
-                console.warn(`[Publish] Transaction aborted cleanly for publishedTestId: ${publishedTestId} (Attempt ${attempt}/${MAX_TX_RETRIES}). Reason: ${txErr?.message || txErr}`);
               }
             } catch (abortErr: any) {
-              console.error(`[Publish Transaction Abort Error] Failed to abort transaction for publishedTestId: ${publishedTestId}: ${abortErr?.message || abortErr}`);
+              console.error(JSON.stringify({ timestamp: new Date().toISOString(), event: 'publish_transaction_abort_failed', requestId: (req as Request & { requestId?: string }).requestId }));
             }
 
             // Check if error is due to MongoDB topology not supporting transactions (standalone mongod without replica set)
@@ -1131,7 +1129,6 @@ router.post('/publish', authenticate, requireRole('super_admin'), parseJson5MiB,
                 txErr.message.includes('Transaction numbers are only allowed on a replica set member or mongos'));
 
             if (isTxUnsupported) {
-              console.error('[Publish] Multi-document transactions are required; refusing a non-transactional publication write.');
               throw txErr;
             }
 
@@ -1147,7 +1144,6 @@ router.post('/publish', authenticate, requireRole('super_admin'), parseJson5MiB,
               txErr?.code === 112; // WriteConflict
 
             if (isTransient && attempt < MAX_TX_RETRIES) {
-              console.warn(`[Publish] Transient error encountered (code: ${txErr.code || 'transient'}). Retrying attempt ${attempt + 1}/${MAX_TX_RETRIES} in ${attempt * 100}ms...`);
               await new Promise((resolve) => setTimeout(resolve, attempt * 100));
               continue;
             }
@@ -1210,14 +1206,13 @@ router.post('/publish', authenticate, requireRole('super_admin'), parseJson5MiB,
         }
       }
 
-      console.error('[Publish Write Error]:', writeError?.message || writeError);
-      return res.status(500).json({ error: 'Failed to publish assessment' });
+      return next(internalHttpError('Failed to publish assessment', 'PUBLISH_WRITE_FAILED', writeError));
     } finally {
       if (session) {
         try {
           await session.endSession();
         } catch (endErr: any) {
-          console.error(`[Publish Session Error] Failed to end session: ${endErr?.message || endErr}`);
+          console.error(JSON.stringify({ timestamp: new Date().toISOString(), event: 'publish_session_end_failed', requestId: (req as Request & { requestId?: string }).requestId }));
         }
       }
     }
@@ -1230,22 +1225,22 @@ router.post('/publish', authenticate, requireRole('super_admin'), parseJson5MiB,
       historyRecordId: historyRecord?._id?.toString(),
     });
   } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to publish assessment' });
+    return next(internalHttpError('Failed to publish assessment', 'PUBLISH_FAILED', err));
   }
 });
 
 // List All Published Tests
-router.get('/published-tests', authenticate, requireRole('super_admin'), async (_req: Request, res: Response) => {
+router.get('/published-tests', authenticate, requireRole('super_admin'), async (_req: Request, res: Response, next: express.NextFunction) => {
   try {
     const list = await PublishedTestModel.find().sort({ createdAt: -1 });
     return res.json(formatDocs(list));
   } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to fetch published tests' });
+    return next(internalHttpError('Failed to fetch published tests', 'PUBLISHED_TEST_LIST_FAILED', err));
   }
 });
 
 // Get a Specific Published Test for Edit Mode
-router.get('/published-tests/:publishId', authenticate, requireRole('super_admin'), async (req: Request, res: Response) => {
+router.get('/published-tests/:publishId', authenticate, requireRole('super_admin'), async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const { publishId } = req.params;
     const pubTest = await PublishedTestModel.findById(publishId);
@@ -1261,12 +1256,12 @@ router.get('/published-tests/:publishId', authenticate, requireRole('super_admin
       historyId: history?._id?.toString(),
     });
   } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to fetch published test' });
+    return next(internalHttpError('Failed to fetch published test', 'PUBLISHED_TEST_FETCH_FAILED', err));
   }
 });
 
 // Update / Edit an Existing Published Assessment
-const handleUpdatePublishedAssessment = async (req: Request, res: Response) => {
+const handleUpdatePublishedAssessment = async (req: Request, res: Response, next: express.NextFunction) => {
   const actualResponse = res;
   let responseStatus = 200;
   let responseBody: unknown;
@@ -1283,7 +1278,7 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response) => {
     try {
       await session.abortTransaction();
     } catch {
-      // Preserve the original response or update error; endSession still runs in finally.
+      console.error(JSON.stringify({ timestamp: new Date().toISOString(), event: 'publish_update_abort_failed', requestId: (req as Request & { requestId?: string }).requestId }));
     }
   };
   try {
@@ -1786,9 +1781,15 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response) => {
     return actualResponse.status(responseStatus).json(responseBody);
   } catch (err: any) {
     await abortTransactionSafely();
-    return actualResponse.status(500).json({ error: 'Failed to update assessment' });
+    return next(internalHttpError('Failed to update assessment', 'PUBLISHED_TEST_UPDATE_FAILED', err));
   } finally {
-    if (session) await session.endSession();
+    if (session) {
+      try {
+        await session.endSession();
+      } catch {
+        console.error(JSON.stringify({ timestamp: new Date().toISOString(), event: 'publish_update_session_end_failed', requestId: (req as Request & { requestId?: string }).requestId }));
+      }
+    }
   }
 };
 

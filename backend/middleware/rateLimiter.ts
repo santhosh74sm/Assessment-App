@@ -38,7 +38,7 @@ export function createRateLimiter(options: RateLimitOptions) {
 
       next();
     } catch (err: any) {
-      console.warn('[RateLimiter] Error during rate check, passing through safely:', err.message);
+      console.warn(JSON.stringify({ timestamp: new Date().toISOString(), event: 'rate_limit_check_failed_open', errorType: err?.name || 'Error' }));
       next();
     }
   };

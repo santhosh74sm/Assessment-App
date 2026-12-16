@@ -2,6 +2,8 @@ import express from 'express';
 import mongoose from 'mongoose';
 import { AssessmentTemplateModel } from '../../database/models.ts';
 import { authenticate, requireRole } from '../middleware/auth.ts';
+import { internalHttpError, HttpError } from '../errors/httpError.ts';
+import type { ApiSuccessResponse } from '../../shared/types/api.ts';
 
 interface AssessmentTemplateRouteHelpers {
   parseJson2MiB: express.RequestHandler;
@@ -19,17 +21,18 @@ export function createAssessmentTemplateRouter({
   const router = express.Router();
 
   // List all templates
-  router.get('/templates', authenticate, requireRole('super_admin'), async (_req: express.Request, res: express.Response) => {
+  router.get('/templates', authenticate, requireRole('super_admin'), async (_req: express.Request, res: express.Response, next: express.NextFunction) => {
     try {
       const templates = await AssessmentTemplateModel.find().sort({ createdAt: -1 });
-      return res.json(formatDocs(templates));
+      const response: ApiSuccessResponse<unknown[]> = { data: formatDocs(templates) };
+      return res.json(response);
     } catch (err: any) {
-      return res.status(500).json({ error: 'Failed to fetch templates' });
+      return next(internalHttpError('Failed to fetch templates', 'TEMPLATE_LIST_FAILED', err));
     }
   });
 
   // Create a new template
-  router.post('/templates', authenticate, requireRole('super_admin'), parseJson2MiB, async (req: express.Request, res: express.Response) => {
+  router.post('/templates', authenticate, requireRole('super_admin'), parseJson2MiB, async (req: express.Request, res: express.Response, next: express.NextFunction) => {
     try {
       const {
         name,
@@ -98,16 +101,14 @@ export function createAssessmentTemplateRouter({
       });
     } catch (err: any) {
       if (err.code === 11000) {
-        return res.status(400).json({
-          error: 'A template with this name already exists. Please choose a unique name.',
-        });
+        return next(new HttpError({ status: 400, code: 'TEMPLATE_DUPLICATE', message: 'A template with this name already exists. Please choose a unique name.', cause: err }));
       }
-      return res.status(500).json({ error: 'Failed to save template' });
+      return next(internalHttpError('Failed to save template', 'TEMPLATE_SAVE_FAILED', err));
     }
   });
 
   // Delete a template
-  router.delete('/templates/:id', authenticate, requireRole('super_admin'), async (req: express.Request, res: express.Response) => {
+  router.delete('/templates/:id', authenticate, requireRole('super_admin'), async (req: express.Request, res: express.Response, next: express.NextFunction) => {
     try {
       const { id } = req.params;
       let deleted = null;
@@ -124,7 +125,7 @@ export function createAssessmentTemplateRouter({
       }
       return res.json({ message: 'Template deleted successfully' });
     } catch (err: any) {
-      return res.status(500).json({ error: 'Failed to delete template' });
+      return next(internalHttpError('Failed to delete template', 'TEMPLATE_DELETE_FAILED', err));
     }
   });
 

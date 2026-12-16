@@ -23,6 +23,7 @@ import {
   getJwtSecret,
 } from '../middleware/auth.ts';
 import { AuthSessionStoreUnavailableError, revokeAuthSession } from '../services/authSessions.ts';
+import { internalHttpError } from '../errors/httpError.ts';
 import { hasAutomaticallyScorableAnswer } from '../services/questionScoring.ts';
 import { evaluateQuestionCorrectness } from './questions.ts';
 import { serializeStudentQuestion } from '../services/studentQuestionSerializer.ts';
@@ -330,7 +331,7 @@ const expireActiveTimedQuestion = async (assignment: any, expiredAt: Date) => {
 };
 
 // Get All Tests Assigned to Current Student
-router.get('/student/tests', authenticate, async (req: Request, res: Response) => {
+router.get('/student/tests', authenticate, async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     if (req.user!.role !== 'student') {
       return res.status(403).json({ error: 'Only student accounts can access candidate assessments' });
@@ -448,12 +449,12 @@ router.get('/student/tests', authenticate, async (req: Request, res: Response) =
 
     return res.json(result);
   } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to fetch student tests' });
+    return next(internalHttpError('Failed to fetch student tests', 'STUDENT_TEST_LIST_FAILED', err));
   }
 });
 
 // Start or Resume an Assessment
-router.post('/student/tests/:assignmentId/start', authenticate, async (req: Request, res: Response) => {
+router.post('/student/tests/:assignmentId/start', authenticate, async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const requestReceivedAt = new Date();
     if (req.user!.role !== 'student') {
@@ -751,12 +752,12 @@ router.post('/student/tests/:assignmentId/start', authenticate, async (req: Requ
       questions: sanitizedQuestions,
     });
   } catch (err: any) {
-    return res.status(500).json({ error: 'Unable to start test. Please try again.' });
+    return next(internalHttpError('Unable to start test. Please try again.', 'ASSESSMENT_START_FAILED', err));
   }
 });
 
 // Student Assessment Explicit Exit (Recorded as INCOMPLETE with Exit Type: EXIT)
-router.post('/student/tests/:assignmentId/exit', authenticate, requireStudentRole('Access denied'), parseJson1MiB, async (req: Request, res: Response) => {
+router.post('/student/tests/:assignmentId/exit', authenticate, requireStudentRole('Access denied'), parseJson1MiB, async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     if (req.user!.role !== 'student') {
       return res.status(403).json({ error: 'Access denied' });
@@ -772,12 +773,12 @@ router.post('/student/tests/:assignmentId/exit', authenticate, requireStudentRol
     }
     return res.json(result);
   } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to record assessment exit' });
+    return next(internalHttpError('Failed to record assessment exit', 'ASSESSMENT_EXIT_FAILED', err));
   }
 });
 
 // Security Lockout / Violation / Timeout Trigger (also sets status: INCOMPLETE)
-router.post('/student/tests/:assignmentId/lock', authenticate, requireStudentRole('Access forbidden'), parseJson1MiB, async (req: Request, res: Response) => {
+router.post('/student/tests/:assignmentId/lock', authenticate, requireStudentRole('Access forbidden'), parseJson1MiB, async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const { assignmentId } = req.params;
     const studentId = req.user!.studentId || req.user!.username;
@@ -790,12 +791,12 @@ router.post('/student/tests/:assignmentId/lock', authenticate, requireStudentRol
     }
     return res.json(result);
   } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to lock assessment' });
+    return next(internalHttpError('Failed to lock assessment', 'ASSESSMENT_LOCK_FAILED', err));
   }
 });
 
 // Student Logout Handler: Automatically marks any IN_PROGRESS test as INCOMPLETE with Exit Type: LOGOUT
-router.post('/student/logout', authenticate, async (req: Request, res: Response) => {
+router.post('/student/logout', authenticate, async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     if (req.user!.role !== 'student') {
       return res.json({ success: true, message: 'Logged out' });
@@ -830,18 +831,17 @@ router.post('/student/logout', authenticate, async (req: Request, res: Response)
         : 'Logged out successfully.'
     });
   } catch (err: any) {
-    console.error('[Student Logout Error]:', err.message || err);
     if (err instanceof AuthSessionStoreUnavailableError) {
       return res.status(503).json({ error: 'Unable to confirm logout. Please try again shortly.', code: 'AUTH_SESSION_UNAVAILABLE' });
     }
-    return res.status(500).json({ error: 'Failed to handle student logout' });
+    return next(internalHttpError('Failed to handle student logout', 'STUDENT_LOGOUT_FAILED', err));
   }
 });
 
 // Answer Question & Real-Time Timing / Correctness Evaluation
 // SEC-HIGH-04: Rate limiting on answer submission
 // SEC-CRIT-03: No real-time answer correctness leakage and no repeated answer changes
-router.post('/student/tests/:assignmentId/answer', authenticate, answerRateLimiter, requireStudentRole('Access denied'), parseJson1MiB, async (req: Request, res: Response) => {
+router.post('/student/tests/:assignmentId/answer', authenticate, answerRateLimiter, requireStudentRole('Access denied'), parseJson1MiB, async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const requestReceivedAt = new Date();
     const { assignmentId } = req.params;
@@ -1018,13 +1018,12 @@ router.post('/student/tests/:assignmentId/answer', authenticate, answerRateLimit
       ...serializeQuestionTimer(updatedAssignment),
     });
   } catch (err: any) {
-    console.error('[Student Answer Error]:', err.message || err);
-    return res.status(500).json({ error: 'Failed to save question answer' });
+    return next(internalHttpError('Failed to save question answer', 'STUDENT_ANSWER_FAILED', err));
   }
 });
 
 // Final Test Submission
-router.post('/student/tests/:assignmentId/submit', authenticate, requireStudentRole('Access denied'), parseJson5MiB, async (req: Request, res: Response) => {
+router.post('/student/tests/:assignmentId/submit', authenticate, requireStudentRole('Access denied'), parseJson5MiB, async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     const requestReceivedAt = new Date();
     const { assignmentId } = req.params;
@@ -1385,7 +1384,7 @@ router.post('/student/tests/:assignmentId/submit', authenticate, requireStudentR
       totalTimeTakenSeconds: totalTime,
     });
   } catch (err: any) {
-    return res.status(500).json({ error: 'Unable to submit test. Please try again.' });
+    return next(internalHttpError('Unable to submit test. Please try again.', 'ASSESSMENT_SUBMIT_FAILED', err));
   }
 });
 
