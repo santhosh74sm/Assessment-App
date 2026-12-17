@@ -2558,8 +2558,7 @@ export function PublishHistorySection({
     <div className="space-y-6 max-w-7xl">
       {/* Header */}
       <div>
-        <span className="text-xs font-mono uppercase text-indigo-600 dark:text-indigo-400 tracking-wider">Past Tests</span>
-        <h2 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white mt-0.5">Test History</h2>
+        <h2 className="text-xl sm:text-2xl font-semibold tracking-tight text-slate-900 dark:text-white">Test History</h2>
         <p className="text-sm text-slate-500 dark:text-slate-400">
           Records of all published tests with student completion and scores.
         </p>
@@ -2592,7 +2591,7 @@ export function PublishHistorySection({
       )}
 
       {/* Filter / Search bar */}
-      <div className="p-3.5 sm:p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 shadow-2xs">
+      <div className="p-3.5 sm:p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
         <div className="flex items-center gap-2">
           <span className="text-xs font-semibold uppercase text-slate-500 dark:text-slate-400">Total Tests:</span>
           <span className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-400 font-mono text-xs font-bold border border-indigo-200 dark:border-indigo-800">
@@ -2601,8 +2600,10 @@ export function PublishHistorySection({
         </div>
 
         <div className="relative w-full sm:w-72">
+          <label htmlFor="history-search" className="sr-only">Search test name or school</label>
           <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-3" />
           <input
+            id="history-search"
             type="text"
             placeholder="Search test name or school..."
             value={historySearch}

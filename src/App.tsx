@@ -61,7 +61,7 @@ function NotFoundView({ onNavigateHome }: { onNavigateHome: () => void }) {
   }, [onNavigateHome]);
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col justify-center items-center p-4 relative antialiased">
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col justify-center items-center px-4 py-20 sm:p-6 relative antialiased">
       {/* Theme Switcher in Top Right */}
       <div className="absolute top-4 right-4 z-20 flex items-center p-1 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs">
         <button
@@ -484,7 +484,7 @@ function AppContent() {
         </button>
       </div>
 
-      <div className="relative z-10 w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-7 sm:p-8 shadow-sm space-y-6">
+      <main className="relative z-10 w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 sm:p-8 shadow-sm space-y-6">
         {/* Brand Header */}
         <div className="text-center space-y-2">
           <div className="w-12 h-12 mx-auto rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-xs">
@@ -564,12 +564,13 @@ function AppContent() {
             ) : (
               <form onSubmit={handleForgotPasswordSubmit} className="space-y-4" autoComplete="off">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  <label htmlFor="recovery-username" className="block text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                     Username / Student ID
                   </label>
                   <div className="relative">
                     <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
                     <input
+                      id="recovery-username"
                       type="text"
                       required
                       autoComplete="off"
@@ -622,12 +623,13 @@ function AppContent() {
 
             <form key={loginFormKey} onSubmit={handleLoginOrSetup} className="space-y-4" autoComplete="off">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                <label htmlFor="login-username" className="block text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                   {setupMode ? 'Admin Username' : 'Username or Student ID'}
                 </label>
                 <div className="relative">
                   <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
                   <input
+                    id="login-username"
                     type="text"
                     required
                     autoComplete="off"
@@ -640,12 +642,13 @@ function AppContent() {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                <label htmlFor="login-password" className="block text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                   Password
                 </label>
                 <div className="relative">
                   <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
                   <input
+                    id="login-password"
                     type={showPassword ? 'text' : 'password'}
                     required
                     autoComplete="off"
@@ -700,7 +703,7 @@ function AppContent() {
             </form>
           </>
         )}
-      </div>
+      </main>
 
       {/* Quiet Footer */}
       <footer className="mt-8 text-center text-xs text-slate-400 dark:text-slate-600 font-mono">

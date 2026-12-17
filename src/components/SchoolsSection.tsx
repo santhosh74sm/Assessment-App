@@ -584,11 +584,10 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
   }
 
   return (
-    <div className="space-y-8 max-w-7xl">
+    <div className="space-y-6 max-w-7xl">
       {/* Header */}
       <div>
-        <span className="text-xs font-mono uppercase text-indigo-600 dark:text-indigo-400 tracking-wider">Schools & Students</span>
-        <h2 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white mt-0.5">Schools & Students</h2>
+        <h2 className="text-xl sm:text-2xl font-semibold tracking-tight text-slate-900 dark:text-white">Schools & Students</h2>
         <p className="text-sm text-slate-600 dark:text-slate-400">
           Add schools, create school admin logins, add students, and view student lists.
         </p>
@@ -697,19 +696,20 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
       )}
 
       {/* Top Grid: Create School & Active Schools list */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
         {/* Create School Form */}
-        <div className="p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4">
+        <div className="p-4 sm:p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
           <h3 className="font-bold text-lg text-slate-900 dark:text-white flex items-center gap-2">
             <Building2 className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
             Add School
           </h3>
           <form onSubmit={handleCreateSchool} className="space-y-4">
             <div>
-              <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-400 mb-1">
+              <label htmlFor="new-school-name" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">
                 School Name
               </label>
               <input
+                id="new-school-name"
                 type="text"
                 required
                 placeholder="e.g. Green Valley Public School"
@@ -719,10 +719,11 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-400 mb-1">
+              <label htmlFor="new-school-code" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">
                 School Short Code
               </label>
               <input
+                id="new-school-code"
                 type="text"
                 required
                 placeholder="e.g. GVPS"
@@ -743,27 +744,26 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
         </div>
 
         {/* Active School Workspaces List */}
-        <div className="lg:col-span-2 space-y-4">
-          <div className="flex items-center justify-between">
+        <div className="xl:col-span-2 space-y-4 min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-1">
             <h3 className="font-bold text-lg text-slate-900 dark:text-white">Schools ({schools.length})</h3>
             <span className="text-xs text-slate-500 dark:text-slate-400">Select a school to view its students below</span>
           </div>
 
           {sortedSchools.length > 0 ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 max-h-[320px] overflow-y-auto pr-1">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[420px] overflow-y-auto pr-1">
               {sortedSchools.map((sch) => {
                 const isSelected = activeSchoolId === sch.id;
                 return (
                   <div
                     key={sch.id}
-                    onClick={() => selectSchool(sch.id)}
-                    className={`p-5 rounded-2xl border flex flex-col justify-between cursor-pointer transition-all ${
+                    className={`p-4 rounded-xl border flex flex-col justify-between transition-colors ${
                       isSelected
-                        ? 'selected-school-card bg-indigo-50 border-indigo-500 shadow-lg shadow-indigo-500/10 ring-1 ring-indigo-500 dark:bg-indigo-950/40 dark:border-indigo-500'
+                        ? 'selected-school-card bg-indigo-50 border-indigo-500 dark:bg-indigo-950/40 dark:border-indigo-500'
                         : 'bg-white border-slate-200 hover:border-slate-300 dark:bg-slate-900 dark:border-slate-800 dark:hover:border-slate-700'
                     }`}
                   >
-                    <div>
+                    <button type="button" aria-pressed={isSelected} onClick={() => selectSchool(sch.id)} className="block w-full text-left cursor-pointer rounded-lg">
                       <div className="flex items-center justify-between">
                         <span className="text-xs px-2.5 py-1 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200 font-mono font-bold dark:bg-indigo-950 dark:text-indigo-400 dark:border-indigo-800/60">
                           {sch.code}
@@ -777,13 +777,13 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
                         )}
                       </div>
                       <h4 className="font-bold text-base mt-2 text-slate-900 dark:text-white">{sch.name}</h4>
-                    </div>
+                    </button>
 
-                    <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2">
+                    <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
                       <span className="text-[11px] text-slate-500 dark:text-slate-400">
                         {sch.createdAt ? new Date(sch.createdAt).toLocaleDateString() : 'Active'}
                       </span>
-                      <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <button
                           type="button"
                           title="Add School Admin"
@@ -821,17 +821,18 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
       </div>
 
       {/* Student Registration Form */}
-      <div className="p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4">
+      <div className="p-4 sm:p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
         <h3 className="font-bold text-lg text-slate-900 dark:text-white flex items-center gap-2">
           <UserPlus className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
           Add Student
         </h3>
-        <form onSubmit={handleCreateStudent} className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
+        <form onSubmit={handleCreateStudent} className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
           <div className="sm:col-span-2">
-            <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-400 mb-1">
+            <label htmlFor="student-school" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">
               Select School
             </label>
             <select
+              id="student-school"
               value={studentForm.schoolId}
               onChange={(e) => setStudentForm({ ...studentForm, schoolId: e.target.value })}
               required
@@ -847,10 +848,11 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
           </div>
 
           <div className="sm:col-span-2">
-            <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-400 mb-1">
+            <label htmlFor="student-name" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">
               Student Name
             </label>
             <input
+              id="student-name"
               type="text"
               required
               placeholder="e.g. Sophia Martinez"
@@ -861,10 +863,11 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
           </div>
 
           <div className="sm:col-span-2">
-            <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-400 mb-1">
+            <label htmlFor="student-admission" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">
               Admission Number
             </label>
             <input
+              id="student-admission"
               type="text"
               required
               placeholder="e.g. ADM-2026-99"
@@ -877,10 +880,11 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
           </div>
 
           <div>
-            <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-400 mb-1">
+            <label htmlFor="student-class" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">
               Class
             </label>
             <select
+              id="student-class"
               value={studentForm.className}
               onChange={(e) => setStudentForm({ ...studentForm, className: e.target.value })}
               required
@@ -903,10 +907,11 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
           </div>
 
           <div>
-            <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-400 mb-1">
+            <label htmlFor="student-section" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">
               Section
             </label>
             <input
+              id="student-section"
               type="text"
               required
               placeholder="e.g. A, B, AB"
@@ -918,7 +923,7 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
             />
           </div>
 
-          <div className="sm:col-span-2 lg:col-span-4 flex items-end">
+          <div className="sm:col-span-2 flex items-end">
             <button
               type="submit"
               disabled={isSubmittingStudent || schools.length === 0}

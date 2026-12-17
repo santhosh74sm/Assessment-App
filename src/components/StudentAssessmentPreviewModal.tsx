@@ -316,7 +316,7 @@ export function StudentAssessmentPreviewModal({
             /* Active Question Screen (Student Experience) */
             <div className="space-y-6">
               {/* Top Game Bar */}
-              <div className="flex items-center justify-between gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3 sm:p-4 rounded-xl shadow-xs">
+              <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3 sm:p-4 rounded-xl">
                 <div className="min-w-0 flex-1">
                   <span className="text-xs font-mono text-indigo-600 dark:text-indigo-400 font-medium block truncate">
                     {title} {subtitle ? `· ${subtitle}` : ''}
@@ -327,7 +327,7 @@ export function StudentAssessmentPreviewModal({
                 </div>
 
                 {/* Per-Question Countdown Timer */}
-                <div className="flex items-center gap-2 sm:gap-4 shrink-0">
+                <div className="flex items-center justify-between sm:justify-end gap-2 sm:gap-4 w-full sm:w-auto shrink-0">
                   {initialTime > 0 && (
                     <div
                       className={`flex items-center gap-1.5 sm:gap-2 px-3 py-1.5 rounded-xl font-mono text-xs sm:text-sm font-bold transition-all ${
@@ -350,6 +350,17 @@ export function StudentAssessmentPreviewModal({
                     Exit Preview
                   </button>
                 </div>
+              </div>
+
+              <div
+                role="progressbar"
+                aria-label="Preview progress"
+                aria-valuemin={0}
+                aria-valuemax={activeQuestions.length}
+                aria-valuenow={currentIndex + 1}
+                className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden"
+              >
+                <div className="h-full bg-indigo-600 dark:bg-indigo-400" style={{ width: `${((currentIndex + 1) / activeQuestions.length) * 100}%` }} />
               </div>
 
               {/* Flame Puzzle Canvas Mini-Game */}
@@ -379,10 +390,11 @@ export function StudentAssessmentPreviewModal({
               {/* Written Explanation (Optional) - Shown only when enabled */}
               {Boolean(currentQ.enableWrittenExplanation) && (
                 <div className="space-y-1.5 pt-2">
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  <label htmlFor="preview-explanation" className="block text-sm font-semibold text-slate-700 dark:text-slate-300">
                     Your Explanation (Optional)
                   </label>
                   <textarea
+                    id="preview-explanation"
                     rows={3}
                     value={currentWrittenExplanation}
                     onChange={(e) => {

@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
-import confetti from 'canvas-confetti';
 import { Check, ArrowUp, ArrowDown, GripVertical, Maximize2, X, Image as ImageIcon } from 'lucide-react';
 import { useTheme } from '../context/ThemeContext';
 
@@ -168,13 +167,6 @@ export function FlameMiniGameCanvas({
     4, 3, 8,
   ]);
 
-  // Check user preference for reduced motion
-  const checkReducedMotion = () => {
-    return typeof window !== 'undefined' && window.matchMedia
-      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
-      : false;
-  };
-
   // Particle animation loop simulation inside Flame canvas
   // When prefers-reduced-motion: reduce is enabled, display only a static, subtle background grid and stop the particle animation
   useEffect(() => {
@@ -305,17 +297,11 @@ export function FlameMiniGameCanvas({
     if (disabled) return;
     const updated = { ...matchState, [left]: right };
     onAnswerSubmit(updated);
-    if (!checkReducedMotion()) {
-      confetti({ particleCount: 20, spread: 40, origin: { y: 0.8 } });
-    }
   };
 
   const handleOptionClick = (opt: string) => {
     if (disabled) return;
     onAnswerSubmit(opt);
-    if (!checkReducedMotion()) {
-      confetti({ particleCount: 25, spread: 50, origin: { y: 0.8 } });
-    }
   };
 
   const handleMultipleOptionToggle = (opt: string) => {
@@ -333,9 +319,6 @@ export function FlameMiniGameCanvas({
       updated = [...currentList, opt];
     }
     onAnswerSubmit(updated);
-    if (!checkReducedMotion()) {
-      confetti({ particleCount: 20, spread: 45, origin: { y: 0.8 } });
-    }
   };
 
   const isMultiple = answerType === 'multiple';
@@ -430,9 +413,11 @@ export function FlameMiniGameCanvas({
                 </button>
               </div>
             )}
-            <div
+            <button
+              type="button"
+              aria-label={`Enlarge ${promptImages[0].label || 'illustration'}`}
               onClick={() => setActiveZoomImage(promptImages[0])}
-              className="p-4 bg-slate-100/60 dark:bg-slate-950/40 flex items-center justify-center cursor-pointer min-h-[200px] max-h-[360px] overflow-hidden group relative"
+              className="w-full p-4 bg-slate-100/60 dark:bg-slate-950/40 flex items-center justify-center cursor-pointer min-h-[200px] max-h-[360px] overflow-hidden group relative"
             >
               <img
                 src={promptImages[0].url}
@@ -444,7 +429,7 @@ export function FlameMiniGameCanvas({
                 <Maximize2 className="w-3 h-3" />
                 <span>Click to enlarge</span>
               </div>
-            </div>
+            </button>
             {promptImages[0].caption && (
               <div className="px-4 py-2 text-xs text-slate-600 dark:text-slate-400 bg-white dark:bg-slate-900 border-t border-slate-100 dark:border-slate-800 text-center">
                 {promptImages[0].caption}
@@ -470,15 +455,18 @@ export function FlameMiniGameCanvas({
                     <button
                       type="button"
                       onClick={() => setActiveZoomImage(img)}
+                      aria-label={`Enlarge ${displayLabel}`}
                       className="p-1 rounded text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
                       title="Click to enlarge"
                     >
                       <Maximize2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                  <div
+                  <button
+                    type="button"
+                    aria-label={`Enlarge ${displayLabel}`}
                     onClick={() => setActiveZoomImage(img)}
-                    className={`flex-1 ${isRankingMode ? 'p-3 min-h-[160px] sm:min-h-[180px] max-h-[240px]' : 'p-2 min-h-[140px] max-h-[200px]'} bg-slate-100/60 dark:bg-slate-950/40 flex items-center justify-center cursor-pointer overflow-hidden group`}
+                    className={`w-full flex-1 ${isRankingMode ? 'p-3 min-h-[160px] sm:min-h-[180px] max-h-[240px]' : 'p-2 min-h-[140px] max-h-[200px]'} bg-slate-100/60 dark:bg-slate-950/40 flex items-center justify-center cursor-pointer overflow-hidden group`}
                   >
                     <img
                       src={img.url}
@@ -486,7 +474,7 @@ export function FlameMiniGameCanvas({
                       className={`${isRankingMode ? 'max-h-[210px]' : 'max-h-[180px]'} w-auto max-w-full object-contain rounded transition-transform duration-200 group-hover:scale-[1.02]`}
                       loading="lazy"
                     />
-                  </div>
+                  </button>
                   {img.caption && (
                     <div className="px-3.5 py-2 text-[11px] sm:text-xs text-slate-600 dark:text-slate-400 border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900">
                       {img.caption}
@@ -641,7 +629,7 @@ export function FlameMiniGameCanvas({
                     onDragStart={(e) => handleDragStart(e, idx)}
                     onDragOver={handleDragOver}
                     onDrop={(e) => handleDrop(e, idx)}
-                    className={`flex items-center gap-2.5 sm:gap-3.5 p-3 sm:p-3.5 rounded-xl border transition-all ${
+                    className={`flex flex-wrap sm:flex-nowrap items-center gap-2.5 sm:gap-3.5 p-3 sm:p-3.5 rounded-xl border transition-colors ${
                       isDragged
                         ? 'opacity-40 border-dashed border-indigo-400 bg-indigo-50/50 dark:bg-indigo-950/30'
                         : 'bg-white dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 hover:border-indigo-300 dark:hover:border-indigo-600/60 shadow-2xs'
@@ -650,7 +638,7 @@ export function FlameMiniGameCanvas({
                     {/* Drag Handle */}
                     <div
                       title="Drag to reorder"
-                      className="cursor-grab active:cursor-grabbing p-1 text-slate-400 hover:text-slate-600 dark:text-slate-500 dark:hover:text-slate-300 select-none touch-none shrink-0"
+                      className="hidden sm:block cursor-grab active:cursor-grabbing p-1 text-slate-400 hover:text-slate-600 dark:text-slate-500 dark:hover:text-slate-300 select-none touch-none shrink-0"
                     >
                       <GripVertical className="w-4 h-4" />
                     </div>
@@ -671,19 +659,19 @@ export function FlameMiniGameCanvas({
                     </div>
 
                     {/* Statement Content */}
-                    <span className="text-sm sm:text-base font-medium text-slate-900 dark:text-slate-100 flex-1 min-w-0 break-words">
+                    <span className="text-sm sm:text-base font-medium text-slate-900 dark:text-slate-100 flex-1 min-w-[7rem] break-words">
                       {item.text}
                     </span>
 
                     {/* Up / Down Controls (Accessible & Mobile Friendly) */}
-                    <div className="flex items-center gap-1 shrink-0">
+                    <div className="flex items-center justify-end gap-1 w-full sm:w-auto shrink-0">
                       <button
                         type="button"
                         onClick={() => moveRankingItem(idx, idx - 1)}
                         disabled={disabled || isFirst}
                         aria-label={`Move statement ${rankNum} up`}
                         title="Move up"
-                        className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                        className="min-w-10 min-h-10 p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
                       >
                         <ArrowUp className="w-3.5 h-3.5" />
                       </button>
@@ -693,7 +681,7 @@ export function FlameMiniGameCanvas({
                         disabled={disabled || isLast}
                         aria-label={`Move statement ${rankNum} down`}
                         title="Move down"
-                        className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                        className="min-w-10 min-h-10 p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
                       >
                         <ArrowDown className="w-3.5 h-3.5" />
                       </button>

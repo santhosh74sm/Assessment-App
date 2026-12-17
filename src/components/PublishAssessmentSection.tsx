@@ -2959,21 +2959,18 @@ export function PublishAssessmentSection({
   };
 
   return (
-    <div className="space-y-8 max-w-5xl">
+    <div className="space-y-6 max-w-6xl">
       {/* Header with Save Template & Saved Templates Controls */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2">
-            <span className="text-xs font-mono uppercase text-indigo-600 dark:text-indigo-400 font-semibold tracking-wider">
-              {isEditMode ? 'Edit Assessment' : 'Create & Publish Assessment'}
-            </span>
             {isEditMode && (
               <span className="text-[11px] px-2 py-0.5 rounded font-mono bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 font-bold uppercase tracking-wide">
                 Edit Mode
               </span>
             )}
           </div>
-          <h2 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white mt-1">
+          <h2 className="text-xl sm:text-2xl font-semibold tracking-tight text-slate-900 dark:text-white mt-1">
             {isEditMode ? 'Edit Test' : 'Publish Test'}
           </h2>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
@@ -2984,7 +2981,7 @@ export function PublishAssessmentSection({
         </div>
 
         {/* Top-Right Area Controls: Saved Templates & Save Template */}
-        <div className="flex items-center gap-2.5 shrink-0 self-start sm:self-center">
+        <div className="flex flex-wrap items-center gap-2.5 self-start lg:self-center">
           {/* Saved Templates Button */}
           <button
             type="button"
@@ -3008,7 +3005,7 @@ export function PublishAssessmentSection({
           <button
             type="button"
             onClick={handleOpenSaveTemplateModal}
-            className="w-8.5 h-8.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white shadow-2xs transition-colors cursor-pointer group relative flex items-center justify-center"
+            className="min-w-10 min-h-10 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white transition-colors cursor-pointer group relative flex items-center justify-center"
             title="Save Test"
             aria-label="Save Test"
           >
@@ -3045,10 +3042,11 @@ export function PublishAssessmentSection({
       <form onSubmit={handlePublish} className="space-y-6">
         {/* Publish Name */}
         <div className="p-5 sm:p-6 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2 shadow-2xs">
-          <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+          <label htmlFor="publish-test-name" className="block text-sm font-medium text-slate-700 dark:text-slate-300">
             Test Name <span className="text-rose-500">*</span>
           </label>
           <input
+            id="publish-test-name"
             type="text"
             required
             placeholder="e.g. Class 7 Reasoning & Thinking Test - September"
@@ -3063,6 +3061,7 @@ export function PublishAssessmentSection({
           <button
             type="button"
             onClick={() => setPublishMode('Selected Questions')}
+            aria-pressed={publishMode === 'Selected Questions'}
             className={`p-5 rounded-xl border text-left transition-colors cursor-pointer shadow-2xs ${
               publishMode === 'Selected Questions'
                 ? 'bg-indigo-50/70 dark:bg-indigo-950/40 border-indigo-500 dark:border-indigo-500 ring-2 ring-indigo-500/20'
@@ -3095,6 +3094,7 @@ export function PublishAssessmentSection({
           <button
             type="button"
             onClick={() => setPublishMode('Random Questions')}
+            aria-pressed={publishMode === 'Random Questions'}
             className={`p-5 rounded-xl border text-left transition-colors cursor-pointer shadow-2xs ${
               publishMode === 'Random Questions'
                 ? 'bg-indigo-50/70 dark:bg-indigo-950/40 border-indigo-500 dark:border-indigo-500 ring-2 ring-indigo-500/20'

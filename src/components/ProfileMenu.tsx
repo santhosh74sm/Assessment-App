@@ -13,6 +13,7 @@ import {
   AlertTriangle 
 } from 'lucide-react';
 import { useTheme } from '../context/ThemeContext';
+import { formatClassLabel } from '../utils/formatClassLabel.ts';
 import type { AuthenticatedUser } from '../types.ts';
 
 interface ProfileMenuProps {
@@ -237,7 +238,7 @@ export function ProfileMenu({
                   <div className="truncate">
                     <span className="text-slate-500 dark:text-slate-500">Grade / Class: </span>
                     <span className="text-slate-800 dark:text-slate-300 font-semibold">
-                      Class {user.className} {user.section ? `(${user.section})` : ''}
+                      {formatClassLabel(user.className, user.section)}
                     </span>
                   </div>
                 )}

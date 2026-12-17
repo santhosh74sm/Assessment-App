@@ -9,6 +9,10 @@
  */
 
 :root {
+  color-scheme: light;
+  --space-page: clamp(1rem, 2vw, 2rem);
+  --radius-control: 0.5rem;
+  --radius-surface: 0.75rem;
   --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
@@ -43,6 +47,7 @@
 /* Dark Mode Tokens */
 html.dark,
 html[data-theme="dark"] {
+  color-scheme: dark;
   --color-primary: #6366f1;
   --color-primary-hover: #818cf8;
   --color-primary-active: #a5b4fc;
@@ -80,6 +85,52 @@ body {
   background-color: var(--color-bg-canvas);
   color: var(--color-text-primary);
   transition: background-color 0.2s cubic-bezier(0.16, 1, 0.3, 1), color 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+#root { min-height: 100vh; min-width: 0; }
+button, input, select, textarea { font: inherit; }
+button { touch-action: manipulation; }
+img, svg, video, canvas { max-width: 100%; }
+img, video { height: auto; }
+
+/* Common surfaces share a consistent density across role workspaces. */
+main { min-width: 0; }
+main > div { min-width: 0; }
+main [class*="grid-cols-"] > * { min-width: 0; }
+
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+select, textarea {
+  min-height: 2.625rem;
+  max-width: 100%;
+}
+textarea { min-height: 5rem; }
+input:disabled, select:disabled, textarea:disabled, button:disabled { cursor: not-allowed; }
+
+/* Dialogs stay usable with the on-screen keyboard and short landscape viewports. */
+[class*="fixed inset-0"][class*="z-50"] { overflow-y: auto; overscroll-behavior: contain; }
+[class*="fixed inset-0"][class*="z-50"] > div {
+  max-width: min(100%, var(--dialog-width, 56rem));
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* Tables retain their column relationships while remaining reachable by touch. */
+.overflow-x-auto { overscroll-behavior-inline: contain; scrollbar-gutter: stable; }
+table { font-variant-numeric: tabular-nums; }
+
+@media (max-width: 639px) {
+  body { font-size: 0.875rem; }
+  main { padding-inline: var(--space-page) !important; }
+  [class*="fixed inset-0"][class*="z-50"] { padding: 0.75rem; align-items: center; }
+  [class*="fixed inset-0"][class*="z-50"] > div {
+    max-height: calc(100dvh - 1.5rem);
+    padding: min(1.25rem, 4vw);
+    margin-block: auto;
+  }
+  .saas-table th, .saas-table td { padding: 0.625rem; }
+  .answer-option-btn { min-height: 3rem; }
 }
 
 /* Optical compensation for Dark Mode typography */

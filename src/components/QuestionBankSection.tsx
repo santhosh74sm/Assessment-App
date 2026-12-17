@@ -1011,18 +1011,15 @@ export function QuestionBankSection({
   }, [viewGroupModal, questionGroups, groupQuestions, groupDifficultyCounts, modalSearch, groupQuestionsTotal]);
 
   return (
-    <div className="space-y-8 max-w-7xl">
+    <div className="space-y-6 max-w-7xl">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <span className="text-xs font-mono uppercase text-indigo-600 dark:text-indigo-400 font-semibold tracking-wider">
-            Curriculum & Questions
-          </span>
-          <h2 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white mt-0.5">
+          <h2 className="text-xl sm:text-2xl font-semibold tracking-tight text-slate-900 dark:text-white">
             Question Bank & Groups
           </h2>
           <p className="text-sm text-slate-600 dark:text-slate-400 max-w-3xl">
-            Organize questions into subject groups (such as Creativity, Thinking, Reasoning, Aptitude), calibrate difficulty tiers (Easy, Medium, Hard), attach pictorial images via AWS S3, and maintain answer keys.
+            Organize question groups, set difficulty and answer keys, and add images where they help students.
           </p>
         </div>
       </div>
@@ -1048,19 +1045,20 @@ export function QuestionBankSection({
       )}
 
       {/* Top Row: Create Group & Create Question */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
         {/* Create Group */}
-        <div className="p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-4">
+        <div className="p-4 sm:p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
           <h3 className="font-bold text-lg text-slate-900 dark:text-white flex items-center gap-2">
             <PlusCircle className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
             Add Question Group
           </h3>
           <form onSubmit={handleCreateGroup} className="space-y-4">
             <div>
-              <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-400 mb-1.5 tracking-wider">
+              <label htmlFor="new-group-name" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">
                 Group Name
               </label>
               <input
+                id="new-group-name"
                 type="text"
                 required
                 placeholder="e.g. Aptitude, Creativity, Thinking"
@@ -1070,10 +1068,11 @@ export function QuestionBankSection({
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-400 mb-1.5 tracking-wider">
+              <label htmlFor="new-group-description" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">
                 Description
               </label>
               <textarea
+                id="new-group-description"
                 rows={3}
                 placeholder="Short description of this question group"
                 value={newGroupDesc}
@@ -1092,7 +1091,7 @@ export function QuestionBankSection({
         </div>
 
         {/* Create / Edit Question */}
-        <div id="question-form-container" className="lg:col-span-2 p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-4">
+        <div id="question-form-container" className="xl:col-span-2 p-4 sm:p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4 min-w-0">
           <div className="flex items-center justify-between">
             <h3 className="font-bold text-lg text-slate-900 dark:text-white flex items-center gap-2">
               {editingQuestionItem ? (
@@ -1115,10 +1114,11 @@ export function QuestionBankSection({
           </div>
           <form onSubmit={handleCreateQuestion} className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
-              <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-400 mb-1.5 tracking-wider">
+              <label htmlFor="question-group" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">
                 Group
               </label>
               <select
+                id="question-group"
                 value={
                   questionForm.groupId && sortedQuestionGroups.some((g) => g.id === questionForm.groupId)
                     ? questionForm.groupId
@@ -1140,10 +1140,11 @@ export function QuestionBankSection({
             </div>
 
             <div>
-              <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-400 mb-1.5 tracking-wider">
+              <label htmlFor="question-difficulty" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">
                 Difficulty
               </label>
               <select
+                id="question-difficulty"
                 value={questionForm.difficulty}
                 onChange={(e) => setQuestionForm({ ...questionForm, difficulty: e.target.value })}
                 className="w-full px-3.5 py-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white focus:bg-white dark:focus:bg-slate-800 focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 outline-none transition-colors"
@@ -1155,10 +1156,11 @@ export function QuestionBankSection({
             </div>
 
             <div>
-              <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-400 mb-1.5 tracking-wider">
+              <label htmlFor="question-time-limit" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">
                 Time Limit <span className="text-slate-400 normal-case">(Seconds, Optional)</span>
               </label>
               <input
+                id="question-time-limit"
                 type="number"
                 min={1}
                 placeholder="e.g. 30"
@@ -1169,10 +1171,11 @@ export function QuestionBankSection({
             </div>
 
             <div className="sm:col-span-2 md:col-span-3">
-              <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-400 mb-1.5 tracking-wider">
+              <label htmlFor="question-text" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">
                 Question Text
               </label>
               <input
+                id="question-text"
                 type="text"
                 required
                 placeholder="e.g. Decode the hidden word puzzle from emojis: ☀️ + 👓 = ?"
@@ -1504,13 +1507,13 @@ export function QuestionBankSection({
           </span>
         </div>
         {sortedQuestionGroups.length > 0 ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
             {sortedQuestionGroups.map((grp) => {
               const breakdown = getGroupBreakdown(grp);
               return (
                 <div
                   key={grp.id || grp._id}
-                  className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs hover:border-slate-300 dark:hover:border-slate-700 transition-colors flex flex-col justify-between"
+                  className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 transition-colors flex flex-col justify-between min-w-0"
                 >
                   <div>
                     <div className="flex items-center justify-between">
@@ -1518,16 +1521,16 @@ export function QuestionBankSection({
                     </div>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 line-clamp-1">{grp.description || 'No description'}</p>
 
-                    <div className="grid grid-cols-3 gap-2 mt-4 text-center">
-                      <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800">
+                    <div className="grid grid-cols-3 gap-2 mt-4 pt-3 border-t border-slate-200 dark:border-slate-800 text-center">
+                      <div>
                         <span className="text-[11px] text-emerald-700 dark:text-emerald-400 block font-semibold">Easy</span>
                         <span className="text-sm font-bold font-mono text-slate-900 dark:text-white tabular-nums">{breakdown.Easy.count}</span>
                       </div>
-                      <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800">
+                      <div>
                         <span className="text-[11px] text-amber-700 dark:text-amber-400 block font-semibold">Medium</span>
                         <span className="text-sm font-bold font-mono text-slate-900 dark:text-white tabular-nums">{breakdown.Medium.count}</span>
                       </div>
-                      <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800">
+                      <div>
                         <span className="text-[11px] text-rose-700 dark:text-rose-400 block font-semibold">Hard</span>
                         <span className="text-sm font-bold font-mono text-slate-900 dark:text-white tabular-nums">{breakdown.Hard.count}</span>
                       </div>

@@ -224,13 +224,14 @@ export function SuperAdminDashboard({ token, currentUser, onLogout }: SuperAdmin
         right: 0,
         zIndex: 9999,
       }}
-      className="fixed bottom-0 inset-x-0 z-50 md:hidden bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border-t border-slate-200/90 dark:border-slate-800/90 shadow-2xl shadow-slate-950/20 px-3 py-2 pb-[max(0.6rem,env(safe-area-inset-bottom))] pointer-events-auto"
+      className="fixed bottom-0 inset-x-0 z-50 lg:hidden bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 px-2 sm:px-3 py-2 pb-[max(0.6rem,env(safe-area-inset-bottom))] pointer-events-auto"
     >
       <div className="max-w-md mx-auto w-full flex items-center justify-around gap-1">
         {/* 1. Schools & Students */}
         <button
           type="button"
           onClick={() => setActiveTab('schools')}
+          aria-pressed={activeTab === 'schools'}
           className={`flex-1 flex flex-col items-center justify-center py-2 px-1 rounded-xl transition-all cursor-pointer ${
             activeTab === 'schools'
               ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/30 font-bold scale-[1.02]'
@@ -248,6 +249,7 @@ export function SuperAdminDashboard({ token, currentUser, onLogout }: SuperAdmin
         <button
           type="button"
           onClick={() => setActiveTab('question_bank')}
+          aria-pressed={activeTab === 'question_bank'}
           className={`flex-1 flex flex-col items-center justify-center py-2 px-1 rounded-xl transition-all cursor-pointer ${
             activeTab === 'question_bank'
               ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/30 font-bold scale-[1.02]'
@@ -265,6 +267,7 @@ export function SuperAdminDashboard({ token, currentUser, onLogout }: SuperAdmin
         <button
           type="button"
           onClick={() => setActiveTab('publish')}
+          aria-pressed={activeTab === 'publish'}
           className={`flex-1 flex flex-col items-center justify-center py-2 px-1 rounded-xl transition-all cursor-pointer ${
             activeTab === 'publish'
               ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/30 font-bold scale-[1.02]'
@@ -285,6 +288,7 @@ export function SuperAdminDashboard({ token, currentUser, onLogout }: SuperAdmin
             setSelectedHistoryDetail(null);
             setActiveTab('history');
           }}
+          aria-pressed={activeTab === 'history'}
           className={`flex-1 flex flex-col items-center justify-center py-2 px-1 rounded-xl transition-all cursor-pointer ${
             activeTab === 'history'
               ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/30 font-bold scale-[1.02]'
@@ -303,9 +307,9 @@ export function SuperAdminDashboard({ token, currentUser, onLogout }: SuperAdmin
 
   return (
     <>
-      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col md:flex-row font-sans">
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col lg:flex-row font-sans">
       {/* Sidebar Navigation - Strictly the 5 specified items */}
-      <aside className="w-full md:w-64 bg-white dark:bg-slate-900 border-b md:border-b-0 md:border-r border-slate-200 dark:border-slate-800 p-4 shrink-0 flex flex-col justify-between">
+      <aside className="w-full lg:w-60 xl:w-64 bg-white dark:bg-slate-900 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-slate-800 p-3 sm:p-4 shrink-0 flex flex-col justify-between">
         <div>
           {/* Brand Header */}
           <div className="flex items-center justify-between px-3 py-2 md:py-3 md:border-b border-slate-200 dark:border-slate-800 md:mb-5">
@@ -322,7 +326,7 @@ export function SuperAdminDashboard({ token, currentUser, onLogout }: SuperAdmin
             </div>
 
             {/* Mobile-only Top Profile Button */}
-            <div className="md:hidden shrink-0">
+            <div className="lg:hidden shrink-0">
               <ProfileMenu 
                 user={currentUser || { username: 'Super Admin', role: 'super_admin' }} 
                 onLogout={onLogout || (() => {})} 
@@ -331,11 +335,12 @@ export function SuperAdminDashboard({ token, currentUser, onLogout }: SuperAdmin
           </div>
 
           {/* Strictly 4 Navigation Items - Desktop only */}
-          <nav className="hidden md:block space-y-1">
+          <nav aria-label="Main navigation" className="hidden lg:block space-y-1">
             {/* 1. Schools & Students */}
             <button
               type="button"
               onClick={() => setActiveTab('schools')}
+              aria-pressed={activeTab === 'schools'}
               className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 activeTab === 'schools'
                   ? 'bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-400 font-semibold shadow-2xs'
@@ -350,6 +355,7 @@ export function SuperAdminDashboard({ token, currentUser, onLogout }: SuperAdmin
             <button
               type="button"
               onClick={() => setActiveTab('question_bank')}
+              aria-pressed={activeTab === 'question_bank'}
               className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 activeTab === 'question_bank'
                   ? 'bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-400 font-semibold shadow-2xs'
@@ -364,6 +370,7 @@ export function SuperAdminDashboard({ token, currentUser, onLogout }: SuperAdmin
             <button
               type="button"
               onClick={() => setActiveTab('publish')}
+              aria-pressed={activeTab === 'publish'}
               className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 activeTab === 'publish'
                   ? 'bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-400 font-semibold shadow-2xs'
@@ -381,6 +388,7 @@ export function SuperAdminDashboard({ token, currentUser, onLogout }: SuperAdmin
                 setSelectedHistoryDetail(null);
                 setActiveTab('history');
               }}
+              aria-pressed={activeTab === 'history'}
               className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 activeTab === 'history'
                   ? 'bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-400 font-semibold shadow-2xs'
@@ -403,7 +411,7 @@ export function SuperAdminDashboard({ token, currentUser, onLogout }: SuperAdmin
       {/* Main Workspace Column */}
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
         {/* Main Authenticated Header with Breadcrumbs & Profile Menu */}
-        <header className="hidden md:flex h-14 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-6 items-center justify-between shrink-0 z-30">
+        <header className="hidden lg:flex h-14 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-6 items-center justify-between shrink-0 z-30">
           <div className="flex items-center gap-2 text-xs">
             <span className="text-slate-400 font-medium">Platform</span>
             <span className="text-slate-300 dark:text-slate-600">/</span>
@@ -424,7 +432,7 @@ export function SuperAdminDashboard({ token, currentUser, onLogout }: SuperAdmin
 
         {/* Main Content Area - Renders ONLY the selected section */}
         <main
-          className="test-history-scroll-container flex-1 p-4 sm:p-6 md:p-8 pb-20 md:pb-8 overflow-y-auto bg-slate-50 dark:bg-slate-950"
+          className="test-history-scroll-container flex-1 min-w-0 p-4 sm:p-6 lg:p-8 pb-24 lg:pb-8 overflow-y-auto bg-slate-50 dark:bg-slate-950"
           style={{ overflowAnchor: 'none' }}
         >
           <Suspense fallback={<SectionLoadingFallback />}>

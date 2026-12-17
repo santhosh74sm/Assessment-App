@@ -91,11 +91,13 @@ export function ForcePasswordModal({ username, token, onSuccess }: ForcePassword
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+            <label htmlFor="new-password" className="block text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
               New Password
             </label>
             <div className="relative">
               <input
+                id="new-password"
+                autoFocus
                 type={showNewPassword ? 'text' : 'password'}
                 required
                 value={newPassword}
@@ -120,11 +122,12 @@ export function ForcePasswordModal({ username, token, onSuccess }: ForcePassword
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+            <label htmlFor="confirm-password" className="block text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
               Confirm New Password
             </label>
             <div className="relative">
               <input
+                id="confirm-password"
                 type={showConfirmPassword ? 'text' : 'password'}
                 required
                 value={confirmPassword}

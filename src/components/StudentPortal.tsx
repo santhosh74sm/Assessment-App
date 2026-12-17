@@ -13,6 +13,7 @@ import { ProfileMenu } from './ProfileMenu.tsx';
 import confetti from 'canvas-confetti';
 import { getAttemptPosition, saveStudentAnswer, type PendingStudentAnswer } from '../utils/studentAnswerSave.ts';
 import { formatAvailabilityWindow } from '../utils/dateTime.ts';
+import { formatClassLabel } from '../utils/formatClassLabel.ts';
 import { getAuthHeaders, getCsrfToken } from '../utils/csrf.ts';
 import type { AuthenticatedUser, StudentAssignmentView } from '../types.ts';
 import type { StudentAnswerValue } from '../../shared/types/index.ts';
@@ -483,12 +484,12 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
               {studentProfile?.studentName || studentProfile?.username || user?.studentName || user?.username}
             </h1>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate max-w-[140px] sm:max-w-xs">
-              Class {studentProfile?.className || user?.className}{studentProfile?.section || user?.section ? ` (${studentProfile?.section || user?.section})` : ''} &bull; {studentProfile?.schoolName || user?.schoolName}
+              {formatClassLabel(studentProfile?.className || user?.className, studentProfile?.section || user?.section)} &bull; {studentProfile?.schoolName || user?.schoolName}
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-2 sm:gap-4 min-w-0">
           <div className="hidden sm:block text-right text-[11px] font-mono tabular-nums">
             <span className="text-slate-500 dark:text-slate-400 block">ID: {studentProfile?.uniqueStudentId || user?.uniqueStudentId}</span>
             {(studentProfile?.schoolAdmissionNumber || user?.schoolAdmissionNumber) && (
@@ -566,7 +567,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
         {activeTest && currentQ && (
           <div className="space-y-6">
             {/* Top Game Bar */}
-            <div className="flex items-center justify-between gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 rounded-xl shadow-xs">
+            <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 rounded-xl">
               <div className="min-w-0 flex-1">
                 <span className="text-[11px] font-mono text-indigo-600 dark:text-indigo-400 font-medium block truncate">
                   {activeTest.publishName}
@@ -577,7 +578,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
               </div>
 
               {/* Per-Question Countdown Timer - Only shown when configured */}
-              <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+              <div className="flex items-center justify-between sm:justify-end gap-2 sm:gap-3 w-full sm:w-auto shrink-0">
                 {currentQ.timeAllowedSeconds != null && currentQ.timeAllowedSeconds > 0 && (
                   <div
                     className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-mono text-xs sm:text-sm font-semibold tabular-nums transition-colors ${
@@ -601,6 +602,20 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                   Exit Test
                 </button>
               </div>
+            </div>
+
+            <div
+              role="progressbar"
+              aria-label="Assessment progress"
+              aria-valuemin={0}
+              aria-valuemax={activeTest.questions.length}
+              aria-valuenow={currentQuestionIndex + 1}
+              className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden"
+            >
+              <div
+                className="h-full bg-indigo-600 dark:bg-indigo-400 transition-[width] duration-200"
+                style={{ width: `${((currentQuestionIndex + 1) / activeTest.questions.length) * 100}%` }}
+              />
             </div>
 
             {/* Flame Puzzle Canvas Mini-Game */}
@@ -629,10 +644,11 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
             {/* Written Explanation (Optional) - Shown only when enabled */}
             {Boolean(currentQ.enableWrittenExplanation) && (
               <div className="space-y-1.5 pt-2">
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                <label htmlFor="student-explanation" className="block text-sm font-semibold text-slate-700 dark:text-slate-300">
                   Your Explanation (Optional)
                 </label>
                 <textarea
+                  id="student-explanation"
                   rows={3}
                   value={currentWrittenExplanation}
                   onChange={(e) => {
@@ -684,7 +700,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                 Assigned Assessments
               </h2>
               <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-0.5">
-                Evaluations provisioned for your grade. Each assessment must be completed in a single continuous session.
+                Assessments assigned to you. Each attempt must be completed in one session.
               </p>
             </div>
 
@@ -713,11 +729,11 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                   return (
                     <div
                       key={assignmentId}
-                      className="p-5 sm:p-6 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col justify-between hover:border-slate-300 dark:hover:border-slate-700 transition-colors"
+                      className="p-4 sm:p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col justify-between transition-colors min-w-0"
                     >
                       <div className="space-y-2.5">
-                        <div className="flex items-center justify-between text-xs font-medium">
-                          <div className="flex items-center gap-2 text-slate-600 dark:text-slate-400">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium">
+                          <div className="flex flex-wrap items-center gap-2 text-slate-600 dark:text-slate-400">
                             <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300 font-semibold">
                               {card.totalQuestions} Questions
                             </span>
@@ -764,7 +780,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                           {card.publishName}
                         </h3>
 
-                        <div className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400 font-mono">
+                        <div className="flex items-start gap-1.5 text-xs text-slate-600 dark:text-slate-400 font-mono break-words">
                           <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                           <span>Window: {formatAvailabilityWindow(card.startDate, card.startTime, card.endDate, card.endTime)} IST</span>
                         </div>
@@ -776,7 +792,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                       </div>
 
                       {/* Action status */}
-                      <div className="mt-5 pt-3.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                      <div className="mt-5 pt-3.5 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
                         {isCompleted && (
                           <div className="flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400 font-semibold">
                             <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -878,13 +894,13 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
 
         {/* In-app Exit / Abandon Confirmation Modal */}
         {showExitConfirmModal && activeTest && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 dark:bg-black/80 backdrop-blur-xs p-4">
+          <div role="dialog" aria-modal="true" aria-labelledby="exit-test-title" className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 dark:bg-black/80 backdrop-blur-xs p-4">
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 max-w-md w-full shadow-xl space-y-4">
               <div className="w-11 h-11 rounded-xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 flex items-center justify-center mx-auto border border-rose-200 dark:border-rose-800/60 shadow-2xs">
                 <AlertOctagon className="w-5 h-5" />
               </div>
               <div className="text-center space-y-1.5">
-                <h3 className="text-base font-bold text-slate-900 dark:text-white">Exit Test?</h3>
+                <h3 id="exit-test-title" className="text-base font-bold text-slate-900 dark:text-white">Exit Test?</h3>
                 <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
                   You can only take this test once. If you exit now, your test will end immediately and be marked as <strong className="text-rose-600 dark:text-rose-400">Incomplete</strong>. You will not be able to restart it.
                 </p>

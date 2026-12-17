@@ -281,10 +281,10 @@ export function StudentReportDetailView({
   const timeline = report?.timeline || [];
 
   return (
-    <div className="space-y-6 max-w-7xl animate-in fade-in duration-150">
+    <div className="space-y-6 max-w-7xl min-w-0">
       {/* Top Navigation Bar with Back Button */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-slate-200 dark:border-slate-800">
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3 min-w-0">
           <button
             type="button"
             onClick={onBack}
@@ -296,7 +296,7 @@ export function StudentReportDetailView({
 
           <span className="text-slate-300 dark:text-slate-600 text-xs hidden sm:inline">&bull;</span>
 
-          <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 min-w-0">
             <User className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
             <span className="text-slate-900 dark:text-white font-medium">{activeStudent.studentName || 'Student'}</span>
             <span className="font-mono text-indigo-600 dark:text-indigo-300">({activeStudent.uniqueStudentId || studentId})</span>
@@ -316,7 +316,7 @@ export function StudentReportDetailView({
       </div>
 
       {/* Main Report Card */}
-      <div className="p-6 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-6">
+      <div className="p-4 sm:p-6 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-6 min-w-0">
         {isLoading ? (
           <div className="py-24 text-center space-y-3 font-mono">
             <div className="w-8 h-8 border-3 border-indigo-600 dark:border-indigo-500 border-t-transparent rounded-full animate-spin mx-auto" />
@@ -397,7 +397,7 @@ export function StudentReportDetailView({
                 timeline.map((item, idx) => (
                   <div
                     key={item.assignmentId || idx}
-                    className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4 hover:border-slate-300 dark:hover:border-slate-700 transition-colors shadow-xs"
+                    className="py-5 border-t border-slate-200 dark:border-slate-800 space-y-4"
                   >
                     {/* Test Header */}
                     <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
@@ -538,10 +538,12 @@ export function StudentReportDetailView({
                                   {Array.isArray(q.images) && q.images.length > 0 && (
                                     <div className="pl-6 sm:pl-7 pt-1 flex flex-wrap gap-2.5 items-center">
                                       {q.images.map((img, iIdx) => (
-                                        <div
+                                        <button
+                                          type="button"
+                                          aria-label={`Enlarge ${img.label || `image ${iIdx + 1}`}`}
                                           key={img.id || iIdx}
                                           onClick={() => setPreviewImageModal(img)}
-                                          className="flex items-center gap-2 p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 cursor-pointer hover:border-indigo-400 dark:hover:border-indigo-500 transition-colors group"
+                                          className="flex items-center gap-2 p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 cursor-pointer hover:border-indigo-400 dark:hover:border-indigo-500 transition-colors group text-left"
                                           title="Click to enlarge image"
                                         >
                                           <div className="w-12 h-12 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/60 flex items-center justify-center overflow-hidden shrink-0">
@@ -560,7 +562,7 @@ export function StudentReportDetailView({
                                               <Maximize2 className="w-2.5 h-2.5" /> Enlarge
                                             </span>
                                           </div>
-                                        </div>
+                                        </button>
                                       ))}
                                     </div>
                                   )}
