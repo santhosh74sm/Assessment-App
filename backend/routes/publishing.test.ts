@@ -79,7 +79,7 @@ function createPublishHarness(options: {
   transferred?: boolean;
   ids?: string[];
   pool?: string[];
-  randomCount?: number;
+  randomCount?: unknown;
   shuffle?: boolean;
   statusFailureAt?: number;
   statusCleanupFailure?: boolean;
@@ -470,6 +470,21 @@ test('insufficient or repeated random candidates cannot commit any publication d
         assert.deepEqual(h.state, { publishedTests: [], histories: [], assignments: [], statuses: [] });
       } finally { h.restore.reverse().forEach(restore => restore()); }
     }
+  }
+});
+
+test('all publishing routes reject invalid random counts before opening a write transaction', async () => {
+  for (const randomCount of [1.5, 0, -1, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, '1', 'invalid', true, [], null]) {
+    const h = createPublishHarness({ ids: [a, b, c], pool: [a, b, c], randomCount });
+    try {
+      for (const path of [undefined, editPath, '/published-tests/:publishId']) {
+        const result = await h.invoke({}, path);
+        assert.equal(result.status, 400);
+        assert.match(result.body.error, /positive integer/);
+      }
+      assert.equal(h.startSessionCalls, 0);
+      assert.deepEqual(h.state, { publishedTests: [], assignments: [], histories: [], statuses: [] });
+    } finally { h.restore.reverse().forEach(restore => restore()); }
   }
 });
 

@@ -1,6 +1,6 @@
 import express from 'express';
 import mongoose from 'mongoose';
-import { AssessmentTemplateModel } from '../../database/models.ts';
+import { AssessmentTemplateModel, QuestionGroupModel, QuestionModel } from '../../database/models.ts';
 import { authenticate, requireRole } from '../middleware/auth.ts';
 import { internalHttpError, HttpError } from '../errors/httpError.ts';
 import type { ApiSuccessResponse } from '../../shared/types/api.ts';
@@ -64,14 +64,49 @@ export function createAssessmentTemplateRouter({
         return res.status(400).json({ error: 'Valid Publish Mode is required.' });
       }
 
-      if (publishMode === 'Selected Questions' && (!selectedQuestionIds || selectedQuestionIds.length === 0)) {
+      if (!Array.isArray(selectedQuestionIds) || !Array.isArray(randomSelectedDifficulties)) {
+        return res.status(400).json({ error: 'Question IDs and group/difficulty selections must be arrays.' });
+      }
+      if (!Number.isSafeInteger(randomCount) || randomCount < 1) {
+        return res.status(400).json({ error: 'Random question count must be a positive integer.' });
+      }
+
+      if (publishMode === 'Selected Questions' && selectedQuestionIds.length === 0) {
         return res.status(400).json({ error: 'Please select at least 1 question before saving the template.' });
       }
 
       if (publishMode === 'Random Questions') {
-        if ((!selectedQuestionIds || selectedQuestionIds.length === 0) && (!randomSelectedDifficulties || randomSelectedDifficulties.length === 0)) {
+        if (selectedQuestionIds.length === 0 && randomSelectedDifficulties.length === 0) {
           return res.status(400).json({ error: 'Please select at least 1 Group and Difficulty for Random Questions mode.' });
         }
+      }
+
+      const questionIds = new Set<string>();
+      for (const id of selectedQuestionIds) {
+        if (typeof id !== 'string' || !mongoose.isObjectIdOrHexString(id.trim())) {
+          return res.status(400).json({ error: 'Invalid question ID in template selection.' });
+        }
+        const canonical = id.trim().toLowerCase();
+        if (questionIds.has(canonical)) {
+          return res.status(400).json({ error: 'Duplicate question ID in template selection.' });
+        }
+        questionIds.add(canonical);
+      }
+      const groups = new Set<string>();
+      const difficultyKeys = new Set<string>();
+      for (const key of randomSelectedDifficulties) {
+        const match = typeof key === 'string' && /^(.+)::(Easy|Medium|Hard)$/.exec(key);
+        if (!match || !match[1].trim() || difficultyKeys.has(key)) {
+          return res.status(400).json({ error: 'Invalid or duplicate group/difficulty selection.' });
+        }
+        groups.add(match[1]);
+        difficultyKeys.add(key);
+      }
+      if (questionIds.size && await QuestionModel.countDocuments({ _id: { $in: [...questionIds] } }) !== questionIds.size) {
+        return res.status(400).json({ error: 'A selected question no longer exists.' });
+      }
+      if (groups.size && await QuestionGroupModel.countDocuments({ name: { $in: [...groups] } }) !== groups.size) {
+        return res.status(400).json({ error: 'A selected question group no longer exists.' });
       }
 
       const cleanTargets = Array.isArray(targets)
@@ -87,10 +122,10 @@ export function createAssessmentTemplateRouter({
       const newTemplate = await AssessmentTemplateModel.create({
         name: trimmedName,
         publishMode,
-        selectedQuestionIds: Array.isArray(selectedQuestionIds) ? selectedQuestionIds : [],
-        randomSelectedDifficulties: Array.isArray(randomSelectedDifficulties) ? randomSelectedDifficulties : [],
+        selectedQuestionIds: [...questionIds],
+        randomSelectedDifficulties: [...difficultyKeys],
         shuffleQuestions: Boolean(shuffleQuestions),
-        randomCount: Number(randomCount) || 5,
+        randomCount,
         targets: cleanTargets,
         createdBy: req.user?.username || 'san',
       });
@@ -116,9 +151,7 @@ export function createAssessmentTemplateRouter({
         deleted = await AssessmentTemplateModel.findByIdAndDelete(id);
       }
       if (!deleted) {
-        deleted = await AssessmentTemplateModel.findOneAndDelete({
-          $or: [{ _id: id }, { name: id }].filter(Boolean),
-        });
+        deleted = await AssessmentTemplateModel.findOneAndDelete({ name: id });
       }
       if (!deleted) {
         return res.status(404).json({ error: 'Template not found' });

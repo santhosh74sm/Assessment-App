@@ -1,7 +1,7 @@
 import '../testRuntime.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { AssessmentTemplateModel } from '../../database/models.ts';
+import { AssessmentTemplateModel, QuestionGroupModel, QuestionModel } from '../../database/models.ts';
 import { errorHandler } from '../middleware/errorHandler.ts';
 import { authenticate } from '../middleware/auth.ts';
 import { createAssessmentTemplateRouter } from './assessmentTemplates.ts';
@@ -106,7 +106,89 @@ test('GET /templates forwards failures through API-02 error response handling', 
   }
 });
 
-test('POST and DELETE /templates retain their existing success response formats', async () => {
+test('DELETE validates ID lookup and falls back only to an exact template name', async t => {
+  const model = AssessmentTemplateModel;
+  const existingId = '507f1f77bcf86cd799439011';
+  const nameThatLooksLikeId = '507f1f77bcf86cd799439012';
+  const template = { name: 'Geometry' };
+  const byId = t.mock.method(model, 'findByIdAndDelete', async (id: string) => id === existingId ? template : null);
+  const byName = t.mock.method(model, 'findOneAndDelete', async (filter: { name: string }) => {
+    assert.deepEqual(Object.keys(filter), ['name']);
+    return ['Geometry', nameThatLooksLikeId].includes(filter.name) ? template : null;
+  });
+  const handler = findRoute(createRouter(), '/templates/:id', 'delete').stack.at(-1).handle;
+  for (const [id, expected] of [
+    [existingId, 200], ['Geometry', 200], [nameThatLooksLikeId, 200],
+    ['507f1f77bcf86cd799439013', 404], ['507f1f77bcf86cd79943901z', 404],
+  ] as const) {
+    const response = createResponse();
+    await handler({ params: { id } }, response.response, (err: unknown) => { throw err; });
+    assert.equal(response.state.status, expected);
+  }
+  assert.deepEqual(byId.mock.calls.map(call => call.arguments[0]), [
+    existingId, nameThatLooksLikeId, '507f1f77bcf86cd799439013',
+  ]);
+  assert.deepEqual(byName.mock.calls.map(call => call.arguments[0]), [
+    'Geometry', nameThatLooksLikeId, '507f1f77bcf86cd799439013', '507f1f77bcf86cd79943901z',
+  ].map(name => ({ name })));
+});
+
+const questionId = '507f1f77bcf86cd799439011';
+
+test('POST rejects invalid template selections and counts before persistence', async t => {
+  t.mock.method(AssessmentTemplateModel, 'findOne', async () => null);
+  const persist = t.mock.method(AssessmentTemplateModel, 'create', async () => assert.fail('Unexpected persistence'));
+  t.mock.method(QuestionModel, 'countDocuments', async () => 0);
+  t.mock.method(QuestionGroupModel, 'countDocuments', async () => 0);
+  const handler = findRoute(createRouter(), '/templates', 'post').stack.at(-1).handle;
+  const selected = { publishMode: 'Selected Questions' };
+  const random = { publishMode: 'Random Questions', randomSelectedDifficulties: ['Math::Easy'] };
+  for (const body of [
+    { ...selected, selectedQuestionIds: 'abc' },
+    { ...selected, selectedQuestionIds: ['bogus', 'bogus'] },
+    { ...selected, selectedQuestionIds: [questionId, questionId.toUpperCase()] },
+    { ...selected, selectedQuestionIds: [questionId] },
+    { ...random, randomSelectedDifficulties: 'Math::Easy' },
+    { ...random, randomSelectedDifficulties: ['Math::Other'] },
+    { ...random, randomSelectedDifficulties: ['Math::Easy', 'Math::Easy'] },
+    { ...random, randomSelectedDifficulties: ['Missing::Easy'] },
+    { ...random, randomCount: -2.5 },
+    { ...random, randomCount: 0 },
+    { ...random, randomCount: 1.5 },
+    { ...random, randomCount: '3' },
+    { ...random, randomCount: null },
+  ]) {
+    const { response, state } = createResponse();
+    await handler({ body: { name: 'Example', ...body } }, response, (err: unknown) => { throw err; });
+    assert.equal(state.status, 400, JSON.stringify(body));
+  }
+  assert.equal(persist.mock.callCount(), 0);
+});
+
+test('POST accepts valid difficulty-only random templates and defaults only omitted counts', async t => {
+  t.mock.method(AssessmentTemplateModel, 'findOne', async () => null);
+  t.mock.method(AssessmentTemplateModel, 'create', async (fields: unknown) => fields);
+  t.mock.method(QuestionGroupModel, 'countDocuments', async (filter: unknown) => {
+    assert.deepEqual(filter, { name: { $in: ['Math'] } });
+    return 1;
+  });
+  const handler = findRoute(createRouter(), '/templates', 'post').stack.at(-1).handle;
+  for (const randomCount of [undefined, 3]) {
+    const { response, state } = createResponse();
+    await handler({ body: { name: 'Example', publishMode: 'Random Questions',
+      randomSelectedDifficulties: ['Math::Easy', 'Math::Hard'], randomCount } },
+    response, (err: unknown) => { throw err; });
+    assert.equal(state.status, 201);
+    assert.deepEqual((state.body as any).template.selectedQuestionIds, []);
+    assert.equal((state.body as any).template.randomCount, randomCount ?? 5);
+  }
+});
+
+test('POST and DELETE /templates retain their existing success response formats', async t => {
+  t.mock.method(QuestionModel, 'countDocuments', async (filter: unknown) => {
+    assert.deepEqual(filter, { _id: { $in: [questionId] } });
+    return 1;
+  });
   const model = AssessmentTemplateModel as any;
   const originalFindOne = model.findOne;
   const originalCreate = model.create;
@@ -120,7 +202,7 @@ test('POST and DELETE /templates retain their existing success response formats'
     const router = createRouter();
     const postRoute = findRoute(router, '/templates', 'post');
     const postResponse = createResponse();
-    await postRoute.stack.at(-1).handle({ body: { name: 'Geometry', publishMode: 'Selected Questions', selectedQuestionIds: ['question-1'] } }, postResponse.response, (error?: unknown) => { throw error; });
+    await postRoute.stack.at(-1).handle({ body: { name: 'Geometry', publishMode: 'Selected Questions', selectedQuestionIds: [questionId] } }, postResponse.response, (error?: unknown) => { throw error; });
     assert.equal(postResponse.state.status, 201);
     assert.deepEqual(postResponse.state.body, { message: "Template 'Geometry' saved successfully.", template });
 

@@ -24,7 +24,10 @@ interface StudentPortalProps {
 
 export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
   const [studentProfile, setStudentProfile] = useState<AuthenticatedUser>(user);
-  const [assignedTests, setAssignedTests] = useState<StudentAssignmentView[]>([]);
+  const [assessmentList, setAssessmentList] = useState<
+    { status: 'loading' | 'error' } | { status: 'success'; tests: StudentAssignmentView[] }
+  >({ status: 'loading' });
+  const assessmentListRequest = useRef(0);
   const [activeTest, setActiveTest] = useState<StudentAssignmentView | null>(null);
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
   const [answersMap, setAnswersMap] = useState<Record<string, { answer: StudentAnswerValue; writtenExplanation?: string; timeTaken: number }>>({});
@@ -43,6 +46,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
   const [timeRemaining, setTimeRemaining] = useState<number>(30);
   const timerIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const timerExpiryTriggeredRef = useRef<string | null>(null);
+  const pendingExpiryRef = useRef<StudentAssignmentView | null>(null);
 
   const [testResult, setTestResult] = useState<Record<string, unknown> | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -103,14 +107,18 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
   };
 
   const loadStudentTests = async () => {
+    const request = ++assessmentListRequest.current;
+    setAssessmentList({ status: 'loading' });
     try {
       const res = await fetch('/api/student/tests', {
         headers: getClientHeaders(),
       });
+      if (!res.ok) throw new Error('Assessment list request failed');
       const data = await res.json();
-      setAssignedTests(Array.isArray(data) ? data : []);
-    } catch (e) {
-      console.error(e);
+      if (!Array.isArray(data)) throw new Error('Invalid assessment list response');
+      if (request === assessmentListRequest.current) setAssessmentList({ status: 'success', tests: data });
+    } catch {
+      if (request === assessmentListRequest.current) setAssessmentList({ status: 'error' });
     }
   };
 
@@ -174,7 +182,12 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
           }
           if (timerExpiryTriggeredRef.current !== expiryKey) {
             timerExpiryTriggeredRef.current = expiryKey;
-            setTimeout(() => handleAutoAdvanceOnTimerExpireRef.current(), 0);
+            setTimeout(() => {
+              if (activeTestRef.current !== activeTest) return;
+              // A manual submit may still be in flight when the deadline passes.
+              if (isSubmittingRef.current) pendingExpiryRef.current = activeTest;
+              else handleAutoAdvanceOnTimerExpireRef.current();
+            }, 0);
           }
         }
       };
@@ -266,28 +279,62 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
   };
 
   const [showExitConfirmModal, setShowExitConfirmModal] = useState(false);
+  const exitPendingRef = useRef(false);
+  const [exitPending, setExitPending] = useState(false);
+  const [exitError, setExitError] = useState<string | null>(null);
 
   // Exit / Abandon Test -> Transitions to INCOMPLETE with Exit Type: EXIT
   const executeAbandonTest = async () => {
-    if (!activeTest) return;
-    const testId = activeTest.assignmentId || activeTest.id;
-    setShowExitConfirmModal(false);
+    const attempt = activeTestRef.current;
+    if (!attempt || exitPendingRef.current) return;
+    const testId = attempt.assignmentId || attempt.id;
+    const url = `/api/student/tests/${testId}`;
+    exitPendingRef.current = true;
+    setExitPending(true);
+    setExitError(null);
     try {
       await waitForPendingAnswerSaves();
-      await fetch(`/api/student/tests/${testId}/exit`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ exitType: 'EXIT', reason: 'Student explicitly exited assessment' }),
-      });
-      setActiveTest(null);
-      loadStudentTests();
+      let confirmed = false;
+      try {
+        const response = await fetch(`${url}/exit`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ exitType: 'EXIT', reason: 'Student explicitly exited assessment' }),
+        });
+        confirmed = response.ok;
+      } catch {
+        // The server may have saved the exit before the connection failed.
+      }
+      if (!confirmed) {
+        const response = await fetch(`${url}/status`, { headers: getClientHeaders(), cache: 'no-store' });
+        if (response.ok) {
+          const status = await response.json();
+          confirmed = status?.status === 'INCOMPLETE' && status.exitType === 'EXIT';
+        }
+      }
+      if (!confirmed) {
+        setExitError('Unable to confirm that the test ended. Please try again.');
+        return;
+      }
+      setShowExitConfirmModal(false);
+      const current = activeTestRef.current;
+      if (current && (current.assignmentId || current.id) === testId) {
+        activeTestRef.current = null;
+        setActiveTest(null);
+        loadStudentTests();
+      }
     } catch (e) {
-      console.error(e);
-      setErrorMsg(answerSaveFailureMessage);
+      setExitError(e instanceof Error && e.message === answerSaveFailureMessage
+        ? answerSaveFailureMessage
+        : 'Unable to confirm that the test ended. Check your connection and try again.');
+    } finally {
+      exitPendingRef.current = false;
+      setExitPending(false);
     }
   };
 
   const handleAbandonTest = () => {
+    setExitError(null);
     setShowExitConfirmModal(true);
   };
 
@@ -459,10 +506,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
   const submitFullTest = async (finalAnswers: Record<string, { answer: StudentAnswerValue; writtenExplanation?: string; timeTaken: number }>) => {
     const test = activeTestRef.current || activeTest;
     if (!test || isSubmittingRef.current) return;
-    if (timerIntervalRef.current) {
-      clearInterval(timerIntervalRef.current);
-      timerIntervalRef.current = null;
-    }
+    // Keep the original countdown running until the server confirms completion.
     setIsSubmitting(true);
     isSubmittingRef.current = true;
     setErrorMsg(null);
@@ -485,6 +529,9 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
       });
       const data = await res.json();
       if (res.ok) {
+        if (timerIntervalRef.current) clearInterval(timerIntervalRef.current);
+        timerIntervalRef.current = null;
+        activeTestRef.current = null;
         setTestResult(data);
         setActiveTest(null);
         const prefersReducedMotion =
@@ -505,6 +552,11 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
     } finally {
       setIsSubmitting(false);
       isSubmittingRef.current = false;
+      const expired = pendingExpiryRef.current;
+      pendingExpiryRef.current = null;
+      if (expired === test && activeTestRef.current === test) {
+        handleAutoAdvanceOnTimerExpireRef.current();
+      }
     }
   };
 
@@ -730,9 +782,18 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
               </p>
             </div>
 
-            {assignedTests.length > 0 ? (
+            {assessmentList.status === 'loading' ? (
+              <p role="status" className="py-8 text-center text-sm">Loading assessments…</p>
+            ) : assessmentList.status === 'error' ? (
+              <div className="py-8 text-center text-sm">
+                <p role="alert">Unable to load assessments. Please try again.</p>
+                <button type="button" onClick={loadStudentTests} className="mt-3 rounded-lg bg-indigo-600 px-4 py-2 font-semibold text-white hover:bg-indigo-700">
+                  Retry
+                </button>
+              </div>
+            ) : assessmentList.status === 'success' && assessmentList.tests.length > 0 ? (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {assignedTests.map((card) => {
+                {assessmentList.tests.map((card) => {
                   const assignmentId = card.assignmentId || card._id || card.id;
                   const isCompleted = card.status === 'COMPLETED';
                   const isIncomplete = card.status === 'INCOMPLETE' || card.status === 'LOCKED_INCOMPLETE';
@@ -910,7 +971,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
         )}
 
         {/* In-app Exit / Abandon Confirmation Modal */}
-        {showExitConfirmModal && (
+        {showExitConfirmModal && activeTest && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 dark:bg-black/80 backdrop-blur-xs p-4">
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 max-w-md w-full shadow-xl space-y-4">
               <div className="w-11 h-11 rounded-xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 flex items-center justify-center mx-auto border border-rose-200 dark:border-rose-800/60 shadow-2xs">
@@ -922,10 +983,12 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                   You can only take this test once. If you exit now, your test will end immediately and be marked as <strong className="text-rose-600 dark:text-rose-400">Incomplete</strong>. You will not be able to restart it.
                 </p>
               </div>
+              {exitError && <p role="alert" className="text-xs text-rose-700 dark:text-rose-300">{exitError}</p>}
               <div className="flex items-center gap-2.5 pt-2">
                 <button
                   type="button"
                   onClick={() => setShowExitConfirmModal(false)}
+                  disabled={exitPending}
                   className="flex-1 py-2 px-3 rounded-lg bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 font-medium text-xs transition-colors cursor-pointer shadow-xs"
                 >
                   Continue Test
@@ -933,9 +996,10 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                 <button
                   type="button"
                   onClick={executeAbandonTest}
+                  disabled={exitPending}
                   className="flex-1 py-2 px-3 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold text-xs transition-colors shadow-xs cursor-pointer"
                 >
-                  Yes, Exit Test
+                  {exitPending ? 'Checking exit…' : 'Yes, Exit Test'}
                 </button>
               </div>
             </div>

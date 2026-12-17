@@ -78,6 +78,10 @@ export function deduplicatePublishCandidates(studentLists: TargetStudentLean[][]
   return Array.from(uniqueStudents.values());
 }
 
+function isValidRandomCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
 function validateSchedule(input: AssessmentScheduleLike, stored: AssessmentScheduleLike = {}) {
   const { startDate = stored.startDate, endDate = stored.endDate,
     startTime = stored.startTime, endTime = stored.endTime } = input;
@@ -753,6 +757,9 @@ router.post('/publish', authenticate, requireRole('super_admin'), parseJson5MiB,
 
     const selectedQuestionIds = normalizeSelection(req.body.selectedQuestionIds);
     if (typeof selectedQuestionIds === 'string') return res.status(400).json({ error: selectedQuestionIds });
+    if (publishMode === 'Random Questions' && !isValidRandomCount(randomCount)) {
+      return res.status(400).json({ error: 'The number of random questions per student must be a positive integer.' });
+    }
 
     const idempotencyKey = String(req.get('Idempotency-Key') || '').trim();
     if (!idempotencyKey || idempotencyKey.length > 128) {
@@ -813,10 +820,7 @@ router.post('/publish', authenticate, requireRole('super_admin'), parseJson5MiB,
       if (eligiblePool.length === 0) {
         return res.status(400).json({ error: '0 eligible questions are available. Select at least one Group and Difficulty.' });
       }
-      const count = Number(randomCount) || 0;
-      if (count <= 0) {
-        return res.status(400).json({ error: 'Please specify a valid number of questions per student.' });
-      }
+      const count = randomCount;
       if (count > eligiblePool.length) {
         return res.status(400).json({ error: `Only ${eligiblePool.length} eligible questions are available. You cannot assign ${count} questions per student.` });
       }
@@ -1280,6 +1284,9 @@ router.get('/published-tests/:publishId', authenticate, requireRole('super_admin
 const handleUpdatePublishedAssessment = async (req: Request, res: Response, next: express.NextFunction) => {
   const selectedQuestionIds = normalizeSelection(req.body?.selectedQuestionIds);
   if (typeof selectedQuestionIds === 'string') return res.status(400).json({ error: selectedQuestionIds });
+  if (req.body.publishMode === 'Random Questions' && !isValidRandomCount(req.body.randomCount)) {
+    return res.status(400).json({ error: 'The number of random questions per student must be a positive integer.' });
+  }
   const actualResponse = res;
   let responseStatus = 200;
   let responseBody: unknown;
@@ -1349,10 +1356,7 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response, next
       if (eligiblePool.length === 0) {
         return res.status(400).json({ error: '0 eligible questions are available. Select at least one Group and Difficulty.' });
       }
-      const count = Number(randomCount) || 0;
-      if (count <= 0) {
-        return res.status(400).json({ error: 'Please specify a valid number of questions per student.' });
-      }
+      const count = randomCount;
       if (count > eligiblePool.length) {
         return res.status(400).json({ error: `Only ${eligiblePool.length} eligible questions are available. You cannot assign ${count} questions per student.` });
       }

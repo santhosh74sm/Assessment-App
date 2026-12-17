@@ -9,8 +9,33 @@ import {
   startAssignmentWithStudentStatus,
   validateResumedStudentStatus,
   AssessmentStatusConflictError,
+  formatCompletionHistory,
   type AssignmentHistoryFinalizationDependencies,
 } from './studentAssessments.ts';
+
+test('completion history uses IST date and time independent of server timezone', () => {
+  const instant = new Date('2026-12-15T18:45:00Z');
+  const original = process.env.TZ;
+  try {
+    process.env.TZ = 'UTC';
+    assert.equal(instant.getTimezoneOffset(), 0);
+    const utc = formatCompletionHistory(instant);
+    const normal = new Date('2026-12-10T04:05:00Z');
+    const normalUtc = formatCompletionHistory(normal);
+    process.env.TZ = 'Asia/Kolkata';
+    assert.equal(instant.getTimezoneOffset(), -330);
+    const ist = formatCompletionHistory(instant);
+    assert.deepEqual(utc, { completionDate: '2026-12-16', completionTime: '12:15:00 AM' });
+    assert.deepEqual(ist, utc);
+    assert.deepEqual(formatCompletionHistory(normal), normalUtc);
+    assert.deepEqual(normalUtc, {
+      completionDate: '2026-12-10', completionTime: '9:35:00 AM',
+    });
+  } finally {
+    if (original === undefined) delete process.env.TZ;
+    else process.env.TZ = original;
+  }
+});
 
 interface State {
   assignment: Record<string, any> | null;
@@ -136,11 +161,12 @@ const studentIdentity = { publishId: 'publish-1', studentId: 'student-1' };
 const historyFilter = { publishId: 'publish-1' };
 
 function completionCall(harness: ReturnType<typeof createHarness>) {
+  const completedAt = new Date('2026-12-15T18:45:00Z');
   return finalizeCompletedAssignmentWithHistory(
     assignmentFilter,
-    { $set: { status: 'COMPLETED', scoreOutOf100: 100 }, $inc: { timerVersion: 1 } },
+    { $set: { status: 'COMPLETED', scoreOutOf100: 100, completedAt }, $inc: { timerVersion: 1 } },
     studentIdentity,
-    { status: 'COMPLETED', scoreOutOf100: 100, completionDate: '2026-12-15', completionTime: '10:00 AM' },
+    { status: 'COMPLETED', scoreOutOf100: 100, ...formatCompletionHistory(completedAt) },
     historyFilter,
     { $inc: { completedCount: 1 } },
     harness.dependencies,
@@ -197,6 +223,9 @@ test('completion atomically updates assignment, child score and status, and pare
   assert.equal(harness.state.assignment?.status, 'COMPLETED');
   assert.equal(harness.state.statuses[0].status, 'COMPLETED');
   assert.equal(harness.state.statuses[0].scoreOutOf100, 100);
+  assert.equal(harness.state.assignment?.completedAt.toISOString(), '2026-12-15T18:45:00.000Z');
+  assert.equal(harness.state.statuses[0].completionDate, '2026-12-16');
+  assert.equal(harness.state.statuses[0].completionTime, '12:15:00 AM');
   assert.equal(harness.state.history?.completedCount, 1);
   assert.equal('studentsStatus' in harness.state.history!, false);
 });
@@ -233,14 +262,17 @@ test('missing parent Publish History aborts completion', async () => {
   assert.equal(harness.state.statuses[0].status, 'IN_PROGRESS');
 });
 
-test('IN_PROGRESS to EXIT atomically updates assignment, student status, and parent counter', async () => {
+test('IN_PROGRESS to EXIT atomically updates assignment, student status, and parent counter', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-15T18:45:00Z') });
   const harness = createHarness();
   const result = await markAssignmentIncomplete('assignment-1', 'student-1', 'EXIT', undefined, harness.dependencies);
   assert.equal(result.status, 'INCOMPLETE');
   assert.equal(harness.state.assignment?.status, 'INCOMPLETE');
   assert.equal(harness.state.statuses[0].status, 'INCOMPLETE');
   assert.equal(harness.state.statuses[0].exitType, 'EXIT');
-  assert.equal(typeof harness.state.statuses[0].completionDate, 'string');
+  assert.equal(harness.state.assignment?.lockedAt.toISOString(), '2026-12-15T18:45:00.000Z');
+  assert.equal(harness.state.statuses[0].completionDate, '2026-12-16');
+  assert.equal(harness.state.statuses[0].completionTime, '12:15:00 AM');
   assert.equal(harness.state.history?.incompleteCount, 1);
   assert.equal(harness.incompleteTransitionFilter?.status, 'IN_PROGRESS');
 });
@@ -352,6 +384,13 @@ test('answer submission remains an assignment-only write path with rate limiting
   assert.match(answerHandler, /answerRateLimiter/);
   assert.match(answerHandler, /StudentTestAssignmentModel\.findOneAndUpdate/);
   assert.doesNotMatch(answerHandler, /updateStudentStatus|PublishHistoryStudentsModel/);
+});
+
+test('final submission passes the same timestamp to the assignment and history formatter', () => {
+  const source = readFileSync(new URL('./studentAssessments.ts', import.meta.url), 'utf8');
+  const submit = source.slice(source.indexOf("router.post('/student/tests/:assignmentId/submit'"));
+  assert.match(submit, /const completedAt = new Date\(\);\s+const completionHistory = formatCompletionHistory\(completedAt\);/);
+  assert.match(submit, /finalizeCompletedAssignmentWithHistory\([\s\S]*?\$set: \{[^}]*\bcompletedAt,[^}]*\}[\s\S]*?status: 'COMPLETED',\s+scoreOutOf100: finalScore,\s+\.\.\.completionHistory,/);
 });
 
 test('expiry, locking, explicit exit, and logout continue to share incomplete finalization with distinct exit types', () => {

@@ -33,6 +33,19 @@ import type { Question, QuestionAttemptLog, StudentAnswerValue } from '../types.
 
 export type ExpiringAssessmentLike = AssessmentScheduleLike;
 
+export const formatCompletionHistory = (date: Date) => {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(date);
+  const get = (type: string) => parts.find((part) => part.type === type)?.value || '';
+  return {
+    completionDate: `${get('year')}-${get('month')}-${get('day')}`,
+    completionTime: new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit', second: '2-digit',
+    }).format(date),
+  };
+};
+
 interface StudentAssessmentRouteHelpers {
   parseJson1MiB: express.RequestHandler;
   parseJson5MiB: express.RequestHandler;
@@ -182,6 +195,7 @@ export async function markAssignmentIncomplete(
     }
 
     const completedAt = new Date();
+    const completionHistory = formatCompletionHistory(completedAt);
     const scoreOutOf100 = possibleTotal > 0 ? Math.round((earnedTotal / possibleTotal) * 100) : 0;
     const incompleteAssignment = await dependencies.assignmentModel.findOneAndUpdate(
       { _id: assignmentId, studentId, status: 'IN_PROGRESS' },
@@ -209,8 +223,7 @@ export async function markAssignmentIncomplete(
         status: 'INCOMPLETE',
         exitType,
         scoreOutOf100,
-        completionDate: completedAt.toISOString().split('T')[0],
-        completionTime: completedAt.toLocaleTimeString(),
+        ...completionHistory,
       },
       session,
     );
@@ -725,6 +738,21 @@ router.post('/student/tests/:assignmentId/start', authenticate, async (req: Requ
 });
 
 // Student Assessment Explicit Exit (Recorded as INCOMPLETE with Exit Type: EXIT)
+router.get('/student/tests/:assignmentId/status', authenticate, requireStudentRole('Access denied'), async (req: Request, res: Response, next: express.NextFunction) => {
+  try {
+    const studentId = req.user!.studentId || req.user!.username;
+    const attempt = await StudentTestAssignmentModel.findOne(
+      { _id: req.params.assignmentId, studentId },
+      { status: 1, exitType: 1 },
+    ).lean();
+    res.set('Cache-Control', 'no-store');
+    if (!attempt) return res.status(404).json({ error: 'Assessment not found' });
+    return res.json({ status: attempt.status, exitType: attempt.exitType });
+  } catch (err) {
+    return next(internalHttpError('Failed to check assessment status', 'ASSESSMENT_STATUS_FAILED', err));
+  }
+});
+
 router.post('/student/tests/:assignmentId/exit', authenticate, requireStudentRole('Access denied'), parseJson1MiB, async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     if (req.user!.role !== 'student') {
@@ -1290,6 +1318,7 @@ router.post('/student/tests/:assignmentId/submit', authenticate, requireStudentR
     const finalScore = Number.isFinite(calculatedScore) ? calculatedScore : 0;
 
     const completedAt = new Date();
+    const completionHistory = formatCompletionHistory(completedAt);
     // Finding 1 Fix: Check whether THIS specific student was previously incomplete before completing
     const wasPreviouslyIncomplete = assignment.status === 'INCOMPLETE' || assignment.status === 'LOCKED_INCOMPLETE';
 
@@ -1327,8 +1356,7 @@ router.post('/student/tests/:assignmentId/submit', authenticate, requireStudentR
       {
         status: 'COMPLETED',
         scoreOutOf100: finalScore,
-        completionDate: completedAt.toISOString().split('T')[0],
-        completionTime: completedAt.toLocaleTimeString(),
+        ...completionHistory,
         exitType: null,
       },
       { publishId: assignment.publishedTestId },

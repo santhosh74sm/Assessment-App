@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Building2,
   Users,
@@ -56,6 +56,31 @@ interface SchoolsSectionProps {
   onRefreshSchools: () => Promise<void>;
 }
 
+type SchoolListStatus = 'loading' | 'success' | 'error';
+
+export async function loadSchoolList(
+  request: { current: AbortController | null },
+  url: string,
+  headers: HeadersInit,
+  accept: (body: unknown) => void,
+  setStatus: (status: SchoolListStatus) => void,
+) {
+  request.current?.abort();
+  const controller = new AbortController();
+  request.current = controller;
+  setStatus('loading');
+  try {
+    const response = await fetch(url, { headers, credentials: 'same-origin', signal: controller.signal });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const body: unknown = await response.json();
+    if (controller.signal.aborted) return;
+    accept(body);
+    setStatus('success');
+  } catch {
+    if (!controller.signal.aborted) setStatus('error');
+  }
+}
+
 export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSectionProps) {
   // New school form
   const [newSchoolName, setNewSchoolName] = useState('');
@@ -88,7 +113,29 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
   const [studentSearch, setStudentSearch] = useState('');
   const [classFilter, setClassFilter] = useState('');
   const [sectionFilter, setSectionFilter] = useState('');
-  const [loadingData, setLoadingData] = useState(false);
+  const [studentStatus, setStudentStatus] = useState<SchoolListStatus>('loading');
+  const [adminStatus, setAdminStatus] = useState<SchoolListStatus>('loading');
+  const studentRequest = useRef<AbortController | null>(null);
+  const adminRequest = useRef<AbortController | null>(null);
+  const selectedSchoolRef = useRef(activeSchoolId);
+
+  const selectSchool = (schoolId: string) => {
+    if (selectedSchoolRef.current === schoolId) return;
+    selectedSchoolRef.current = schoolId;
+    studentRequest.current?.abort();
+    adminRequest.current?.abort();
+    setStudentsList([]);
+    setStudentTotal(0);
+    setAdminsList([]);
+    setRosterClasses([]);
+    setRosterSections([]);
+    setStudentStatus('loading');
+    setAdminStatus('loading');
+    setStudentPage(1);
+    setClassFilter('');
+    setSectionFilter('');
+    setActiveSchoolId(schoolId);
+  };
 
   // Student Edit state
   const [editingStudent, setEditingStudent] = useState<StudentRecord | null>(null);
@@ -132,43 +179,48 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
 
   useEffect(() => {
     if (sortedSchools.length > 0 && !activeSchoolId) {
-      setActiveSchoolId(sortedSchools[0].id);
+      selectSchool(sortedSchools[0].id);
     }
   }, [schools]);
 
-  // Load students & admins for active school
-  const loadSchoolDetails = async (schoolId: string, page = 1, filters = { studentSearch, classFilter, sectionFilter }) => {
-    if (!schoolId) return;
-    setLoadingData(true);
-    try {
-      const [resStudents, resAdmins] = await Promise.all([
-        fetch(`/api/students?${new URLSearchParams({ schoolId, page: String(page), pageSize: '50', ...(filters.studentSearch ? { search: filters.studentSearch } : {}), ...(filters.classFilter ? { className: filters.classFilter } : {}), ...(filters.sectionFilter ? { section: filters.sectionFilter } : {}) })}`, { headers: getHeaders(), credentials: 'same-origin' }),
-        fetch(`/api/schools/${schoolId}/admins`, { headers: getHeaders(), credentials: 'same-origin' }),
-      ]);
-      const dataStu = await resStudents.json();
-      const dataAdm = await resAdmins.json();
-      const listStu = Array.isArray(dataStu) ? dataStu : dataStu.students || [];
-      setStudentsList(listStu);
-      setStudentTotal(dataStu.pagination?.total ?? listStu.length);
-      setStudentPage(page);
-      setAdminsList(Array.isArray(dataAdm) ? dataAdm : []);
-    } catch (err) {
-      console.error('Failed to fetch school details', err);
-    } finally {
-      setLoadingData(false);
-    }
+  const loadSchoolStudents = (schoolId: string, page: number) => {
+    if (!schoolId || schoolId !== selectedSchoolRef.current) return;
+    const query = new URLSearchParams({ schoolId, page: String(page), pageSize: '50' });
+    if (studentSearch) query.set('search', studentSearch);
+    if (classFilter) query.set('className', classFilter);
+    if (sectionFilter) query.set('section', sectionFilter);
+    return loadSchoolList(studentRequest, `/api/students?${query}`, getHeaders(), (body) => {
+      const data = body as { students?: StudentRecord[]; pagination?: { total?: number } } | null;
+      const students = Array.isArray(body) ? body : data?.students;
+      if (!Array.isArray(students)) throw new Error('Invalid student roster');
+      setStudentsList(students);
+      setStudentTotal(data?.pagination?.total ?? students.length);
+    }, setStudentStatus);
+  };
+
+  const loadSchoolAdmins = (schoolId: string) => {
+    if (!schoolId || schoolId !== selectedSchoolRef.current) return;
+    return loadSchoolList(adminRequest, `/api/schools/${schoolId}/admins`, getHeaders(), (body) => {
+      if (!Array.isArray(body)) throw new Error('Invalid school admin list');
+      setAdminsList(body);
+    }, setAdminStatus);
+  };
+
+  const loadSchoolDetails = async (schoolId: string) => {
+    if (!schoolId || schoolId !== selectedSchoolRef.current) return;
+    setStudentPage(1);
+    await Promise.all([loadSchoolStudents(schoolId, 1), loadSchoolAdmins(schoolId)]);
   };
 
   useEffect(() => {
-    if (activeSchoolId) {
-      setClassFilter('');
-      setSectionFilter('');
-    }
-  }, [activeSchoolId]);
+    loadSchoolStudents(activeSchoolId, studentPage);
+    return () => studentRequest.current?.abort();
+  }, [activeSchoolId, studentPage, studentSearch, classFilter, sectionFilter, token]);
 
   useEffect(() => {
-    if (activeSchoolId) loadSchoolDetails(activeSchoolId, studentPage);
-  }, [activeSchoolId, studentPage, studentSearch, classFilter, sectionFilter]);
+    loadSchoolAdmins(activeSchoolId);
+    return () => adminRequest.current?.abort();
+  }, [activeSchoolId, token]);
 
   const handleCreateSchool = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -188,7 +240,7 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
         setNewSchoolCode('');
         setFeedbackMessage({ type: 'success', text: `School "${data.name}" added successfully.` });
         await onRefreshSchools();
-        setActiveSchoolId(data.id);
+        selectSchool(data.id);
         setStudentForm((prev) => ({ ...prev, schoolId: data.id }));
       } else {
         setFeedbackMessage({ type: 'error', text: data.error || 'Unable to add school. Please try again.' });
@@ -396,7 +448,7 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
         await onRefreshSchools();
         if (activeSchoolId === deletedId) {
           const remaining = sortedSchools.filter((s) => s.id !== deletedId);
-          setActiveSchoolId(remaining.length > 0 ? remaining[0].id : '');
+          selectSchool(remaining.length > 0 ? remaining[0].id : '');
         }
       } else {
         setFeedbackMessage({ type: 'error', text: data.error || 'Unable to delete school. Please try again.' });
@@ -468,15 +520,22 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
 
   useEffect(() => {
     if (!activeSchoolId) return;
+    let current = true;
     const query = new URLSearchParams({ schoolIds: activeSchoolId });
     if (classFilter) query.set('classes', classFilter);
     Promise.all([
       fetch(`/api/target-classes?schoolIds=${encodeURIComponent(activeSchoolId)}`, { headers: getHeaders() }).then((r) => r.json()),
       fetch(`/api/target-sections?${query}`, { headers: getHeaders() }).then((r) => r.json()),
     ]).then(([classesData, sectionsData]) => {
+      if (!current || selectedSchoolRef.current !== activeSchoolId) return;
       setRosterClasses(classesData.classes || []);
       setRosterSections(sectionsData.sections || []);
-    }).catch(() => { setRosterClasses([]); setRosterSections([]); });
+    }).catch(() => {
+      if (!current || selectedSchoolRef.current !== activeSchoolId) return;
+      setRosterClasses([]);
+      setRosterSections([]);
+    });
+    return () => { current = false; };
   }, [activeSchoolId, classFilter]);
 
   useEffect(() => {
@@ -697,7 +756,7 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
                 return (
                   <div
                     key={sch.id}
-                    onClick={() => setActiveSchoolId(sch.id)}
+                    onClick={() => selectSchool(sch.id)}
                     className={`p-5 rounded-2xl border flex flex-col justify-between cursor-pointer transition-all ${
                       isSelected
                         ? 'selected-school-card bg-indigo-50 border-indigo-500 shadow-lg shadow-indigo-500/10 ring-1 ring-indigo-500 dark:bg-indigo-950/40 dark:border-indigo-500'
@@ -883,7 +942,7 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
                 </span>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                {adminsList.length} Admins &bull; {studentsList.length} Students
+                {adminStatus === 'success' ? adminsList.length : '—'} Admins &bull; {studentStatus === 'success' ? studentsList.length : '—'} Students
               </p>
             </div>
             <button
@@ -900,12 +959,19 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
             <div className="flex items-center justify-between">
               <h4 className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-2">
                 <ShieldCheck className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-                School Admins ({adminsList.length})
+                School Admins {adminStatus === 'success' && `(${adminsList.length})`}
               </h4>
               <span className="text-xs text-slate-500 dark:text-slate-400">Admin logins for this school</span>
             </div>
 
-            {adminsList.length > 0 ? (
+            {adminStatus === 'loading' ? (
+              <p role="status" className="text-xs text-slate-500">Loading school admins...</p>
+            ) : adminStatus === 'error' ? (
+              <div role="alert" className="text-sm text-red-700 dark:text-red-300">
+                Could not load school admins.{' '}
+                <button type="button" className="underline" onClick={() => loadSchoolAdmins(activeSchoolId)}>Retry</button>
+              </div>
+            ) : adminsList.length > 0 ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
                 {adminsList.map((adm) => (
                   <div key={adm.id} className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700/60 text-xs space-y-2 flex flex-col justify-between">
@@ -969,7 +1035,7 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
               <div>
                 <h4 className="font-bold text-base text-slate-900 dark:text-white flex items-center gap-2">
                   <GraduationCap className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
-                  Students ({studentTotal})
+                  Students {studentStatus === 'success' && `(${studentTotal})`}
                 </h4>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">All students in {activeSchool.name}</p>
               </div>
@@ -1019,8 +1085,13 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
               </div>
             </div>
 
-            {loadingData ? (
-              <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400 font-mono">Loading students...</div>
+            {studentStatus === 'loading' ? (
+              <div role="status" className="py-8 text-center text-xs text-slate-500 dark:text-slate-400 font-mono">Loading students...</div>
+            ) : studentStatus === 'error' ? (
+              <div role="alert" className="text-sm text-red-700 dark:text-red-300">
+                Could not load students.{' '}
+                <button type="button" className="underline" onClick={() => loadSchoolStudents(activeSchoolId, studentPage)}>Retry</button>
+              </div>
             ) : filteredStudents.length > 0 ? (
               <>
                 <div className="overflow-x-auto">
@@ -1122,7 +1193,7 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        disabled={studentPage <= 1 || loadingData}
+                        disabled={studentPage <= 1}
                         onClick={() => setStudentPage((prev) => Math.max(1, prev - 1))}
                         className="px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-semibold border border-indigo-200 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-indigo-400 dark:border-slate-700 transition-all cursor-pointer"
                       >
@@ -1130,7 +1201,7 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
                       </button>
                       <button
                         type="button"
-                        disabled={studentPage >= Math.ceil(studentTotal / 50) || loadingData}
+                        disabled={studentPage >= Math.ceil(studentTotal / 50)}
                         onClick={() => setStudentPage((prev) => prev + 1)}
                         className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-slate-900 border border-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-300 dark:hover:text-white dark:border-slate-700 transition-all cursor-pointer"
                       >
@@ -1143,9 +1214,11 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
             ) : (
               <div className="p-8 rounded-xl bg-slate-50 dark:bg-slate-800/30 border border-slate-200 dark:border-slate-800 text-center py-8">
                 <Users className="w-8 h-8 text-slate-400 dark:text-slate-600 mx-auto mb-2" />
-                <h5 className="text-sm font-semibold text-slate-700 dark:text-slate-300">No students found</h5>
+                <h5 className="text-sm font-semibold text-slate-700 dark:text-slate-300">
+                  {studentsList.length === 0 ? 'No students found' : 'No matching students'}
+                </h5>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                  {studentsList.length === 0
+                  {studentsList.length === 0 && !studentSearch && !classFilter && !sectionFilter
                     ? 'No students added to this school yet. Use the form above to add students.'
                     : 'No students match your search or filter.'}
                 </p>
