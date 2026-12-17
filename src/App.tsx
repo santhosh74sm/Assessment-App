@@ -152,6 +152,7 @@ export default function App() {
 }
 
 import { getCsrfToken, setCsrfToken } from './utils/csrf.ts';
+import { authClient } from './auth/authClient.ts';
 import type { AuthenticatedUser, ApiErrorResponse } from './types.ts';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -219,6 +220,7 @@ function AppContent() {
 
   // SEC-05: Restore session on initial load via HttpOnly cookie and handle refresh
   useEffect(() => {
+    let active = true;
     // Purge any legacy localStorage token
     try {
       localStorage.removeItem('puzzles_token');
@@ -226,47 +228,18 @@ function AppContent() {
     } catch (_) {}
 
     // Verify session via secure HttpOnly cookie
-    fetch('/api/auth/me', { credentials: 'same-origin' })
-      .then(async (res) => {
-        if (res.ok) {
-          const fresh: unknown = await res.json();
-          if (!isAuthenticatedUser(fresh)) throw new Error('Authentication profile response was invalid.');
-          setCurrentUser(fresh);
-          if (fresh.csrfToken) setCsrfToken(fresh.csrfToken);
-          if (fresh.token) setToken(fresh.token);
-        } else if (res.status === 401) {
-          // Attempt automatic access-token refresh via HttpOnly refresh cookie
-          try {
-            const refreshRes = await fetch('/api/auth/refresh', {
-              method: 'POST',
-              credentials: 'same-origin',
-            });
-            if (refreshRes.ok) {
-              const refreshData: unknown = await refreshRes.json();
-              if (!isRecord(refreshData) || !isAuthenticatedUser(refreshData.user)) {
-                throw new Error('Authentication refresh response was invalid.');
-              }
-              setCurrentUser(refreshData.user);
-              if (typeof refreshData.csrfToken === 'string') setCsrfToken(refreshData.csrfToken);
-              if (typeof refreshData.token === 'string') setToken(refreshData.token);
-            } else {
-              setCurrentUser(null);
-              setToken(null);
-            }
-          } catch (_) {
-            setCurrentUser(null);
-            setToken(null);
-          }
-        } else {
-          setCurrentUser(null);
-          setToken(null);
-        }
-      })
-      .catch(() => {
+    void authClient.initialize().then((result) => {
+      if (!active) return;
+      if (result.status === 'authenticated') {
+        setCurrentUser(result.user);
+        if (result.csrfToken) setCsrfToken(result.csrfToken);
+        if (result.token) setToken(result.token);
+      } else if (result.status === 'anonymous') {
         setCurrentUser(null);
         setToken(null);
-      })
-      .finally(() => setIsSessionChecking(false));
+      }
+    }).finally(() => { if (active) setIsSessionChecking(false); });
+    return () => { active = false; };
   }, []);
 
   const handleLoginOrSetup = async (e: React.FormEvent) => {
@@ -275,6 +248,7 @@ function AppContent() {
     setLoading(true);
 
     try {
+      await authClient.beginTransition();
       const endpoint = setupMode ? '/api/auth/setup-first-admin' : '/api/auth/login';
       const res = await fetch(endpoint, {
         method: 'POST',
@@ -371,6 +345,7 @@ function AppContent() {
   };
 
   const handleLogout = async () => {
+    await authClient.beginTransition();
     const csrfToken = getCsrfToken();
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
