@@ -11,6 +11,7 @@ import {
 import { FlameMiniGameCanvas } from './FlameMiniGameCanvas.tsx';
 import { ProfileMenu } from './ProfileMenu.tsx';
 import confetti from 'canvas-confetti';
+import { getAttemptPosition, saveStudentAnswer, type PendingStudentAnswer } from '../utils/studentAnswerSave.ts';
 import { formatAvailabilityWindow } from '../utils/dateTime.ts';
 import { getAuthHeaders, getCsrfToken } from '../utils/csrf.ts';
 import type { AuthenticatedUser, StudentAssignmentView } from '../types.ts';
@@ -54,7 +55,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
   const [isSavingAnswer, setIsSavingAnswer] = useState(false);
   const [answerSaveFailed, setAnswerSaveFailed] = useState(false);
   const isSavingAnswerRef = useRef(false);
-  const answerSaveFailedRef = useRef(false);
+  const pendingAnswerRef = useRef<PendingStudentAnswer | null>(null);
   const pendingAnswerSavesRef = useRef<Set<Promise<void>>>(new Set());
 
   const answerSaveFailureMessage = "We couldn't save your answer. Your answer is still here. Retry saving before continuing or exiting.";
@@ -67,7 +68,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
         throw new Error(answerSaveFailureMessage);
       }
     }
-    if (answerSaveFailedRef.current) throw new Error(answerSaveFailureMessage);
+    if (pendingAnswerRef.current) throw new Error(answerSaveFailureMessage);
   };
 
   useEffect(() => {
@@ -205,73 +206,61 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
     };
   }, [activeTest, currentQuestionIndex]);
 
-  // Start Test Attempt (Consumed immediately on start)
+  const requestAttempt = async (assignmentId: string, action: 'start' | 'answer', pending?: PendingStudentAnswer) => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    try {
+      const res = await fetch(`/api/student/tests/${assignmentId}/${action}`, {
+        method: 'POST',
+        headers: getClientHeaders(),
+        body: pending ? JSON.stringify(pending) : undefined,
+        signal: controller.signal,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Unable to restore the assessment. Please try again.');
+      return data;
+    } finally {
+      clearTimeout(timeout);
+    }
+  };
+
+  const applyAttempt = (test: StudentAssignmentView, draft?: PendingStudentAnswer) => {
+    const { index, question } = getAttemptPosition(test);
+    const savedAnswers: typeof answersMap = {};
+    for (const q of test.questions) {
+      if (q.studentAnswer != null || q.writtenExplanation || q.timeTakenSeconds > 0) {
+        savedAnswers[q.questionId] = {
+          answer: q.studentAnswer ?? null,
+          writtenExplanation: q.writtenExplanation || '',
+          timeTaken: q.timeTakenSeconds || 0,
+        };
+      }
+    }
+    const ranking = Boolean(question.isRanking || question.isRankingQuestion ||
+      String(question.questionType || '').toLowerCase() === 'ranking');
+    const answer = draft ? draft.answer : savedAnswers[question.questionId]?.answer ??
+      (ranking ? (question.options || []).map((text, i) => ({ id: `stmt-${i}`, text, rank: i + 1 }))
+        : question.answerType === 'multiple' ? [] : null);
+    const explanation = draft?.writtenExplanation ?? question.writtenExplanation ?? '';
+
+    activeTestRef.current = test;
+    currentQuestionIndexRef.current = index;
+    answersMapRef.current = savedAnswers;
+    currentSelectedAnswerRef.current = answer;
+    currentWrittenExplanationRef.current = explanation;
+    setActiveTest(test);
+    setCurrentQuestionIndex(index);
+    setAnswersMap(savedAnswers);
+    setCurrentSelectedAnswer(answer);
+    setCurrentWrittenExplanation(explanation);
+  };
+
   const handleStartTest = async (assignmentId: string) => {
     setErrorMsg(null);
     try {
-      const res = await fetch(`/api/student/tests/${assignmentId}/start`, {
-        method: 'POST',
-        headers: getClientHeaders(),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Unable to start test. Please try again.');
-      }
-
-        const testData: StudentAssignmentView = {
-        ...data,
-        assignmentId: data.assignmentId || data._id || data.id || assignmentId,
-      };
-
-      // Restore previously saved answers if any (for IN_PROGRESS resumption)
-      const initialAnswers: Record<string, { answer: StudentAnswerValue; writtenExplanation?: string; timeTaken: number }> = {};
-      let firstUnansweredIdx = 0;
-      if (Array.isArray(testData.questions)) {
-        testData.questions.forEach((q, idx: number) => {
-          if ((q.studentAnswer !== undefined && q.studentAnswer !== null) || (q.writtenExplanation !== undefined && q.writtenExplanation !== '')) {
-            initialAnswers[q.questionId] = {
-              answer: q.studentAnswer,
-              writtenExplanation: q.writtenExplanation || '',
-              timeTaken: q.timeTakenSeconds || 0,
-            };
-            if (firstUnansweredIdx === idx && q.studentAnswer !== undefined && q.studentAnswer !== null) {
-              firstUnansweredIdx = idx + 1;
-            }
-          }
-        });
-      }
-      const serverActiveIndex = testData.questions?.findIndex(
-        (q) => String(q.questionId) === String(testData.activeQuestionId)
-      ) ?? -1;
-      const startIndex = serverActiveIndex >= 0
-        ? serverActiveIndex
-        : Math.min(firstUnansweredIdx, Math.max(0, (testData.questions?.length || 1) - 1));
-      const firstQ = testData.questions?.[startIndex];
-      const isFirstQRanking = Boolean(
-        firstQ?.isRanking ||
-        firstQ?.isRankingQuestion ||
-        String(firstQ?.questionType || '').toLowerCase() === 'ranking'
-      );
-      const initialAns =
-        initialAnswers[firstQ?.questionId]?.answer ??
-        (isFirstQRanking
-          ? (Array.isArray(firstQ?.options) ? firstQ.options.map((opt: string, i: number) => ({ id: `stmt-${i}`, text: opt, rank: i + 1 })) : [])
-          : (firstQ?.answerType === 'multiple' ? [] : null));
-      const initialExplanation =
-        initialAnswers[firstQ?.questionId]?.writtenExplanation ??
-        (firstQ?.writtenExplanation || '');
-
-      setActiveTest(testData);
-      activeTestRef.current = testData;
+      const data = await requestAttempt(assignmentId, 'start');
       timerExpiryTriggeredRef.current = null;
-      setCurrentQuestionIndex(startIndex);
-      currentQuestionIndexRef.current = startIndex;
-      setAnswersMap(initialAnswers);
-      answersMapRef.current = initialAnswers;
-      setCurrentSelectedAnswer(initialAns);
-      currentSelectedAnswerRef.current = initialAns;
-      setCurrentWrittenExplanation(initialExplanation);
-      currentWrittenExplanationRef.current = initialExplanation;
+      applyAttempt({ ...data, assignmentId: data.assignmentId || data._id || data.id || assignmentId });
       setTestResult(null);
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to start test. Please try again.');
@@ -368,136 +357,53 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
     const currentQ = test.questions[qIndex];
     if (!currentQ) return;
 
-    const answerToRecord = answer !== undefined ? answer : currentSelectedAnswerRef.current;
-    const explanationToRecord = currentWrittenExplanationRef.current || '';
-    const updatedAnswers: Record<string, { answer: StudentAnswerValue; writtenExplanation?: string; timeTaken: number }> = {
-      ...answersMapRef.current,
-      [currentQ.questionId]: {
-        answer: answerToRecord,
-        writtenExplanation: explanationToRecord,
-        timeTaken: Number(currentQ.timeTakenSeconds) || 0,
-      },
+    const previousPending = pendingAnswerRef.current;
+    const pending = previousPending ?? {
+      questionId: currentQ.questionId,
+      answer: answer !== undefined ? answer : currentSelectedAnswerRef.current,
+      writtenExplanation: currentWrittenExplanationRef.current || '',
     };
-    answersMapRef.current = updatedAnswers;
-    setAnswersMap(updatedAnswers);
+    if (qIndex === test.questions.length - 1 && !previousPending) {
+      submitFullTest({
+        ...answersMapRef.current,
+        [pending.questionId]: { ...pending, timeTaken: Number(currentQ.timeTakenSeconds) || 0 },
+      });
+      return;
+    }
 
     const testId = test.assignmentId || test._id || test.id;
-    const isFinalQuestion = qIndex >= test.questions.length - 1;
-
-    // Save intermediate answer to backend ONLY if not the final question.
-    // The final question submit payload sends all answers in one atomic request,
-    // avoiding redundant parallel requests and document version race conditions.
-    if (!isFinalQuestion) {
-      isSavingAnswerRef.current = true;
-      setIsSavingAnswer(true);
-      setErrorMsg(null);
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 15000);
-      const saveOperation = (async () => {
-        let response: Response;
-        try {
-          response = await fetch(`/api/student/tests/${testId}/answer`, {
-            method: 'POST',
-            headers: getClientHeaders(),
-            body: JSON.stringify({
-              questionId: currentQ.questionId,
-              answer: answerToRecord,
-              writtenExplanation: explanationToRecord,
-            }),
-            signal: controller.signal,
-          });
-        } catch {
-          throw new Error(answerSaveFailureMessage);
-        }
-
-        const responseData = await response.json().catch(() => ({}));
-        if (response.status === 409) {
-          await handleStartTest(testId);
-          return;
-        }
-        if (!response.ok) {
-          throw new Error(answerSaveFailureMessage);
-        }
-        const expired = responseData.expired === true;
-        if (expired) {
-          const timedOutAnswers = {
-            ...answersMapRef.current,
-            [currentQ.questionId]: {
-              answer: null,
-              writtenExplanation: '',
-              timeTaken: Number(currentQ.timeAllowedSeconds) || 0,
-            },
-          };
-          answersMapRef.current = timedOutAnswers;
-          setAnswersMap(timedOutAnswers);
-        }
-
-        const nextIndex = test.questions.findIndex(
-          (question) => String(question.questionId) === String(responseData.activeQuestionId)
-        );
-        if (nextIndex < 0) {
-          throw new Error('The next question could not be restored. Please resume the assessment.');
-        }
-
-        const nextTestState = {
-          ...test,
-          activeQuestionId: responseData.activeQuestionId,
-          activeQuestionStartedAt: responseData.activeQuestionStartedAt,
-          activeQuestionDeadlineAt: responseData.activeQuestionDeadlineAt,
-          timerVersion: responseData.timerVersion,
-          serverNow: responseData.serverNow,
-          remainingSeconds: responseData.remainingSeconds,
-        };
-        activeTestRef.current = nextTestState;
-        setActiveTest(nextTestState);
-        currentQuestionIndexRef.current = nextIndex;
-        setCurrentQuestionIndex(nextIndex);
-
-        const nextQ = test.questions[nextIndex];
-        const isNextQRanking = Boolean(
-          nextQ?.isRanking ||
-          nextQ?.isRankingQuestion ||
-          String(nextQ?.questionType || '').toLowerCase() === 'ranking'
-        );
-        const nextAns =
-          answersMapRef.current[nextQ?.questionId]?.answer ??
-          (isNextQRanking
-            ? (Array.isArray(nextQ?.options) ? nextQ.options.map((opt: string, i: number) => ({ id: `stmt-${i}`, text: opt, rank: i + 1 })) : [])
-            : (nextQ?.answerType === 'multiple' ? [] : null));
-        const nextExplanation =
-          answersMapRef.current[nextQ?.questionId]?.writtenExplanation ??
-          (nextQ?.writtenExplanation || '');
-        currentSelectedAnswerRef.current = nextAns;
-        setCurrentSelectedAnswer(nextAns);
-        currentWrittenExplanationRef.current = nextExplanation;
-        setCurrentWrittenExplanation(nextExplanation);
-      })();
-      pendingAnswerSavesRef.current.add(saveOperation);
-
-      try {
-        await saveOperation;
-      } catch (e) {
-        answerSaveFailedRef.current = true;
-        setAnswerSaveFailed(true);
-        setErrorMsg(answerSaveFailureMessage);
-        return;
-      } finally {
-        clearTimeout(timeoutId);
-        pendingAnswerSavesRef.current.delete(saveOperation);
-        isSavingAnswerRef.current = false;
-        setIsSavingAnswer(false);
-      }
-
-      answerSaveFailedRef.current = false;
+    pendingAnswerRef.current = pending;
+    isSavingAnswerRef.current = true;
+    setIsSavingAnswer(true);
+    setErrorMsg(null);
+    const saveOperation = (async () => {
+      const result = await saveStudentAnswer(test, pending, Boolean(previousPending),
+        (action, draft) => requestAttempt(testId, action, draft));
+      applyAttempt(result.attempt, result.stillPending ? pending : undefined);
+      if (result.stillPending) throw new Error(answerSaveFailureMessage);
+      pendingAnswerRef.current = null;
       setAnswerSaveFailed(false);
-
-    } else {
-      // Last question completed -> submit test
-      submitFullTest(updatedAnswers);
+      const saved = result.attempt.questions.find(q => q.questionId === pending.questionId);
+      if (saved?.studentAnswer == null && !saved?.writtenExplanation &&
+          (pending.answer != null || pending.writtenExplanation)) {
+        setErrorMsg('The assessment advanced before your pending answer could be saved.');
+      }
+    })();
+    pendingAnswerSavesRef.current.add(saveOperation);
+    try {
+      await saveOperation;
+    } catch {
+      setAnswerSaveFailed(true);
+      setErrorMsg(answerSaveFailureMessage);
+    } finally {
+      pendingAnswerSavesRef.current.delete(saveOperation);
+      isSavingAnswerRef.current = false;
+      setIsSavingAnswer(false);
     }
   };
 
   const handleAutoAdvanceOnTimerExpire = () => {
+    if (pendingAnswerRef.current) return;
     recordAndAdvance(currentSelectedAnswerRef.current);
   };
   const handleAutoAdvanceOnTimerExpireRef = useRef(handleAutoAdvanceOnTimerExpire);
@@ -717,7 +623,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                 setCurrentSelectedAnswer(ans);
               }}
               selectedAnswer={currentSelectedAnswer}
-              disabled={isSavingAnswer}
+              disabled={isSavingAnswer || answerSaveFailed}
             />
 
             {/* Written Explanation (Optional) - Shown only when enabled */}
@@ -734,7 +640,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                     setCurrentWrittenExplanation(val);
                     currentWrittenExplanationRef.current = val;
                   }}
-                  disabled={isSavingAnswer}
+                  disabled={isSavingAnswer || answerSaveFailed}
                   placeholder="Write your reason here..."
                   className="w-full px-3.5 py-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 transition-all resize-y min-h-[80px] shadow-xs"
                 />

@@ -1,5 +1,36 @@
 import type { ScorableQuestionLike } from '../types.ts';
 
+export function isRankingQuestion(question: ScorableQuestionLike): boolean {
+  return Boolean(question.isRanking || question.isRankingQuestion ||
+    String(question.questionType || '').toLowerCase() === 'ranking');
+}
+
+function normalizeRankingKey(value: unknown): string[] {
+  // A plain string without a delimiter can be assessor guidance.
+  const items = Array.isArray(value) ? value :
+    typeof value === 'string' && value.includes(',') ? value.split(',') : [];
+  const order = items.map((item: unknown) => {
+    if (typeof item === 'string') return item.trim();
+    if (item && typeof item === 'object') {
+      const { text, id } = item as { text?: unknown; id?: unknown };
+      if (typeof text === 'string' && text.trim()) return text.trim();
+      if (typeof id === 'string') return id.trim();
+    }
+    return '';
+  });
+  return order.every(Boolean) && new Set(order.map(item => item.toLowerCase())).size === order.length
+    ? order : [];
+}
+
+export function resolveRankingExpectedOrder(question: ScorableQuestionLike): string[] {
+  // Keep the grading precedence and use the legacy array key as a fallback.
+  for (const key of [question.correctAnswer, question.metadata?.expectedOrder, question.correctAnswers]) {
+    const order = normalizeRankingKey(key);
+    if (order.length > 0) return order;
+  }
+  return [];
+}
+
 /**
  * Evaluates whether a question has a configured correct answer key
  * and can be scored by the automatic assessment scorer.
@@ -7,29 +38,7 @@ import type { ScorableQuestionLike } from '../types.ts';
 export function hasAutomaticallyScorableAnswer(question: ScorableQuestionLike | unknown): boolean {
   if (!question || typeof question !== 'object') return false;
   const q = question as ScorableQuestionLike;
-  const isRanking = Boolean(
-    q.isRanking ||
-    q.isRankingQuestion ||
-    String(q.questionType || '').toLowerCase() === 'ranking'
-  );
-
-  if (isRanking) {
-    // Ranking questions must NOT be automatically marked right or wrong when no fixed correct order is defined.
-    // Free text in expectedResponse or scoringGuide is for assessor review, not automatic grading.
-    // Never invent a correct ranking or scoring rule.
-    const explicitOrder =
-      q.metadata?.expectedOrder ??
-      q.correctAnswers ??
-      q.correctAnswer;
-
-    if (Array.isArray(explicitOrder) && explicitOrder.length > 0) {
-      return true;
-    }
-    if (typeof explicitOrder === 'string' && explicitOrder.trim() !== '' && explicitOrder.includes(',')) {
-      return true;
-    }
-    return false;
-  }
+  if (isRankingQuestion(q)) return resolveRankingExpectedOrder(q).length > 0;
 
   return (
     (q.correctAnswer !== undefined &&

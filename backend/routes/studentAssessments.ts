@@ -294,7 +294,7 @@ const serializeQuestionTimer = (assignment: any, serverNow = new Date()) => {
 };
 
 const firstUnansweredQuestionIndex = (questions: any[]) => {
-  const index = questions.findIndex((question) => question.studentAnswer === undefined || question.studentAnswer === null);
+  const index = questions.findIndex((question) => question.studentAnswer == null && !(Number(question.timeTakenSeconds) > 0));
   return index >= 0 ? index : Math.max(0, questions.length - 1);
 };
 
@@ -517,8 +517,10 @@ router.post('/student/tests/:assignmentId/start', authenticate, async (req: Requ
         ? assignment.activeQuestionDeadlineAt == null
         : assignment.activeQuestionDeadlineAt != null;
       const hasTimerMetadata = Boolean(
-        assignment.activeQuestionId &&
+        existingActiveQuestion &&
         assignment.activeQuestionStartedAt &&
+        Number.isFinite(new Date(assignment.activeQuestionStartedAt).getTime()) &&
+        (!assignment.activeQuestionDeadlineAt || Number.isFinite(new Date(assignment.activeQuestionDeadlineAt).getTime())) &&
         Number(assignment.timerVersion) > 0 &&
         hasDeadlineConsistentWithQuestion
       );
@@ -592,7 +594,7 @@ router.post('/student/tests/:assignmentId/start', authenticate, async (req: Requ
           difficulty: q.difficulty || fullQ?.difficulty || 'Medium',
           content: q.content || fullQ?.content || 'Question',
           points: q.points != null ? Number(q.points) : (fullQ?.points != null ? Number(fullQ.points) : null),
-          timeAllowedSeconds: q.timeAllowedSeconds != null ? Number(q.timeAllowedSeconds) : (fullQ?.timeSeconds != null ? Number(fullQ.timeSeconds) : null),
+          timeAllowedSeconds: getQuestionTimeLimitSeconds(q),
           options: (q.options && q.options.length > 0) ? q.options : (fullQ?.options || []),
           answerType: q.answerType || fullQ?.answerType || 'single',
           isRanking,
@@ -704,7 +706,7 @@ router.post('/student/tests/:assignmentId/start', authenticate, async (req: Requ
         difficulty: q.difficulty || fullQ?.difficulty || 'Medium',
         content: q.content || fullQ?.content || 'Question',
         points: q.points != null ? Number(q.points) : (fullQ?.points != null ? Number(fullQ.points) : null),
-        timeAllowedSeconds: q.timeAllowedSeconds != null ? Number(q.timeAllowedSeconds) : (fullQ?.timeSeconds != null ? Number(fullQ.timeSeconds) : null),
+        timeAllowedSeconds: getQuestionTimeLimitSeconds(q),
         options: (q.options && q.options.length > 0) ? q.options : (fullQ?.options || []),
         answerType: q.answerType || fullQ?.answerType || 'single',
         isRanking,

@@ -5,6 +5,80 @@ import { QuestionGroupModel, QuestionModel, StudentTestAssignmentModel, Publishe
 import { authenticate } from '../middleware/auth.ts';
 import { createQuestionsRouter, evaluateQuestionCorrectness } from './questions.ts';
 import { errorHandler } from '../middleware/errorHandler.ts';
+import { hasAutomaticallyScorableAnswer } from '../services/questionScoring.ts';
+
+test('an array-only ranking key is eligible and grades in order', () => {
+  const question = { questionType: 'Ranking', correctAnswers: ['B', 'A'] };
+  assert.equal(hasAutomaticallyScorableAnswer(question), true);
+  assert.equal(evaluateQuestionCorrectness(question, ['B', 'A']), true);
+  assert.equal(evaluateQuestionCorrectness(question, ['A', 'B']), false);
+});
+
+test('ranking accepts comma-separated and metadata keys and supported student answer formats', () => {
+  for (const key of [
+    { correctAnswer: 'B, A' },
+    { correctAnswer: ['B', 'A'] },
+    { metadata: { expectedOrder: 'B, A' } },
+    { metadata: { expectedOrder: [{ text: 'B' }, { id: 'A' }] } },
+  ]) {
+    const question = { isRanking: true, ...key };
+    assert.equal(hasAutomaticallyScorableAnswer(question), true);
+    assert.equal(evaluateQuestionCorrectness(question, ' b, a '), true);
+    assert.equal(evaluateQuestionCorrectness(question, ['B', 'A']), true);
+    assert.equal(evaluateQuestionCorrectness(question, [
+      { id: 'stmt-1', text: 'B', rank: 1 }, { id: 'stmt-0', text: 'A', rank: 2 },
+    ]), true);
+    assert.equal(evaluateQuestionCorrectness(question, 'A, B'), false);
+    assert.equal(evaluateQuestionCorrectness(question, ['B']), false);
+    assert.equal(evaluateQuestionCorrectness(question, null), false);
+  }
+});
+
+test('ranking keeps scalar then metadata key precedence and skips invalid keys', () => {
+  const question = {
+    isRankingQuestion: true,
+    correctAnswer: 'A, B, C',
+    metadata: { expectedOrder: ['B', 'C', 'A'] },
+    correctAnswers: ['C', 'A', 'B'],
+  };
+  assert.equal(evaluateQuestionCorrectness(question, 'A, B, C'), true);
+  assert.equal(evaluateQuestionCorrectness(question, 'B, C, A'), false);
+  const withMetadata = { ...question, correctAnswer: '' };
+  assert.equal(evaluateQuestionCorrectness(withMetadata, 'B, C, A'), true);
+  assert.equal(evaluateQuestionCorrectness(withMetadata, 'C, A, B'), false);
+  assert.equal(evaluateQuestionCorrectness({ ...withMetadata, metadata: { expectedOrder: [] } }, 'C, A, B'), true);
+});
+
+test('ranking without a valid explicit order remains assessor-only', () => {
+  for (const key of [
+    {},
+    { correctAnswer: ', ,' },
+    { correctAnswer: 'A, , B' },
+    { correctAnswers: ['A', ''] },
+    { correctAnswers: ['A', 'A'] },
+    { metadata: { expectedOrder: [{}, null] } },
+    { metadata: { expectedOrder: 'Review manually' } },
+  ]) {
+    const question = {
+      isRanking: true,
+      expectedResponse: 'A, B',
+      metadata: { expectedResponse: 'A, B' },
+      ...key,
+    };
+    assert.equal(hasAutomaticallyScorableAnswer(question), false);
+    assert.equal(evaluateQuestionCorrectness(question, ['A', 'B']), undefined);
+    assert.equal(evaluateQuestionCorrectness(question, null), undefined);
+  }
+});
+
+test('non-ranking single and structured answers retain their grading', () => {
+  assert.equal(evaluateQuestionCorrectness({ correctAnswer: 'Red' }, 'Red'), true);
+  assert.equal(evaluateQuestionCorrectness({ correctAnswer: 'Red' }, 'Blue'), false);
+  assert.equal(evaluateQuestionCorrectness({ correctAnswer: 2 }, '2'), true);
+  assert.equal(evaluateQuestionCorrectness({ correctAnswer: { A: 'B' } }, { A: 'B' }), true);
+  assert.equal(evaluateQuestionCorrectness({ correctAnswer: { A: 'B' } }, { A: 'C' }), false);
+  assert.equal(evaluateQuestionCorrectness({}, 'Red'), undefined);
+});
 
 function createRouter() {
   const pass = (_req: any, _res: any, next: () => void) => next();

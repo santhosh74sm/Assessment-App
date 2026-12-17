@@ -15,7 +15,7 @@ import {
 import { HttpError, internalHttpError } from '../errors/httpError.ts';
 import { authenticate, requireRole } from '../middleware/auth.ts';
 import { s3Service } from '../services/s3Service.ts';
-import { hasAutomaticallyScorableAnswer } from '../services/questionScoring.ts';
+import { hasAutomaticallyScorableAnswer, isRankingQuestion, resolveRankingExpectedOrder } from '../services/questionScoring.ts';
 import { serializeQuestionForRole } from '../services/studentQuestionSerializer.ts';
 import type { Question, QuestionAttemptLog, ScorableQuestionLike, StudentAnswerValue } from '../types.ts';
 
@@ -113,31 +113,9 @@ export function evaluateQuestionCorrectness(
   qItem: ScorableQuestionLike,
   studentAnswer: StudentAnswerValue
 ): boolean | undefined {
-  const hasCorrectAnswer = hasAutomaticallyScorableAnswer(qItem);
-
-  if (!hasCorrectAnswer) return undefined;
-
-  if (studentAnswer === undefined || studentAnswer === null || (typeof studentAnswer === 'string' && studentAnswer.trim() === '')) {
-    return false;
-  }
-  if (Array.isArray(studentAnswer) && studentAnswer.length === 0) {
-    return false;
-  }
-
-  const isRanking = Boolean(
-    qItem.isRanking ||
-    qItem.isRankingQuestion ||
-    String(qItem.questionType || '').toLowerCase() === 'ranking'
-  );
-
-  if (isRanking) {
-    const expected =
-      qItem.correctAnswer ??
-      qItem.metadata?.expectedOrder ??
-      qItem.metadata?.expectedResponse ??
-      qItem.expectedResponse;
-
-    if (!expected) return undefined;
+  if (qItem && isRankingQuestion(qItem)) {
+    const expectedOrder = resolveRankingExpectedOrder(qItem);
+    if (expectedOrder.length === 0) return undefined;
 
     let studentOrder: string[] = [];
     if (Array.isArray(studentAnswer)) {
@@ -153,25 +131,16 @@ export function evaluateQuestionCorrectness(
       studentOrder = studentAnswer.split(',').map((s: string) => s.trim()).filter(Boolean);
     }
 
-    let expectedOrder: string[] = [];
-    if (Array.isArray(expected)) {
-      expectedOrder = expected.map((item: unknown) => {
-        if (typeof item === 'string') return item.trim();
-        if (item && typeof item === 'object') {
-          const obj = item as { text?: unknown; id?: unknown };
-          return String(obj.text || obj.id || '').trim();
-        }
-        return String(item || '').trim();
-      }).filter(Boolean);
-    } else if (typeof expected === 'string') {
-      expectedOrder = expected.split(',').map((s: string) => s.trim()).filter(Boolean);
-    }
+    return studentOrder.length === expectedOrder.length &&
+      studentOrder.every((stmt, idx) => stmt.toLowerCase() === expectedOrder[idx].toLowerCase());
+  }
 
-    if (studentOrder.length === 0 || expectedOrder.length === 0 || studentOrder.length !== expectedOrder.length) {
-      return false;
-    }
-
-    return studentOrder.every((stmt, idx) => stmt.toLowerCase() === expectedOrder[idx].toLowerCase());
+  if (!hasAutomaticallyScorableAnswer(qItem)) return undefined;
+  if (studentAnswer === undefined || studentAnswer === null || (typeof studentAnswer === 'string' && studentAnswer.trim() === '')) {
+    return false;
+  }
+  if (Array.isArray(studentAnswer) && studentAnswer.length === 0) {
+    return false;
   }
 
   const isMultiple = (qItem.answerType || 'single') === 'multiple';

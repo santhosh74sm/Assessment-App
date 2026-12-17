@@ -27,6 +27,12 @@ export function createPublishHistoryRouter({ formatDoc, formatDocs }: PublishHis
 // 7. PUBLISH HISTORY & DRILL-DOWN
 // ==========================================
 
+// Live publication status controls student access. History is a fallback for archived records.
+function publicationStatus(source?: { status?: string; isPaused?: boolean } | null) {
+  const isPaused = source?.status === 'PAUSED' || source?.isPaused === true;
+  return { status: isPaused ? 'PAUSED' as const : 'ACTIVE' as const, isPaused };
+}
+
 // Get All Publish History
 router.get('/publish-history', authenticate, requireRole('super_admin'), async (_req: Request, res: Response, next: express.NextFunction) => {
   try {
@@ -89,8 +95,7 @@ router.get('/publish-history', authenticate, requireRole('super_admin'), async (
         publishedAt: effectivePublishTime,
         updatedAt: h.updatedAt || pub?.updatedAt || effectivePublishTime,
         createdAt: effectivePublishTime,
-        status: h.status || pub?.status || 'ACTIVE',
-        isPaused: h.isPaused ?? pub?.isPaused ?? false,
+        ...publicationStatus(pub ?? h),
       };
     });
 
@@ -498,8 +503,7 @@ router.get('/publish-history/:publishId', authenticate, requireRole('super_admin
       publishedAt: effectivePublishTime,
       updatedAt: history.updatedAt || pubTest?.updatedAt || effectivePublishTime,
       createdAt: effectivePublishTime,
-      status: history.status || pubTest?.status || 'ACTIVE',
-      isPaused: history.isPaused ?? pubTest?.isPaused ?? false,
+      ...publicationStatus(pubTest ?? history),
       targets: resolvedTargets,
       schoolCounts,
       studentsStatus,
@@ -514,71 +518,31 @@ router.get('/publish-history/:publishId', authenticate, requireRole('super_admin
   }
 });
 
-// Pause an Assessment (Super Admin Only)
-router.post('/publish-history/:publishId/pause', authenticate, requireRole('super_admin'), async (req: Request, res: Response, next: express.NextFunction) => {
+// Write only the document that owns the effective status, including on standalone MongoDB.
+const changePublicationStatus = (isPaused: boolean) => async (req: Request, res: Response, next: express.NextFunction) => {
+  const { publishId } = req.params;
+  const status = publicationStatus({ isPaused });
   try {
-    const { publishId } = req.params;
-    const pubTest = await PublishedTestModel.findById(publishId);
-    const history = await PublishHistoryModel.findOne({ publishId }, { studentsStatus: 0 });
+    const update = { $set: status };
+    const publication = await PublishedTestModel.findByIdAndUpdate(publishId, update, { new: true });
+    const record = publication ?? await PublishHistoryModel.findOneAndUpdate({ publishId }, update, { new: true });
+    if (!record) return res.status(404).json({ error: 'Assessment not found' });
 
-    if (!pubTest && !history) {
-      return res.status(404).json({ error: 'Assessment not found' });
-    }
-
-    if (pubTest) {
-      pubTest.status = 'PAUSED';
-      pubTest.isPaused = true;
-      await pubTest.save();
-    }
-    if (history) {
-      history.status = 'PAUSED';
-      history.isPaused = true;
-      await history.save();
-    }
-
+    const name = record.publishName || publishId;
     return res.json({
       success: true,
-      status: 'PAUSED',
-      isPaused: true,
-      message: `Assessment '${history?.publishName || pubTest?.publishName || publishId}' is now temporarily paused.`,
+      ...status,
+      message: isPaused ? 'Assessment ' + name + ' is now temporarily paused.' : 'Assessment ' + name + ' has been resumed.',
     });
-  } catch (err: any) {
-    return next(internalHttpError('Failed to pause assessment', 'ASSESSMENT_PAUSE_FAILED', err));
+  } catch (err) {
+    return next(isPaused
+      ? internalHttpError('Failed to pause assessment', 'ASSESSMENT_PAUSE_FAILED', err)
+      : internalHttpError('Failed to resume assessment', 'ASSESSMENT_RESUME_FAILED', err));
   }
-});
+};
 
-// Resume an Assessment (Super Admin Only)
-router.post('/publish-history/:publishId/resume', authenticate, requireRole('super_admin'), async (req: Request, res: Response, next: express.NextFunction) => {
-  try {
-    const { publishId } = req.params;
-    const pubTest = await PublishedTestModel.findById(publishId);
-    const history = await PublishHistoryModel.findOne({ publishId }, { studentsStatus: 0 });
-
-    if (!pubTest && !history) {
-      return res.status(404).json({ error: 'Assessment not found' });
-    }
-
-    if (pubTest) {
-      pubTest.status = 'ACTIVE';
-      pubTest.isPaused = false;
-      await pubTest.save();
-    }
-    if (history) {
-      history.status = 'ACTIVE';
-      history.isPaused = false;
-      await history.save();
-    }
-
-    return res.json({
-      success: true,
-      status: 'ACTIVE',
-      isPaused: false,
-      message: `Assessment '${history?.publishName || pubTest?.publishName || publishId}' has been resumed.`,
-    });
-  } catch (err: any) {
-    return next(internalHttpError('Failed to resume assessment', 'ASSESSMENT_RESUME_FAILED', err));
-  }
-});
+router.post('/publish-history/:publishId/pause', authenticate, requireRole('super_admin'), changePublicationStatus(true));
+router.post('/publish-history/:publishId/resume', authenticate, requireRole('super_admin'), changePublicationStatus(false));
 
 // Delete an Assessment (Super Admin Only)
 const handleDeletePublishedAssessment = async (req: Request, res: Response, next: express.NextFunction) => {

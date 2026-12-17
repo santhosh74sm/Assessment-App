@@ -40,10 +40,74 @@ function makeRouter() {
   });
 }
 
-function getHandler(router: any, path: string, method: 'get' | 'delete') {
+function getHandler(router: any, path: string, method: 'get' | 'post' | 'delete') {
   const route = router.stack.find((layer: any) => layer.route?.path === path && layer.route.methods[method]);
   return route.route.stack.at(-1).handle;
 }
+
+test('pause and resume have one status owner, even when a write fails or its result is lost', async () => {
+  const restores: Array<() => void> = [];
+  const router = makeRouter();
+  const publication = { _id: 'publish-1', status: 'ACTIVE', isPaused: false };
+  const history = { publishId: 'publish-1', status: 'ACTIVE', isPaused: false };
+  let failure: 'before' | 'after' | undefined;
+  replace(PublishedTestModel, 'findByIdAndUpdate', async (_id: string, update: any) => {
+    if (failure === 'before') throw new Error('write rejected');
+    Object.assign(publication, update.$set);
+    if (failure === 'after') throw new Error('result lost');
+    return publication;
+  }, restores);
+  replace(PublishHistoryModel, 'findOneAndUpdate', () => assert.fail('live publication must not write history'), restores);
+  replace(PublishHistoryModel, 'find', () => query([history]), restores);
+  replace(PublishedTestModel, 'find', () => query([publication]), restores);
+  replace(StudentTestAssignmentModel, 'aggregate', async () => [], restores);
+  const action = (verb: string) => invoke(getHandler(router, '/publish-history/:publishId/' + verb, 'post'));
+  const read = async (status: string, isPaused: boolean) => {
+    const response = await invoke(getHandler(router, '/publish-history', 'get'));
+    assert.equal(response.status, 200);
+    assert.equal(response.body[0].status, status);
+    assert.equal(response.body[0].isPaused, isPaused);
+    assert.equal(publication.status, status);
+    assert.equal(publication.isPaused, isPaused);
+  };
+  try {
+    failure = 'before';
+    assert.equal((await action('pause')).status, 500);
+    await read('ACTIVE', false);
+    failure = 'after';
+    assert.equal((await action('pause')).status, 500);
+    await read('PAUSED', true);
+    failure = 'before';
+    assert.equal((await action('resume')).status, 500);
+    await read('PAUSED', true);
+    failure = undefined;
+    assert.equal((await action('resume')).status, 200);
+    await read('ACTIVE', false);
+    assert.equal((await action('pause')).status, 200);
+    assert.equal((await action('pause')).status, 200);
+    await read('PAUSED', true);
+    assert.equal(history.status, 'ACTIVE');
+  } finally {
+    restores.reverse().forEach(restore => restore());
+  }
+});
+
+test('history-only pause and resume keep the archived-record fallback', async () => {
+  const restores: Array<() => void> = [];
+  const history = { publishId: 'publish-1', status: 'ACTIVE', isPaused: false };
+  replace(PublishedTestModel, 'findByIdAndUpdate', async () => null, restores);
+  replace(PublishHistoryModel, 'findOneAndUpdate', async (_filter: unknown, update: any) =>
+    Object.assign(history, update.$set), restores);
+  try {
+    const router = makeRouter();
+    assert.equal((await invoke(getHandler(router, '/publish-history/:publishId/pause', 'post'))).status, 200);
+    assert.deepEqual(history, { publishId: 'publish-1', status: 'PAUSED', isPaused: true });
+    assert.equal((await invoke(getHandler(router, '/publish-history/:publishId/resume', 'post'))).status, 200);
+    assert.deepEqual(history, { publishId: 'publish-1', status: 'ACTIVE', isPaused: false });
+  } finally {
+    restores.reverse().forEach(restore => restore());
+  }
+});
 
 async function invoke(handler: any, publishId = 'publish-1') {
   let status = 200;
@@ -106,13 +170,14 @@ test('Publish History detail preserves API status lists while sourcing them from
   const restores: Array<() => void> = [];
   const history = {
     _id: 'history-id', publishId: 'publish-1', publishName: 'Assessment',
+    status: 'PAUSED', isPaused: true,
     studentsStatus: [{ studentId: 'stale-embedded', status: 'COMPLETED' }],
     targets: [], questionsSnapshot: [], questionIds: [], schoolName: 'North',
   };
   const assignment = { studentId: 'student-1', status: 'COMPLETED', schoolName: 'North', scoreOutOf100: 90, className: '5', section: 'A' };
   const status = { publishId: 'publish-1', studentId: 'student-1', uniqueStudentId: 'student-1', status: 'COMPLETED', scoreOutOf100: 90, schoolName: 'North' };
   replace(PublishHistoryModel, 'findOne', () => Promise.resolve(history), restores);
-  replace(PublishedTestModel, 'findById', () => ({ lean: async () => null }), restores);
+  replace(PublishedTestModel, 'findById', () => query({ status: 'ACTIVE', isPaused: false }), restores);
   replace(StudentTestAssignmentModel, 'find', async () => [assignment], restores);
   replace(PublishHistoryStudentsModel, 'find', () => query([status]), restores);
   replace(UserModel, 'find', () => query([{ _id: 'user-1', uniqueStudentId: 'student-1', className: '6', section: 'B' }]), restores);
@@ -127,9 +192,67 @@ test('Publish History detail preserves API status lists while sourcing them from
     assert.equal(response.body.studentsStatus[0].className, '5');
     assert.equal(response.body.studentsStatus[0].section, 'A');
     assert.equal(response.body.completedStudents.length, 1);
+    assert.equal(response.body.status, 'ACTIVE');
+    assert.equal(response.body.isPaused, false);
     assert.equal(response.body.studentsStatus.some((row: any) => row.studentId === 'stale-embedded'), false);
   } finally {
     restores.reverse().forEach((restore) => restore());
+  }
+});
+
+test('student resume preserves the active deadline and repairs legacy progress past timed-out questions', async () => {
+  const restores: Array<() => void> = [];
+  const pass = () => {};
+  const router = createStudentAssessmentsRouter({
+    parseJson1MiB: pass, parseJson5MiB: pass, answerRateLimiter: pass, requireStudentRole: () => pass,
+    getServerAuthoritativeNow: () => new Date(), escapeRegExp: value => value,
+  });
+  const studentId = 'student-1';
+  const questions = [
+    { questionId: 'q1', studentAnswer: 'B', writtenExplanation: 'Reason', timeTakenSeconds: 5 },
+    { questionId: 'q2', studentAnswer: null, timeTakenSeconds: 30, timeAllowedSeconds: 30 },
+    { questionId: 'q3', studentAnswer: null, timeAllowedSeconds: 60 },
+  ];
+  const deadline = new Date(Date.now() + 60_000);
+  const assignment = {
+    _id: 'assignment', publishedTestId: 'pub', studentId, status: 'IN_PROGRESS', questions,
+    activeQuestionId: 'q3', activeQuestionStartedAt: new Date(), activeQuestionDeadlineAt: deadline as Date | null,
+    timerVersion: 3,
+  };
+  let writes = 0;
+  replace(PublishedTestModel, 'findById', async () => ({ startDate: 'Today', endDate: 'Open' }), restores);
+  replace(StudentTestAssignmentModel, 'findById', async () => assignment, restores);
+  replace(PublishHistoryStudentsModel, 'find', () => ({
+    exec: async () => [{ _id: 'row', studentId, status: 'IN_PROGRESS' }],
+  }), restores);
+  replace(StudentTestAssignmentModel, 'findOneAndUpdate', async (_filter: unknown, update: any) => {
+    writes++;
+    return Object.assign(assignment, update.$set);
+  }, restores);
+  const start = () => getHandler(router, '/student/tests/:assignmentId/start', 'post')(
+    { user: { role: 'student', studentId }, params: { assignmentId: assignment._id } },
+    { json: (body: unknown) => body },
+    (err: unknown) => { throw err; },
+  );
+  try {
+    const resumed = await start();
+    assert.equal(writes, 0);
+    assert.equal(resumed.activeQuestionId, 'q3');
+    assert.equal(resumed.activeQuestionDeadlineAt, deadline.toISOString());
+    assert.equal(resumed.timerVersion, 3);
+    assert.equal(resumed.questions[0].studentAnswer, 'B');
+    assert.equal(resumed.questions[0].writtenExplanation, 'Reason');
+    assert.equal(resumed.questions[1].timeTakenSeconds, 30);
+
+    assignment.activeQuestionId = 'missing';
+    assignment.activeQuestionDeadlineAt = null;
+    const repaired = await start();
+    assert.equal(writes, 1);
+    assert.equal(repaired.activeQuestionId, 'q3');
+    assert.equal(repaired.timerVersion, 1);
+    assert.ok(repaired.remainingSeconds > 0);
+  } finally {
+    restores.reverse().forEach(restore => restore());
   }
 });
 
