@@ -1,4 +1,5 @@
 import type { AuthenticatedUser } from '../types.ts';
+import { getCsrfToken, setCsrfToken } from '../utils/csrf.ts';
 
 type Authenticated = { status: 'authenticated'; user: AuthenticatedUser; token?: string; csrfToken?: string };
 export type AuthResult = Authenticated | { status: 'anonymous' | 'unavailable' | 'stale' };
@@ -131,3 +132,72 @@ export function createAuthClient(options: {
 }
 
 export const authClient = createAuthClient();
+
+let activeUserId: string | null = null;
+let activeAccessToken: string | null = null;
+export function setAuthenticatedSession(userId: string | null, token?: string | null): void {
+  activeUserId = userId;
+  activeAccessToken = userId ? token || null : null;
+}
+
+function tokenSession(token: string | null): { userId: string; sid: string } | null {
+  if (!token) return null;
+  try {
+    const payload = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+    return typeof payload.userId === 'string' && typeof payload.sid === 'string'
+      ? { userId: payload.userId, sid: payload.sid } : null;
+  } catch { return null; }
+}
+
+/** Retry only an access token expiry rejected by authentication middleware before route execution. */
+export async function authenticatedFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
+  const path = String(input);
+  const excluded = /^\/api\/(?:auth\/(?:login|logout|refresh|setup-first-admin|forgot-password|change-password)|student\/logout)(?:[/?]|$)/.test(path);
+  if (excluded) return fetch(input, init);
+  if (isLogoutPending()) throw new Error('Sign-out in progress.');
+  const method = (init.method || 'GET').toUpperCase();
+  const body = init.body;
+  const replayable = method === 'GET' || method === 'HEAD' || body == null ||
+    typeof body === 'string' || body instanceof URLSearchParams ||
+    (typeof FormData !== 'undefined' && body instanceof FormData) ||
+    (typeof Blob !== 'undefined' && body instanceof Blob) || body instanceof ArrayBuffer;
+  const initialUserId = activeUserId;
+  const headers = new Headers(init.headers);
+  const originalSession = tokenSession(headers.get('Authorization')?.replace(/^Bearer\s+/i, '') || activeAccessToken);
+  const activeSession = tokenSession(activeAccessToken);
+  if (originalSession && activeSession &&
+      (originalSession.userId !== activeSession.userId || originalSession.sid !== activeSession.sid)) {
+    throw new Error('Authentication session changed.');
+  }
+  if (activeAccessToken && originalSession?.userId === initialUserId) headers.set('Authorization', `Bearer ${activeAccessToken}`);
+  const sentToken = headers.get('Authorization')?.replace(/^Bearer\s+/i, '') || null;
+  const response = await fetch(input, { ...init, headers });
+  if (response.status !== 401 || !replayable || !initialUserId || isLogoutPending() || init.signal?.aborted) return response;
+  const errorBody = await response.clone().json().catch(() => null);
+  if (errorBody?.code !== 'ACCESS_TOKEN_EXPIRED') return response;
+  const currentSession = tokenSession(activeAccessToken);
+  if (activeAccessToken && activeAccessToken !== sentToken && originalSession && currentSession &&
+      originalSession.userId === currentSession.userId && originalSession.sid === currentSession.sid &&
+      activeUserId === initialUserId && !isLogoutPending()) {
+    headers.set('Authorization', `Bearer ${activeAccessToken}`);
+    const latestCsrfToken = getCsrfToken();
+    if (latestCsrfToken) headers.set('X-CSRF-Token', latestCsrfToken);
+    return fetch(input, { ...init, headers });
+  }
+  const refreshed = await authClient.refresh();
+  if (refreshed.status !== 'authenticated' || refreshed.user.id !== initialUserId ||
+      activeUserId !== initialUserId || isLogoutPending() || init.signal?.aborted) return response;
+  const newSession = tokenSession(refreshed.token || null);
+  if (!originalSession || !newSession || originalSession.userId !== newSession.userId || originalSession.sid !== newSession.sid) return response;
+  if (refreshed.token) {
+    activeAccessToken = refreshed.token;
+    headers.set('Authorization', `Bearer ${refreshed.token}`);
+  } else {
+    headers.delete('Authorization');
+  }
+  if (refreshed.csrfToken) {
+    setCsrfToken(refreshed.csrfToken);
+    headers.set('X-CSRF-Token', refreshed.csrfToken);
+  }
+  return fetch(input, { ...init, headers });
+}

@@ -1,3 +1,4 @@
+import { authenticatedFetch } from '../auth/authClient.ts';
 import { useState, useEffect, useRef } from 'react';
 import {
   Clock,
@@ -112,7 +113,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
     const request = ++assessmentListRequest.current;
     setAssessmentList({ status: 'loading' });
     try {
-      const res = await fetch('/api/student/tests', {
+      const res = await authenticatedFetch('/api/student/tests', {
         headers: getClientHeaders(),
       });
       if (!res.ok) throw new Error('Assessment list request failed');
@@ -126,7 +127,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
 
   const refreshProfile = async () => {
     try {
-      const res = await fetch('/api/auth/me', {
+      const res = await authenticatedFetch('/api/auth/me', {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.ok) {
@@ -211,7 +212,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 15000);
     try {
-      const res = await fetch(`/api/student/tests/${assignmentId}/${action}`, {
+      const res = await authenticatedFetch(`/api/student/tests/${assignmentId}/${action}`, {
         method: 'POST',
         headers: getClientHeaders(),
         body: pending ? JSON.stringify(pending) : undefined,
@@ -286,7 +287,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
       await waitForPendingAnswerSaves();
       let confirmed = false;
       try {
-        const response = await fetch(`${url}/exit`, {
+        const response = await authenticatedFetch(`${url}/exit`, {
           method: 'POST',
           headers,
           body: JSON.stringify({ exitType: 'EXIT', reason: 'Student explicitly exited assessment' }),
@@ -296,7 +297,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
         // The server may have saved the exit before the connection failed.
       }
       if (!confirmed) {
-        const response = await fetch(`${url}/status`, { headers: getClientHeaders(), cache: 'no-store' });
+        const response = await authenticatedFetch(`${url}/status`, { headers: getClientHeaders(), cache: 'no-store' });
         if (response.ok) {
           const status = await response.json();
           confirmed = status?.status === 'INCOMPLETE' && status.exitType === 'EXIT';
@@ -333,7 +334,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
       await waitForPendingAnswerSaves();
       if (activeTest) {
         const testId = activeTest.assignmentId || activeTest.id;
-        await fetch(`/api/student/tests/${testId}/exit`, {
+        await authenticatedFetch(`/api/student/tests/${testId}/exit`, {
           method: 'POST',
           headers,
           body: JSON.stringify({ exitType: 'LOGOUT', reason: 'Student logged out during active assessment' }),
@@ -429,7 +430,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
     });
 
     try {
-      const res = await fetch(`/api/student/tests/${testId}/submit`, {
+      const res = await authenticatedFetch(`/api/student/tests/${testId}/submit`, {
         method: 'POST',
         headers: getClientHeaders(),
         body: JSON.stringify({ answers: answersPayload }),

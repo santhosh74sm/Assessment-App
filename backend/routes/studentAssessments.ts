@@ -797,6 +797,8 @@ router.post('/student/tests/:assignmentId/lock', authenticate, requireStudentRol
 router.post('/student/logout', authenticate, async (req: Request, res: Response, next: express.NextFunction) => {
   try {
     if (req.user!.role !== 'student') {
+      await revokeAuthSession(req.user!.sid, req.user!.userId);
+      clearAuthCookies(res);
       return res.json({ success: true, message: 'Logged out' });
     }
     const studentId = req.user!.studentId || req.user!.username;

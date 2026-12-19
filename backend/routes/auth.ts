@@ -392,19 +392,38 @@ router.post('/auth/refresh', refreshRateLimiter, parseJson1MiB, async (req: Requ
 });
 
 // SEC-MED-04 & SEC-05: User Logout & Token Revocation
-router.post('/auth/logout', authenticate, async (req: Request, res: Response, next: express.NextFunction) => {
+router.post('/auth/logout', async (req: Request, res: Response, next: express.NextFunction) => {
   try {
-    const refreshToken = req.cookies?.[AUTH_COOKIE_NAMES.REFRESH_TOKEN];
-    if (refreshToken) {
-      try {
-        const decoded = jwt.verify(refreshToken, getJwtSecret()) as any;
-        if (decoded?.type === 'refresh' && decoded?.sid && decoded.sid !== req.user!.sid) {
-          return res.status(409).json({ error: 'Authentication cookies belong to different sessions. Please sign in again.' });
-        }
-      } catch (_) {}
+    if (!req.cookies) req.cookies = parseCookies(req.headers.cookie);
+    const accessCookie = req.cookies[AUTH_COOKIE_NAMES.ACCESS_TOKEN];
+    const refreshCookie = req.cookies[AUTH_COOKIE_NAMES.REFRESH_TOKEN];
+    if (accessCookie || refreshCookie) {
+      const csrfCookie = req.cookies[AUTH_COOKIE_NAMES.CSRF_TOKEN];
+      const csrfHeader = req.headers['x-csrf-token'] || req.headers['x-xsrf-token'];
+      if (!csrfCookie || !csrfHeader || csrfCookie !== csrfHeader) {
+        return res.status(403).json({ error: 'CSRF token missing or invalid' });
+      }
     }
-    await revokeAuthSession(req.user!.sid, req.user!.userId);
-    clearAuthCookies(res);
+    const bearer = req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.slice(7) : undefined;
+    const verifySession = (token: string | undefined, type: 'access' | 'refresh') => {
+      if (!token) return null;
+      try {
+        const payload = jwt.verify(token, getJwtSecret(), { ignoreExpiration: true }) as AuthUserPayload;
+        return payload.type === type && typeof payload.sid === 'string' && typeof payload.userId === 'string'
+          ? { sid: payload.sid, userId: payload.userId } : null;
+      } catch { return null; }
+    };
+    const cookieAccess = verifySession(accessCookie, 'access');
+    const bearerAccess = verifySession(bearer, 'access');
+    const access = cookieAccess || bearerAccess;
+    const refresh = verifySession(refreshCookie, 'refresh');
+    const sessions = [cookieAccess, bearerAccess, refresh].filter((value): value is { sid: string; userId: string } => value !== null);
+    if (sessions.some((value) => value.sid !== sessions[0].sid || value.userId !== sessions[0].userId)) {
+      return res.status(409).json({ error: 'Authentication cookies belong to different sessions. Please sign in again.' });
+    }
+    const session = refresh || access;
+    if (session) await revokeAuthSession(session.sid, session.userId);
+    clearAuthCookies(res, shouldEnforceSecureCookie(req));
     return res.json({ success: true, message: 'Logged out successfully' });
   } catch (err: any) {
     if (err instanceof AuthSessionStoreUnavailableError) {

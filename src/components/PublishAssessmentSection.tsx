@@ -1,3 +1,4 @@
+import { authenticatedFetch } from '../auth/authClient.ts';
 import React, { useState, useEffect, useRef } from 'react';
 import {
   Layers,
@@ -1317,7 +1318,7 @@ function TargetCard({
         const queryParams = new URLSearchParams();
         queryParams.set('schoolIds', effectiveSchoolIds.join(','));
 
-        const res = await fetch(`/api/target-classes?${queryParams.toString()}`, {
+        const res = await authenticatedFetch(`/api/target-classes?${queryParams.toString()}`, {
           headers: { Authorization: `Bearer ${token}` },
         });
 
@@ -1388,7 +1389,7 @@ function TargetCard({
           queryParams.set('classes', selectedClasses.join(','));
         }
 
-        const res = await fetch(`/api/target-sections?${queryParams.toString()}`, {
+        const res = await authenticatedFetch(`/api/target-sections?${queryParams.toString()}`, {
           headers: { Authorization: `Bearer ${token}` },
         });
 
@@ -1480,7 +1481,7 @@ function TargetCard({
         if (selectedIds.length > 0) queryParams.set('selectedIds', selectedIds.join(','));
         setStudentLoadError(null);
 
-        const res = await fetch(`/api/target-students?${queryParams.toString()}`, {
+        const res = await authenticatedFetch(`/api/target-students?${queryParams.toString()}`, {
           headers: { Authorization: `Bearer ${token}` },
           signal: controller.signal,
         });
@@ -2450,7 +2451,7 @@ export function PublishAssessmentSection({
           (template.randomSelectedDifficulties === undefined || hasStringIds(template.randomSelectedDifficulties));
       };
       const result = await fetchTemplateListWithRetry(
-        () => fetch('/api/templates', { credentials: 'same-origin', headers: getHeaders() }),
+        () => authenticatedFetch('/api/templates', { credentials: 'same-origin', headers: getHeaders() }),
         isTemplate,
         { isCurrent: () => savedTemplatesRequestIdRef.current === requestId },
       );
@@ -2523,7 +2524,7 @@ export function PublishAssessmentSection({
           ? selectedQuestionsForPublish
           : randomEligibleQuestions.map((q) => q.id);
 
-      const res = await fetch('/api/templates', {
+      const res = await authenticatedFetch('/api/templates', {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -2658,7 +2659,7 @@ export function PublishAssessmentSection({
     setIsDeletingTemplate(true);
 
     try {
-      const res = await fetch(`/api/templates/${templateId}`, {
+      const res = await authenticatedFetch(`/api/templates/${templateId}`, {
         method: 'DELETE',
         headers,
       });
@@ -2826,7 +2827,7 @@ export function PublishAssessmentSection({
       });
 
       // 1. Validate targets with backend against actual student records in MongoDB Atlas
-      const valRes = await fetch('/api/publish/validate-targets', {
+      const valRes = await authenticatedFetch('/api/publish/validate-targets', {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -2900,7 +2901,7 @@ export function PublishAssessmentSection({
         publishRequestRef.current = { fingerprint: requestFingerprint, key: crypto.randomUUID() };
       }
 
-      const res = await fetch(url, {
+      const res = await authenticatedFetch(url, {
         method,
         headers: !isEditMode
           ? { ...headers, 'Idempotency-Key': publishRequestRef.current!.key }

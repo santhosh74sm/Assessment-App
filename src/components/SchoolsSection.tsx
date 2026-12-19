@@ -1,3 +1,4 @@
+import { authenticatedFetch } from '../auth/authClient.ts';
 import React, { useState, useEffect, useRef } from 'react';
 import {
   Building2,
@@ -70,7 +71,7 @@ export async function loadSchoolList(
   request.current = controller;
   setStatus('loading');
   try {
-    const response = await fetch(url, { headers, credentials: 'same-origin', signal: controller.signal });
+    const response = await authenticatedFetch(url, { headers, credentials: 'same-origin', signal: controller.signal });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const body: unknown = await response.json();
     if (controller.signal.aborted) return;
@@ -228,7 +229,7 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
     setIsSubmittingSchool(true);
     setFeedbackMessage(null);
     try {
-      const res = await fetch('/api/schools', {
+      const res = await authenticatedFetch('/api/schools', {
         method: 'POST',
         credentials: 'same-origin',
         headers: getHeaders(),
@@ -254,7 +255,7 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
 
   const handleCreateSchoolAdmin = async (schoolId: string) => {
     try {
-      const res = await fetch(`/api/schools/${schoolId}/admins`, {
+      const res = await authenticatedFetch(`/api/schools/${schoolId}/admins`, {
         method: 'POST',
         credentials: 'same-origin',
         headers: getHeaders(),
@@ -286,7 +287,7 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
     setIsSubmittingStudent(true);
     setFeedbackMessage(null);
     try {
-      const res = await fetch('/api/students', {
+      const res = await authenticatedFetch('/api/students', {
         method: 'POST',
         credentials: 'same-origin',
         headers: getHeaders(),
@@ -336,7 +337,7 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
     setFeedbackMessage(null);
     try {
       const studentId = editingStudent.id || editingStudent.uniqueStudentId;
-      const res = await fetch(`/api/students/${studentId}`, {
+      const res = await authenticatedFetch(`/api/students/${studentId}`, {
         method: 'PUT',
         credentials: 'same-origin',
         headers: getHeaders(),
@@ -378,7 +379,7 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
     setFeedbackMessage(null);
     try {
       const studentId = deletingStudent.id || deletingStudent.uniqueStudentId;
-      const res = await fetch(`/api/students/${studentId}`, {
+      const res = await authenticatedFetch(`/api/students/${studentId}`, {
         method: 'DELETE',
         credentials: 'same-origin',
         headers: getHeaders(),
@@ -406,7 +407,7 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
     setFeedbackMessage(null);
     try {
       const adminId = deletingAdmin.id || deletingAdmin.username;
-      const res = await fetch(`/api/schools/${activeSchoolId}/admins/${adminId}`, {
+      const res = await authenticatedFetch(`/api/schools/${activeSchoolId}/admins/${adminId}`, {
         method: 'DELETE',
         credentials: 'same-origin',
         headers: getHeaders(),
@@ -432,7 +433,7 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
     setFeedbackMessage(null);
     try {
       const schoolId = deletingSchool.id || deletingSchool._id;
-      const res = await fetch(`/api/schools/${schoolId}`, {
+      const res = await authenticatedFetch(`/api/schools/${schoolId}`, {
         method: 'DELETE',
         credentials: 'same-origin',
         headers: getHeaders(),
@@ -468,7 +469,7 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
     setIsGeneratingPassword(true);
 
     try {
-      const res = await fetch('/api/super-admin/reset-password', {
+      const res = await authenticatedFetch('/api/super-admin/reset-password', {
         method: 'POST',
         credentials: 'same-origin',
         headers: getHeaders(),
@@ -524,8 +525,8 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
     const query = new URLSearchParams({ schoolIds: activeSchoolId });
     if (classFilter) query.set('classes', classFilter);
     Promise.all([
-      fetch(`/api/target-classes?schoolIds=${encodeURIComponent(activeSchoolId)}`, { headers: getHeaders() }).then((r) => r.json()),
-      fetch(`/api/target-sections?${query}`, { headers: getHeaders() }).then((r) => r.json()),
+      authenticatedFetch(`/api/target-classes?schoolIds=${encodeURIComponent(activeSchoolId)}`, { headers: getHeaders() }).then((r) => r.json()),
+      authenticatedFetch(`/api/target-sections?${query}`, { headers: getHeaders() }).then((r) => r.json()),
     ]).then(([classesData, sectionsData]) => {
       if (!current || selectedSchoolRef.current !== activeSchoolId) return;
       setRosterClasses(classesData.classes || []);

@@ -1,3 +1,4 @@
+import { authenticatedFetch } from '../auth/authClient.ts';
 import { useState, useEffect } from 'react';
 import {
   ArrowLeft,
@@ -257,7 +258,7 @@ export function StudentReportDetailView({
     setIsLoading(true);
     setLoadError(null);
     try {
-      const res = await fetch(`/api/reports/students/${encodeURIComponent(studentId)}`, { headers });
+      const res = await authenticatedFetch(`/api/reports/students/${encodeURIComponent(studentId)}`, { headers });
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
         throw new Error(errData.error || 'Unable to load student report.');

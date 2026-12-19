@@ -1,4 +1,5 @@
 import type { Question } from '../../shared/types/question.ts';
+import { authenticatedFetch } from '../auth/authClient.ts';
 
 export interface QuestionPage<T = Question> {
   questions: T[];
@@ -32,7 +33,7 @@ export function buildQuestionQuery(query: QuestionQuery = {}): string {
 export async function requestQuestionPage<T = Question>(
   query: QuestionQuery,
   headers: HeadersInit,
-  fetcher: typeof fetch = fetch,
+  fetcher: typeof fetch = authenticatedFetch,
 ): Promise<QuestionPage<T>> {
   const response = await fetcher(`/api/questions?${buildQuestionQuery(query)}`, { headers });
   if (!response.ok) throw new Error(`Question Bank request failed (${response.status}).`);
@@ -46,7 +47,7 @@ export async function requestQuestionPage<T = Question>(
 export async function requestAllQuestionPages<T = Question>(
   query: Omit<QuestionQuery, 'page' | 'limit'>,
   headers: HeadersInit,
-  fetcher: typeof fetch = fetch,
+  fetcher: typeof fetch = authenticatedFetch,
 ): Promise<{ questions: T[]; total: number }> {
   const firstPage = await requestQuestionPage<T>({ ...query, page: 1, limit: 100 }, headers, fetcher);
   const questions = [...firstPage.questions];

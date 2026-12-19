@@ -244,7 +244,11 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
   let decoded: AuthUserPayload & { type?: string };
   try {
     decoded = jwt.verify(token, getJwtSecret()) as AuthUserPayload & { type?: string };
-  } catch {
+  } catch (error) {
+    if (error instanceof jwt.TokenExpiredError) {
+      res.status(401).json({ error: 'Access token expired', code: 'ACCESS_TOKEN_EXPIRED' });
+      return;
+    }
     res.status(401).json({ error: 'Token expired or invalid' });
     return;
   }

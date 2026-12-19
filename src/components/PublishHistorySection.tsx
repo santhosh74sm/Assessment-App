@@ -1,3 +1,4 @@
+import { authenticatedFetch } from '../auth/authClient.ts';
 import { useState, useEffect, useRef, useMemo } from 'react';
 import {
   History,
@@ -2350,7 +2351,7 @@ export function PublishHistorySection({
     setDetailError(null);
 
     try {
-      const res = await fetch(`/api/publish-history/${encodeURIComponent(publishId)}`, {
+      const res = await authenticatedFetch(`/api/publish-history/${encodeURIComponent(publishId)}`, {
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
@@ -2433,7 +2434,7 @@ export function PublishHistorySection({
     if (!pauseTarget) return;
     setIsActionLoading(true);
     try {
-      const res = await fetch(`/api/publish-history/${pauseTarget.publishId}/pause`, {
+      const res = await authenticatedFetch(`/api/publish-history/${pauseTarget.publishId}/pause`, {
         method: 'POST',
         credentials: 'same-origin',
         headers: getAuthHeaders(token),
@@ -2461,7 +2462,7 @@ export function PublishHistorySection({
     if (!resumeTarget) return;
     setIsActionLoading(true);
     try {
-      const res = await fetch(`/api/publish-history/${resumeTarget.publishId}/resume`, {
+      const res = await authenticatedFetch(`/api/publish-history/${resumeTarget.publishId}/resume`, {
         method: 'POST',
         credentials: 'same-origin',
         headers: getAuthHeaders(token),
@@ -2489,7 +2490,7 @@ export function PublishHistorySection({
     if (!deleteTarget) return;
     setIsActionLoading(true);
     try {
-      const res = await fetch(`/api/publish-history/${deleteTarget.publishId}`, {
+      const res = await authenticatedFetch(`/api/publish-history/${deleteTarget.publishId}`, {
         method: 'DELETE',
         credentials: 'same-origin',
         headers: getAuthHeaders(token),

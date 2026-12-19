@@ -1,3 +1,4 @@
+import { authenticatedFetch } from '../auth/authClient.ts';
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   Layers,
@@ -459,7 +460,7 @@ export function QuestionBankSection({
     setIsDeletingQuestion(true);
     setFeedbackMessage(null);
     try {
-      const res = await fetch(`/api/questions/${qId}`, {
+      const res = await authenticatedFetch(`/api/questions/${qId}`, {
         method: 'DELETE',
         credentials: 'same-origin',
         headers: getHeaders(),
@@ -515,7 +516,7 @@ export function QuestionBankSection({
     setIsDeletingGroup(true);
     setFeedbackMessage(null);
     try {
-      const res = await fetch(`/api/question-groups/${gId}`, {
+      const res = await authenticatedFetch(`/api/question-groups/${gId}`, {
         method: 'DELETE',
         credentials: 'same-origin',
         headers: getHeaders(),
@@ -562,7 +563,7 @@ export function QuestionBankSection({
     setIsUpdatingGroup(true);
     setEditGroupError(null);
     try {
-      const res = await fetch(`/api/question-groups/${gId}`, {
+      const res = await authenticatedFetch(`/api/question-groups/${gId}`, {
         method: 'PUT',
         credentials: 'same-origin',
         headers: getHeaders(),
@@ -596,7 +597,7 @@ export function QuestionBankSection({
     setIsSubmittingGroup(true);
     setFeedbackMessage(null);
     try {
-      const res = await fetch('/api/question-groups', {
+      const res = await authenticatedFetch('/api/question-groups', {
         method: 'POST',
         credentials: 'same-origin',
         headers: getHeaders(),
@@ -708,7 +709,7 @@ export function QuestionBankSection({
       const csrf = getCsrfToken();
       if (csrf) uploadHeaders['X-CSRF-Token'] = csrf;
 
-      const res = await fetch('/api/uploads/images', {
+      const res = await authenticatedFetch('/api/uploads/images', {
         method: 'POST',
         credentials: 'same-origin',
         headers: uploadHeaders,
@@ -766,7 +767,7 @@ export function QuestionBankSection({
       const csrf = getCsrfToken();
       if (csrf) uploadHeaders['X-CSRF-Token'] = csrf;
 
-      const res = await fetch('/api/uploads/image', {
+      const res = await authenticatedFetch('/api/uploads/image', {
         method: 'POST',
         credentials: 'same-origin',
         headers: uploadHeaders,
@@ -851,7 +852,7 @@ export function QuestionBankSection({
       if (editingQuestionItem) {
         // Edit Mode: PUT /api/questions/:id
         const qId = editingQuestionItem.id || editingQuestionItem._id;
-        const res = await fetch(`/api/questions/${qId}`, {
+        const res = await authenticatedFetch(`/api/questions/${qId}`, {
           method: 'PUT',
           credentials: 'same-origin',
           headers,
@@ -883,7 +884,7 @@ export function QuestionBankSection({
         }
       } else {
         // Add Mode: POST /api/questions
-        const res = await fetch('/api/questions', {
+        const res = await authenticatedFetch('/api/questions', {
           method: 'POST',
           credentials: 'same-origin',
           headers,

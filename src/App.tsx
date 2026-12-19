@@ -153,7 +153,7 @@ export default function App() {
 }
 
 import { getCsrfToken, setCsrfToken } from './utils/csrf.ts';
-import { authClient, isLogoutPending, getLogoutPendingStage, setLogoutPendingStage, clearLogoutPending } from './auth/authClient.ts';
+import { authClient, isLogoutPending, getLogoutPendingStage, setLogoutPendingStage, clearLogoutPending, setAuthenticatedSession } from './auth/authClient.ts';
 import type { AuthenticatedUser, ApiErrorResponse } from './types.ts';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -235,10 +235,12 @@ function AppContent() {
     void authClient.initialize().then((result) => {
       if (!active || isLogoutPending()) return;
       if (result.status === 'authenticated') {
+        setAuthenticatedSession(result.user.id, result.token);
         setCurrentUser(result.user);
         if (result.csrfToken) setCsrfToken(result.csrfToken);
         if (result.token) setToken(result.token);
       } else if (result.status === 'anonymous') {
+        setAuthenticatedSession(null);
         setCurrentUser(null);
         setToken(null);
       }
@@ -276,6 +278,7 @@ function AppContent() {
       if (typeof data.csrfToken === 'string') setCsrfToken(data.csrfToken);
       if (!isAuthenticatedUser(data.user)) throw new Error('Authentication response did not include a valid user profile.');
       setToken(typeof data.token === 'string' ? data.token : null);
+      setAuthenticatedSession(data.user.id, typeof data.token === 'string' ? data.token : null);
       setCurrentUser(data.user);
       try {
         localStorage.removeItem('puzzles_token');
@@ -359,6 +362,7 @@ function AppContent() {
       setLogoutPendingStage(stage);
     }
     const initialToken = token;
+    setAuthenticatedSession(null);
     setToken(null);
     setCurrentUser(null);
     try {
@@ -391,24 +395,32 @@ function AppContent() {
         }
         return response;
       };
+      const completeLogout = () => {
+        clearLogoutPending();
+        setLogoutPending(false);
+        try {
+          localStorage.removeItem('puzzles_token');
+          localStorage.removeItem('puzzles_user');
+        } catch (_) {}
+        setUsername('');
+        setPassword('');
+        setShowPassword(false);
+        setError(null);
+        setLoginFormKey((k) => k + 1);
+      };
       if (stage === 'student') {
         const studentResponse = await requestLogout('/api/student/logout');
-        if (!studentResponse.ok) throw new Error('Student logout was not confirmed.');
+        if (studentResponse.ok) {
+          // Student logout also revokes the auth session and clears its cookies.
+          completeLogout();
+          return;
+        }
+        if (studentResponse.status !== 401) throw new Error('Student logout was not confirmed.');
         setLogoutPendingStage('auth');
       }
       const authResponse = await requestLogout('/api/auth/logout');
       if (!authResponse.ok || authResponse.status !== 200) throw new Error('Authentication logout was not confirmed.');
-      clearLogoutPending();
-      setLogoutPending(false);
-      try {
-        localStorage.removeItem('puzzles_token');
-        localStorage.removeItem('puzzles_user');
-      } catch (_) {}
-      setUsername('');
-      setPassword('');
-      setShowPassword(false);
-      setError(null);
-      setLoginFormKey((k) => k + 1);
+      completeLogout();
     } catch (e) {
       console.error('Logout error', e);
     } finally {
@@ -419,6 +431,7 @@ function AppContent() {
 
   const handlePasswordChangeComplete = (newToken?: string, newCsrfToken?: string) => {
     if (newToken) setToken(newToken);
+    if (currentUser && newToken) setAuthenticatedSession(currentUser.id, newToken);
     if (newCsrfToken) setCsrfToken(newCsrfToken);
     if (currentUser) {
       setCurrentUser({ ...currentUser, mustChangePassword: false });

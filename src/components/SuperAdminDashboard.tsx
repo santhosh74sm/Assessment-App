@@ -1,3 +1,4 @@
+import { authenticatedFetch } from '../auth/authClient.ts';
 import React, { useState, useEffect, lazy, Suspense } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -78,7 +79,7 @@ export function SuperAdminDashboard({ token, currentUser, onLogout }: SuperAdmin
 
   const loadSchools = React.useCallback(async () => {
     try {
-      const res = await fetch('/api/schools', { headers });
+      const res = await authenticatedFetch('/api/schools', { headers });
       const data = await res.json();
       const list = Array.isArray(data) ? data : [];
       const sorted = [...list].sort((a, b) =>
@@ -93,7 +94,7 @@ export function SuperAdminDashboard({ token, currentUser, onLogout }: SuperAdmin
   const loadQuestionBank = React.useCallback(async () => {
     try {
       const [resGrp, resQ] = await Promise.all([
-        fetch('/api/question-groups', { headers }),
+        authenticatedFetch('/api/question-groups', { headers }),
         requestQuestionPage({ page: 1, limit: 1 }, headers),
       ]);
       const dataGrp = await resGrp.json();
@@ -106,7 +107,7 @@ export function SuperAdminDashboard({ token, currentUser, onLogout }: SuperAdmin
 
   const loadPublishHistory = React.useCallback(async () => {
     try {
-      const res = await fetch('/api/publish-history', { headers });
+      const res = await authenticatedFetch('/api/publish-history', { headers });
       const data = await res.json();
       setHistoryList(Array.isArray(data) ? data : []);
     } catch (e) {
@@ -116,7 +117,7 @@ export function SuperAdminDashboard({ token, currentUser, onLogout }: SuperAdmin
 
   const loadHistoryDetail = React.useCallback(async (publishId: string) => {
     try {
-      const res = await fetch(`/api/publish-history/${encodeURIComponent(publishId)}`, { headers });
+      const res = await authenticatedFetch(`/api/publish-history/${encodeURIComponent(publishId)}`, { headers });
       if (!res.ok) {
         throw new Error(`Failed to load history detail: ${res.status} ${res.statusText}`);
       }
@@ -131,7 +132,7 @@ export function SuperAdminDashboard({ token, currentUser, onLogout }: SuperAdmin
 
   const handleEditAssessment = React.useCallback(async (publishId: string) => {
     try {
-      const res = await fetch(`/api/published-tests/${publishId}`, { headers });
+      const res = await authenticatedFetch(`/api/published-tests/${publishId}`, { headers });
       if (!res.ok) {
         throw new Error('Failed to load assessment data for editing');
       }
