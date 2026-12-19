@@ -1,11 +1,12 @@
-/**
+﻿/**
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
 
 import { useState, useEffect, lazy, Suspense } from 'react';
-import { Layers, Shield, User, Lock, Eye, EyeOff, AlertCircle, ArrowRight, Sun, Moon, Monitor, CheckCircle2, Compass, Home } from 'lucide-react';
+import { Compass, Home, Layers, Sun, Moon, Monitor } from 'lucide-react';
 import { ThemeProvider, useTheme } from './context/ThemeContext';
+import { LoginPage } from './components/LoginPage';
 
 // Lazy-loaded dashboards for code splitting & initial bundle optimization (PERF-LOW-01)
 const SuperAdminDashboard = lazy(() =>
@@ -121,7 +122,7 @@ function NotFoundView({ onNavigateHome }: { onNavigateHome: () => void }) {
             Page Not Found
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-            Sorry, the page you’re looking for could not be found.
+            Sorry, the page youâ€™re looking for could not be found.
           </p>
         </div>
 
@@ -435,280 +436,14 @@ function AppContent() {
     );
   }
 
-  // Login Screen
-  return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col justify-center items-center p-4 relative antialiased">
-      {/* Theme Switcher in Top Right of Login Page */}
-      <div className="absolute top-4 right-4 z-20 flex items-center p-1 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs">
-        <button
-          type="button"
-          onClick={() => setTheme('light')}
-          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-            theme === 'light'
-              ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white font-semibold shadow-2xs'
-              : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-          }`}
-          title="Light"
-          aria-label="Light theme"
-        >
-          <Sun className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">Light</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setTheme('dark')}
-          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-            theme === 'dark'
-              ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white font-semibold shadow-2xs'
-              : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-          }`}
-          title="Dark"
-          aria-label="Dark theme"
-        >
-          <Moon className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">Dark</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setTheme('system')}
-          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-            theme === 'system'
-              ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white font-semibold shadow-2xs'
-              : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-          }`}
-          title="System"
-          aria-label="System theme"
-        >
-          <Monitor className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">System</span>
-        </button>
-      </div>
-
-      <main className="relative z-10 w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 sm:p-8 shadow-sm space-y-6">
-        {/* Brand Header */}
-        <div className="text-center space-y-2">
-          <div className="w-12 h-12 mx-auto rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-xs">
-            {setupMode ? <Shield className="w-6 h-6" /> : <Layers className="w-6 h-6" />}
-          </div>
-          <div>
-            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white text-balance">
-              {setupMode
-                ? 'Create Administrator Account'
-                : showForgotPassword
-                ? 'Reset Your Password'
-                : 'School Assessment Portal'}
-            </h1>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              {setupMode
-                ? 'Initialize the primary administrator account for your educational workspace.'
-                : showForgotPassword
-                ? 'Enter your Username or Student ID to initiate a password recovery request.'
-                : 'Sign in with your student credentials or administrative account.'}
-            </p>
-          </div>
-        </div>
-
-        {setupMode && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-amber-900 dark:text-amber-200 text-xs flex items-center gap-2"
-          >
-            <Shield className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
-            <span>First-time setup mode active: Configure your master credentials.</span>
-          </div>
-        )}
-
-        {showForgotPassword ? (
-          /* Forgot Password View */
-          <div className="space-y-4">
-            {forgotError && (
-              <div
-                role="alert"
-                aria-live="assertive"
-                className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-rose-800 dark:text-rose-200 text-xs flex items-center gap-2"
-              >
-                <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
-                <span>{forgotError}</span>
-              </div>
-            )}
-
-            {forgotMessage ? (
-              <div className="space-y-4">
-                <div
-                  role="status"
-                  aria-live="polite"
-                  className="p-4 rounded-xl bg-indigo-50/80 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/60 text-left space-y-2"
-                >
-                  <div className="flex items-center gap-2 text-indigo-700 dark:text-indigo-300 font-semibold text-xs">
-                    <CheckCircle2 className="w-4 h-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
-                    <span>Request Submitted</span>
-                  </div>
-                  <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
-                    {forgotMessage}
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowForgotPassword(false);
-                    setForgotMessage(null);
-                    setForgotError(null);
-                  }}
-                  className="w-full py-2.5 rounded-xl font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs transition-colors cursor-pointer"
-                >
-                  Back to Sign In
-                </button>
-              </div>
-            ) : (
-              <form onSubmit={handleForgotPasswordSubmit} className="space-y-4" autoComplete="off">
-                <div>
-                  <label htmlFor="recovery-username" className="block text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                    Username / Student ID
-                  </label>
-                  <div className="relative">
-                    <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
-                    <input
-                      id="recovery-username"
-                      type="text"
-                      required
-                      autoComplete="off"
-                      value={forgotUsername}
-                      onChange={(e) => setForgotUsername(e.target.value)}
-                      placeholder="e.g. STU-10B-1574 or admin"
-                      className="w-full pl-9 pr-3.5 py-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 transition-all"
-                    />
-                  </div>
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={forgotLoading}
-                  className="w-full py-2.5 px-4 rounded-lg font-semibold bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white text-xs transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer shadow-xs"
-                >
-                  <span>{forgotLoading ? 'Submitting request...' : 'Submit Request'}</span>
-                  <ArrowRight className="w-3.5 h-3.5 text-white" />
-                </button>
-
-                <div className="text-center pt-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowForgotPassword(false);
-                      setForgotError(null);
-                      setForgotMessage(null);
-                    }}
-                    className="text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white transition-colors cursor-pointer"
-                  >
-                    Back to Sign In
-                  </button>
-                </div>
-              </form>
-            )}
-          </div>
-        ) : (
-          /* Normal Sign In Form */
-          <>
-            {error && (
-              <div
-                role="alert"
-                aria-live="assertive"
-                className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-rose-800 dark:text-rose-200 text-xs flex items-center gap-2"
-              >
-                <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
-                <span>{error}</span>
-              </div>
-            )}
-
-            <form key={loginFormKey} onSubmit={handleLoginOrSetup} className="space-y-4" autoComplete="off">
-              <div>
-                <label htmlFor="login-username" className="block text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                  {setupMode ? 'Admin Username' : 'Username or Student ID'}
-                </label>
-                <div className="relative">
-                  <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
-                  <input
-                    id="login-username"
-                    type="text"
-                    required
-                    autoComplete="off"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    placeholder={setupMode ? 'e.g. admin' : 'Username or Student ID'}
-                    className="w-full pl-9 pr-3.5 py-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 transition-all"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label htmlFor="login-password" className="block text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                  Password
-                </label>
-                <div className="relative">
-                  <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
-                  <input
-                    id="login-password"
-                    type={showPassword ? 'text' : 'password'}
-                    required
-                    autoComplete="off"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder={setupMode ? 'Choose a secure password' : 'Enter your password'}
-                    className="w-full pl-9 pr-10 py-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 transition-all"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors p-1 focus:outline-none cursor-pointer"
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    title={showPassword ? 'Hide password' : 'Show password'}
-                  >
-                    {showPassword ? (
-                      <EyeOff className="w-4 h-4" />
-                    ) : (
-                      <Eye className="w-4 h-4" />
-                    )}
-                  </button>
-                </div>
-              </div>
-
-              {!setupMode && (
-                <div className="flex justify-end pt-0.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowForgotPassword(true);
-                      setForgotError(null);
-                      setForgotMessage(null);
-                      setForgotUsername('');
-                    }}
-                    className="text-xs font-medium text-indigo-600 hover:text-indigo-700 dark:text-indigo-400 dark:hover:text-indigo-300 transition-colors cursor-pointer"
-                  >
-                    Forgot Password?
-                  </button>
-                </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={loading || checkingSetup}
-                className="w-full py-2.5 px-4 rounded-lg font-semibold bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white text-xs sm:text-sm transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer shadow-xs login-submit-btn"
-              >
-                <span className="login-submit-text">
-                  {loading ? 'Authenticating...' : setupMode ? 'Create Administrator Account' : 'Sign In'}
-                </span>
-                <ArrowRight className="w-4 h-4 text-white" />
-              </button>
-            </form>
-          </>
-        )}
-      </main>
-
-      {/* Quiet Footer */}
-      <footer className="mt-8 text-center text-xs text-slate-400 dark:text-slate-600 font-mono">
-        Educational Puzzles & Assessment Engine &bull; Secure Multi-Role Portal
-      </footer>
-    </div>
-  );
+  return <LoginPage
+    setupMode={setupMode} showForgotPassword={showForgotPassword} theme={theme} setTheme={setTheme}
+    error={error} forgotError={forgotError} forgotMessage={forgotMessage} loading={loading}
+    checkingSetup={checkingSetup} forgotLoading={forgotLoading} username={username} setUsername={setUsername}
+    password={password} setPassword={setPassword} showPassword={showPassword} setShowPassword={setShowPassword}
+    forgotUsername={forgotUsername} setForgotUsername={setForgotUsername} loginFormKey={loginFormKey}
+    onLogin={handleLoginOrSetup} onForgot={handleForgotPasswordSubmit}
+    onRecovery={() => { setShowForgotPassword(true); setForgotError(null); setForgotMessage(null); setForgotUsername(''); }}
+    onBack={() => { setShowForgotPassword(false); setForgotError(null); setForgotMessage(null); }}
+  />;
 }

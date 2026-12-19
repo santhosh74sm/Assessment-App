@@ -262,11 +262,11 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
     return;
   }
 
-  let currentUser: { tokenVersion?: number; mustChangePassword?: boolean } | null;
+  let currentUser: { tokenVersion?: number; mustChangePassword?: boolean; role?: UserRole } | null;
   let sessionActive: boolean;
   try {
     [currentUser, sessionActive] = await Promise.all([
-      UserModel.findById(decoded.userId).select('tokenVersion mustChangePassword').lean(),
+      UserModel.findById(decoded.userId).select('tokenVersion mustChangePassword role').lean(),
       isAuthSessionActive(decoded.sid, decoded.userId, decoded.tokenVersion ?? 0),
     ]);
   } catch (dbErr: any) {
@@ -286,6 +286,12 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
   if (!currentUser) {
     clearAuthCookies(res);
     res.status(401).json({ error: 'User account not found or has been deactivated.' });
+    return;
+  }
+
+  if (decoded.role !== currentUser.role) {
+    clearAuthCookies(res);
+    res.status(401).json({ error: 'Session role no longer matches the user account. Please sign in again.' });
     return;
   }
 
