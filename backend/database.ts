@@ -65,10 +65,11 @@ function isIsolatedDatabaseRuntime(): boolean {
 /** Select the primary database normally and require an explicit isolated database in tests. */
 export function getTargetDatabaseName(): string {
   const configuredName = process.env.MONGO_DB_NAME?.trim();
-  if (configuredName && configuredName !== REQUIRED_DATABASE_NAME) {
-    throw new DatabaseConfigurationError(
-      `MONGO_DB_NAME must be ${REQUIRED_DATABASE_NAME}; refusing to select another database.`
-    );
+  if (configuredName && !DATABASE_NAME_PATTERN.test(configuredName)) {
+    throw new DatabaseConfigurationError('MONGO_DB_NAME must be a valid MongoDB database name.');
+  }
+  if (configuredName && !isIsolatedDatabaseRuntime()) {
+    return configuredName;
   }
 
   const configuredTestDatabaseName = process.env[TEST_DATABASE_ENV_NAME];
@@ -314,11 +315,11 @@ async function disconnectSilently(): Promise<void> {
   }
 }
 
-function assertConnectedToRequiredDatabase(): void {
+function assertConnectedToTargetDatabase(targetDb = getTargetDatabaseName()): void {
   const actualName = mongoose.connection.name;
-  if (mongoose.connection.readyState !== 1 || actualName !== REQUIRED_DATABASE_NAME) {
+  if (mongoose.connection.readyState !== 1 || actualName !== targetDb) {
     throw new DatabaseConfigurationError(
-      `Database provisioning requires an active connection to ${REQUIRED_DATABASE_NAME}.`
+      `Database provisioning requires an active connection to its configured target.`
     );
   }
 }
@@ -366,7 +367,8 @@ export async function connectMongoDB(): Promise<{ isConnected: boolean; dbName: 
 
 /** Explicit provisioning only: create missing collections and provision critical indexes. */
 export async function ensureCollectionStructures(): Promise<void> {
-  assertConnectedToRequiredDatabase();
+  const targetDb = getTargetDatabaseName();
+  assertConnectedToTargetDatabase(targetDb);
   const db = mongoose.connection.db;
   if (!db) throw new Error('MongoDB database handle is unavailable for provisioning.');
 
@@ -388,7 +390,7 @@ export async function ensureCollectionStructures(): Promise<void> {
     if (existingCollections.has(collectionName)) continue;
     try {
       await db.createCollection(collectionName);
-      console.log(`[Database Provisioning] Created collection '${collectionName}' in ${REQUIRED_DATABASE_NAME}.`);
+      console.log(`[Database Provisioning] Created collection '${collectionName}' in ${targetDb}.`);
     } catch (error: any) {
       // Another explicit provisioner may have created it after listCollections.
       if (error?.code !== 48) throw new Error(`Could not create collection '${collectionName}'.`);
@@ -396,17 +398,18 @@ export async function ensureCollectionStructures(): Promise<void> {
   }
 
   await UserModel.createIndexes();
-  console.log(`[Database Provisioning] User indexes provisioned in ${REQUIRED_DATABASE_NAME}.`);
+  console.log(`[Database Provisioning] User indexes provisioned in ${targetDb}.`);
   await AuthSessionModel.createIndexes();
-  console.log(`[Database Provisioning] Authentication-session indexes provisioned in ${REQUIRED_DATABASE_NAME}.`);
+  console.log(`[Database Provisioning] Authentication-session indexes provisioned in ${targetDb}.`);
   await FirstAdminSetupStateModel.createIndexes();
-  console.log(`[Database Provisioning] Setup-state indexes provisioned in ${REQUIRED_DATABASE_NAME}.`);
-  console.log(`[Database Provisioning] Collection and critical-index provisioning completed for ${REQUIRED_DATABASE_NAME}.`);
+  console.log(`[Database Provisioning] Setup-state indexes provisioned in ${targetDb}.`);
+  console.log(`[Database Provisioning] Collection and critical-index provisioning completed for ${targetDb}.`);
 }
 
 /** Explicit provisioning only. Existing administrator accounts and credentials are preserved. */
 export async function ensureInitialSuperAdmin(): Promise<void> {
-  assertConnectedToRequiredDatabase();
+  const targetDb = getTargetDatabaseName();
+  assertConnectedToTargetDatabase(targetDb);
   try {
     // This helper is invoked only by the explicit provisioning command.
     const salt = await bcrypt.genSalt(10);
@@ -417,13 +420,13 @@ export async function ensureInitialSuperAdmin(): Promise<void> {
       mustChangePassword: true,
     });
     if (result.status === 'created') {
-      console.log(`[Database Provisioning] Initial administrator created in ${REQUIRED_DATABASE_NAME}.`);
+      console.log(`[Database Provisioning] Initial administrator created in ${targetDb}.`);
     } else {
-      console.log(`[Database Provisioning] Existing users or completed setup found in ${REQUIRED_DATABASE_NAME}; accounts preserved.`);
+      console.log(`[Database Provisioning] Existing users or completed setup found in ${targetDb}; accounts preserved.`);
     }
   } catch (error: any) {
     const errorName = typeof error?.name === 'string' ? error.name : 'UnknownError';
-    console.error(`[Database Provisioning] Administrator provisioning failed (${errorName}) for ${REQUIRED_DATABASE_NAME}; details withheld.`);
+    console.error(`[Database Provisioning] Administrator provisioning failed (${errorName}) for ${targetDb}; details withheld.`);
     throw error;
   }
 }

@@ -3,7 +3,7 @@ import 'dotenv/config';
 import {
   closeMongoDB,
   connectMongoDB,
-  REQUIRED_DATABASE_NAME,
+  getTargetDatabaseName,
 } from '../backend/database.ts';
 import {
   AssessmentTemplateModel,
@@ -35,21 +35,24 @@ async function provisionIndexes(): Promise<void> {
   let failed = false;
 
   try {
+    const targetDb = getTargetDatabaseName();
     const connection = await connectMongoDB();
-    if (!connection.isConnected || connection.dbName !== REQUIRED_DATABASE_NAME) {
+    if (!connection.isConnected || connection.dbName !== targetDb) {
       throw new Error('The permitted database is unavailable. No indexes were provisioned.');
     }
 
-    console.log(`[Index Provisioning] Explicit index provisioning started for ${REQUIRED_DATABASE_NAME}.`);
+    console.log(`[Index Provisioning] Explicit index provisioning started for ${targetDb}.`);
     for (const model of applicationModels) {
       try {
         // createIndexes adds declared indexes and does not remove existing indexes.
         await model.createIndexes();
-        console.log(`[Index Provisioning] Index provisioning completed for ${model.modelName} in ${REQUIRED_DATABASE_NAME}.`);
+        console.log(`[Index Provisioning] Index provisioning completed for ${model.modelName} in ${targetDb}.`);
       } catch (error: any) {
         failed = true;
         const code = error?.code !== undefined ? ` (code ${error.code})` : '';
-        console.error(`[Index Provisioning] Failed for ${model.modelName}${code}; details withheld.`);
+        const indexConflict = error?.code === 11000 || error?.codeName === 'IndexOptionsConflict' || error?.code === 85;
+        const reason = indexConflict ? 'unique/index conflict' : 'provisioning error';
+        console.error(`[Index Provisioning] Failed for ${model.modelName}${code} (${reason}); details withheld.`);
       }
     }
   } catch (error: any) {
@@ -63,7 +66,7 @@ async function provisionIndexes(): Promise<void> {
   if (failed) {
     process.exitCode = 1;
   } else {
-    console.log(`[Index Provisioning] Explicit index provisioning completed for ${REQUIRED_DATABASE_NAME}.`);
+    console.log('[Index Provisioning] Explicit index provisioning completed.');
   }
 }
 

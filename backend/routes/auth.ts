@@ -35,6 +35,8 @@ interface AuthenticationRouteDependencies {
   escapeRegExp: (value: string) => string;
 }
 
+const DUMMY_PASSWORD_HASH = '$2b$10$zj/x5FigGqyYVH5xBHEsMO/BpaeIXdnb5mXeSWCL4NihB.m5bA99q';
+
 export function createAuthenticationRouter({
   parseJson1MiB,
   firstAdminSetupRateLimiter,
@@ -185,6 +187,7 @@ router.post('/auth/login', loginRateLimiter, parseJson1MiB, async (req: Request,
     });
 
     if (!user || !user.passwordHash || typeof user.passwordHash !== 'string') {
+      await bcrypt.compare(password, DUMMY_PASSWORD_HASH);
       return res.status(401).json({ error: 'Username or password is incorrect.' });
     }
 
