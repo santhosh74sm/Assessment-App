@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState, useEffect, lazy, Suspense } from 'react';
+import { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { Compass, Home, Layers, Sun, Moon, Monitor } from 'lucide-react';
 import { ThemeProvider, useTheme } from './context/ThemeContext';
 import { LoginPage } from './components/LoginPage';
@@ -153,7 +153,7 @@ export default function App() {
 }
 
 import { getCsrfToken, setCsrfToken } from './utils/csrf.ts';
-import { authClient } from './auth/authClient.ts';
+import { authClient, isLogoutPending, getLogoutPendingStage, setLogoutPendingStage, clearLogoutPending } from './auth/authClient.ts';
 import type { AuthenticatedUser, ApiErrorResponse } from './types.ts';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -175,6 +175,9 @@ function AppContent() {
   const [token, setToken] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<AuthenticatedUser | null>(null);
   const [isSessionChecking, setIsSessionChecking] = useState(true);
+  const [logoutPending, setLogoutPending] = useState(() => isLogoutPending());
+  const logoutBusyRef = useRef(false);
+  const [logoutBusy, setLogoutBusy] = useState(false);
 
   // Track browser history changes to handle back/forward navigation accurately
   useEffect(() => {
@@ -230,7 +233,7 @@ function AppContent() {
 
     // Verify session via secure HttpOnly cookie
     void authClient.initialize().then((result) => {
-      if (!active) return;
+      if (!active || isLogoutPending()) return;
       if (result.status === 'authenticated') {
         setCurrentUser(result.user);
         if (result.csrfToken) setCsrfToken(result.csrfToken);
@@ -346,44 +349,72 @@ function AppContent() {
   };
 
   const handleLogout = async () => {
-    await authClient.beginTransition();
-    const csrfToken = getCsrfToken();
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-    };
-    if (token) headers['Authorization'] = `Bearer ${token}`;
-    if (csrfToken) headers['X-CSRF-Token'] = csrfToken;
-
-    try {
-      if (currentUser?.role === 'student') {
-        await fetch('/api/student/logout', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers,
-        });
-      }
-      await fetch('/api/auth/logout', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers,
-      });
-    } catch (e) {
-      console.error('Logout error', e);
+    if (logoutBusyRef.current) return;
+    logoutBusyRef.current = true;
+    setLogoutBusy(true);
+    setLogoutPending(true);
+    let stage = getLogoutPendingStage();
+    if (!stage) {
+      stage = currentUser?.role === 'student' ? 'student' : 'auth';
+      setLogoutPendingStage(stage);
     }
-
+    const initialToken = token;
     setToken(null);
     setCurrentUser(null);
     try {
-      localStorage.removeItem('puzzles_token');
-      localStorage.removeItem('puzzles_user');
-    } catch (_) {}
-
-    // Fully reset and clear login form state after logout
-    setUsername('');
-    setPassword('');
-    setShowPassword(false);
-    setError(null);
-    setLoginFormKey((k) => k + 1);
+      await authClient.beginTransition();
+      let accessToken = initialToken;
+      let csrfToken = getCsrfToken();
+      let refreshed = false;
+      const postLogout = (path: string) => fetch(path, {
+        method: 'POST', credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+          ...(csrfToken ? { 'X-CSRF-Token': csrfToken } : {}),
+        },
+      });
+      const requestLogout = async (path: string) => {
+        let response = await postLogout(path);
+        if ((response.status === 401 || response.status === 409) && !refreshed) {
+          // Explicit sign-out recovery only. A valid refresh cookie may outlive the access token.
+          refreshed = true;
+          const refreshResponse = await fetch('/api/auth/refresh', { method: 'POST', credentials: 'same-origin' });
+          if (refreshResponse.ok) {
+            const data = await refreshResponse.json();
+            if (typeof data.token === 'string' && typeof data.csrfToken === 'string') {
+              accessToken = data.token;
+              csrfToken = data.csrfToken;
+              response = await postLogout(path);
+            }
+          }
+        }
+        return response;
+      };
+      if (stage === 'student') {
+        const studentResponse = await requestLogout('/api/student/logout');
+        if (!studentResponse.ok) throw new Error('Student logout was not confirmed.');
+        setLogoutPendingStage('auth');
+      }
+      const authResponse = await requestLogout('/api/auth/logout');
+      if (!authResponse.ok || authResponse.status !== 200) throw new Error('Authentication logout was not confirmed.');
+      clearLogoutPending();
+      setLogoutPending(false);
+      try {
+        localStorage.removeItem('puzzles_token');
+        localStorage.removeItem('puzzles_user');
+      } catch (_) {}
+      setUsername('');
+      setPassword('');
+      setShowPassword(false);
+      setError(null);
+      setLoginFormKey((k) => k + 1);
+    } catch (e) {
+      console.error('Logout error', e);
+    } finally {
+      logoutBusyRef.current = false;
+      setLogoutBusy(false);
+    }
   };
 
   const handlePasswordChangeComplete = (newToken?: string, newCsrfToken?: string) => {
@@ -393,6 +424,23 @@ function AppContent() {
       setCurrentUser({ ...currentUser, mustChangePassword: false });
     }
   };
+
+  if (logoutPending) {
+    return (
+      <main className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex items-center justify-center p-6">
+        <div className="w-full max-w-md rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center shadow-xl">
+          <h1 className="text-2xl font-bold">{logoutBusy ? 'Signing out…' : 'Sign-out incomplete'}</h1>
+          <p className="mt-3 text-sm text-slate-600 dark:text-slate-400">
+            {logoutBusy ? 'Please wait while we confirm your session has ended.' : "We couldn't confirm your session was signed out. Retry to finish signing out."}
+          </p>
+          <button type="button" disabled={logoutBusy} onClick={() => void handleLogout()}
+            className="mt-6 w-full rounded-xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-60">
+            {logoutBusy ? 'Signing out…' : 'Retry Sign Out'}
+          </button>
+        </div>
+      </main>
+    );
+  }
 
   // Unknown/invalid frontend URL guard:
   // Disallows rendering dashboards or the login form on arbitrary, unresolved URL paths.

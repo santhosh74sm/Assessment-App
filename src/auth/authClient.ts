@@ -3,6 +3,23 @@ import type { AuthenticatedUser } from '../types.ts';
 type Authenticated = { status: 'authenticated'; user: AuthenticatedUser; token?: string; csrfToken?: string };
 export type AuthResult = Authenticated | { status: 'anonymous' | 'unavailable' | 'stale' };
 type LockManagerLike = { request<T>(name: string, callback: () => Promise<T>): Promise<T> };
+const LOGOUT_PENDING_KEY = 'puzzles_logout_pending';
+export type LogoutPendingStage = 'student' | 'auth';
+export function getLogoutPendingStage(): LogoutPendingStage | null {
+  try {
+    const value = localStorage.getItem(LOGOUT_PENDING_KEY);
+    return value === 'student' ? 'student' : value === 'auth' || value === '1' ? 'auth' : null;
+  } catch { return null; }
+}
+export function setLogoutPendingStage(stage: LogoutPendingStage): void {
+  try { localStorage.setItem(LOGOUT_PENDING_KEY, stage); } catch {}
+}
+export function clearLogoutPending(): void {
+  try { localStorage.removeItem(LOGOUT_PENDING_KEY); } catch {}
+}
+export function isLogoutPending(): boolean {
+  return getLogoutPendingStage() !== null;
+}
 
 function isUser(value: unknown): value is AuthenticatedUser {
   if (!value || typeof value !== 'object') return false;
@@ -27,8 +44,10 @@ export function createAuthClient(options: {
   let refreshing: Promise<AuthResult> | null = null;
 
   async function checkMe(): Promise<AuthResult> {
+    if (isLogoutPending()) return { status: 'anonymous' };
     try {
       const response = await fetcher('/api/auth/me', { credentials: 'same-origin' });
+      if (isLogoutPending()) return { status: 'anonymous' };
       if (response.status === 401) return { status: 'anonymous' };
       if (!response.ok) return { status: 'unavailable' };
       const user: unknown = await response.json();
@@ -43,8 +62,10 @@ export function createAuthClient(options: {
   }
 
   async function doRefresh(): Promise<AuthResult> {
+    if (isLogoutPending()) return { status: 'anonymous' };
     try {
       const response = await fetcher('/api/auth/refresh', { method: 'POST', credentials: 'same-origin' });
+      if (isLogoutPending()) return { status: 'anonymous' };
       if (response.ok) {
         const body: unknown = await response.json();
         if (!body || typeof body !== 'object') return { status: 'unavailable' };
@@ -87,6 +108,7 @@ export function createAuthClient(options: {
   }
 
   function initialize(): Promise<AuthResult> {
+    if (isLogoutPending()) return Promise.resolve({ status: 'anonymous' });
     if (initialization) return initialization;
     const started = generation;
     const work = (async (): Promise<AuthResult> => {

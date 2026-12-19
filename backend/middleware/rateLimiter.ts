@@ -1,5 +1,6 @@
 import type { Request, Response, NextFunction } from 'express';
 import { sharedStore } from '../services/sharedStore.ts';
+import { HttpError } from '../errors/httpError.ts';
 
 interface RateLimitOptions {
   windowMs: number;
@@ -38,8 +39,13 @@ export function createRateLimiter(options: RateLimitOptions) {
 
       next();
     } catch (err: any) {
-      console.warn(JSON.stringify({ timestamp: new Date().toISOString(), event: 'rate_limit_check_failed_open', errorType: err?.name || 'Error' }));
-      next();
+      console.warn(JSON.stringify({ timestamp: new Date().toISOString(), event: 'rate_limit_check_failed_closed', errorType: err?.name || 'Error' }));
+      next(new HttpError({
+        status: 503,
+        code: 'RATE_LIMIT_UNAVAILABLE',
+        message: 'A required service is temporarily unavailable. Please try again shortly.',
+        cause: err,
+      }));
     }
   };
 }

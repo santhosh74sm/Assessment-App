@@ -475,7 +475,7 @@ router.post('/auth/change-password', authenticate, parseJson1MiB, async (req: Re
 
   try {
     const { newPassword } = req.body;
-    if (!newPassword || newPassword.trim().length < 4) {
+    if (typeof newPassword !== 'string' || !newPassword || newPassword.trim().length < 4) {
       return res.status(400).json({ error: 'Password must be at least 4 characters long' });
     }
 
