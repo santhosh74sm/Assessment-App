@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import mongoose from 'mongoose';
+import type { ClientSession } from 'mongoose';
 import { AuthSessionModel } from '../../database/models.ts';
 
 export class AuthSessionStoreUnavailableError extends Error {
@@ -25,11 +26,13 @@ export async function createAuthSession(input: {
   currentRefreshJti: string;
   tokenVersion: number;
   expiresAt: Date;
-}): Promise<void> {
+}, session?: ClientSession): Promise<void> {
   requireMongoConnection();
   try {
-    await AuthSessionModel.create(input);
-  } catch {
+    if (session) await AuthSessionModel.create([input], { session });
+    else await AuthSessionModel.create(input);
+  } catch (error) {
+    if (session) throw error;
     throw new AuthSessionStoreUnavailableError();
   }
 }

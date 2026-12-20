@@ -125,7 +125,10 @@ test('obsolete public setup endpoints are no longer accessible', async () => {
 test('change-password enforces AUTH-03 without trimming or complexity rules and preserves exact value', async () => {
   const restores: Array<() => void> = [];
   const userId = new mongoose.Types.ObjectId().toString();
-  let savedHash = await bcrypt.hash('old4', 4);
+  let savedHash = await bcrypt.hash('current-pass', 4);
+  let saves = 0;
+  let sessionsCreated = 0;
+  let sessionsRevoked = 0;
   const user: any = {
     _id: new mongoose.Types.ObjectId(userId),
     username: 'policy-user',
@@ -134,18 +137,24 @@ test('change-password enforces AUTH-03 without trimming or complexity rules and 
     mustChangePassword: true,
     get passwordHash() { return savedHash; },
     set passwordHash(val: string) { savedHash = val; },
-    async save() {},
+    async save() { saves++; },
   };
   replace(mongoose.connection, 'readyState', 1, restores);
+  replace(mongoose, 'startSession', async () => ({
+    withTransaction: async (work: () => Promise<unknown>) => work(),
+    endSession: async () => {},
+  }), restores);
   replace(UserModel, 'findById', () => {
-    const q: any = { select() { return q; }, lean: async () => user, then(resolve: (value: any) => void) { resolve(user); } };
+    const q: any = { select() { return q; }, session() { return q; }, lean: async () => user, then(resolve: (value: any) => void) { resolve(user); } };
     return q;
   }, restores);
   replace(AuthSessionModel, 'findOne', () => {
     const q: any = { select() { return q; }, lean: async () => ({ _id: 'active-session' }) };
     return q;
   }, restores);
-  replace(AuthSessionModel, 'create', async () => ({ _id: 'new-session' }), restores);
+  replace(AuthSessionModel, 'create', async () => { sessionsCreated++; return { _id: 'new-session' }; }, restores);
+  replace(AuthSessionModel, 'deleteMany', async () => ({ deletedCount: 1 }), restores);
+  replace(AuthSessionModel, 'deleteOne', async () => { sessionsRevoked++; return { deletedCount: 1 }; }, restores);
 
   const app = express();
   app.use(express.json());
@@ -179,7 +188,28 @@ test('change-password enforces AUTH-03 without trimming or complexity rules and 
       });
       assert.equal(sameRes.status, 400);
 
-      for (const validPass of ['abcdefgh', '12345678', 'ABCDEFGH', '!!!!!!!!', '  abcd  ']) {
+      const originalHash = savedHash;
+      for (const forced of [true, false]) {
+        user.mustChangePassword = forced;
+        const reuseRes = await fetch(`${url}/api/auth/change-password`, {
+          method: 'POST', headers, body: JSON.stringify({ newPassword: 'current-pass' }),
+        });
+        assert.equal(reuseRes.status, 400);
+        assert.deepEqual(await reuseRes.json(), {
+          error: 'New password must be different from your current password.',
+          code: 'PASSWORD_REUSE_FORBIDDEN',
+        });
+        assert.equal(savedHash, originalHash);
+        assert.equal(user.mustChangePassword, forced);
+        assert.equal(user.tokenVersion, 0);
+        assert.equal(saves, 0);
+        assert.equal(sessionsCreated, 0);
+        assert.equal(sessionsRevoked, 0);
+      }
+      user.mustChangePassword = true;
+
+      for (const [index, validPass] of ['abcdefgh', '12345678', 'ABCDEFGH', '!!!!!!!!', '  abcd  '].entries()) {
+        assert.equal(user.mustChangePassword, index === 0);
         const currentToken = generateAccessToken({ userId, sid: 'sid', username: 'policy-user', role: 'student', tokenVersion: user.tokenVersion }).token;
         const okRes = await fetch(`${url}/api/auth/change-password`, {
           method: 'POST',
@@ -188,9 +218,212 @@ test('change-password enforces AUTH-03 without trimming or complexity rules and 
         });
         assert.equal(okRes.status, 200, `Expected 200 for "${validPass}"`);
         assert.equal(await bcrypt.compare(validPass, savedHash), true);
+        assert.equal(user.mustChangePassword, false);
       }
       // Verify leading/trailing spaces were preserved verbatim
       assert.equal(await bcrypt.compare('abcd', savedHash), false);
+    });
+  } finally {
+    for (const restore of restores.reverse()) restore();
+  }
+});
+
+test('password change commits account and session together or preserves both on failure', async () => {
+  const restores: Array<() => void> = [];
+  const userId = new mongoose.Types.ObjectId().toString();
+  const originalHash = await bcrypt.hash('previous-valid-password', 4);
+  const concurrentHash = await bcrypt.hash('other-concurrent-password', 4);
+  const state = { hash: originalHash, forced: true, version: 0, sessions: [{ sid: 'old-sid', tokenVersion: 0 }] };
+  let mode = 'success';
+  let attempts = 0;
+  let activeTransaction: any;
+
+  replace(mongoose.connection, 'readyState', 1, restores);
+  replace(mongoose, 'startSession', async () => {
+    const session: any = {
+      staged: null,
+      async withTransaction(work: () => Promise<unknown>) {
+        if (mode === 'unsupported') {
+          const error: any = new Error('Transaction numbers are only allowed on a replica set member or mongos');
+          error.code = 20;
+          throw error;
+        }
+        for (let attempt = 0; attempt < 2; attempt++) {
+          attempts++;
+          session.staged = { hash: state.hash, forced: state.forced, version: state.version, sessions: [...state.sessions] };
+          activeTransaction = session;
+          try {
+            const result = await work();
+            Object.assign(state, session.staged);
+            if (mode === 'uncertain') {
+              const error: any = new Error('Commit confirmation unavailable');
+              error.hasErrorLabel = (label: string) => label === 'UnknownTransactionCommitResult';
+              throw error;
+            }
+            return result;
+          } catch (error: any) {
+            if (error?.hasErrorLabel?.('TransientTransactionError') && attempt === 0) continue;
+            throw error;
+          }
+        }
+      },
+      async endSession() {},
+    };
+    return session;
+  }, restores);
+  replace(UserModel, 'findById', () => {
+    let transaction: any;
+    const query: any = {
+      select() { return query; },
+      session(value: any) { transaction = value; return query; },
+      lean: async () => ({ role: 'student', tokenVersion: state.version, mustChangePassword: state.forced }),
+      then(resolve: (value: any) => void) {
+        const snapshot = transaction.staged;
+        const doc: any = {
+          _id: new mongoose.Types.ObjectId(userId), username: 'change-user', role: 'student',
+          passwordHash: snapshot.hash, mustChangePassword: snapshot.forced, tokenVersion: snapshot.version,
+          async save(options: any) {
+            assert.equal(options.session, transaction);
+            if (mode === 'save-failure') throw new Error('Mock save failed');
+            snapshot.hash = doc.passwordHash;
+            snapshot.forced = doc.mustChangePassword;
+            snapshot.version = doc.tokenVersion;
+            if (mode === 'concurrent' && attempts === 1) {
+              state.hash = concurrentHash;
+              state.forced = false;
+              state.version = 1;
+              state.sessions = [{ sid: 'winner-sid', tokenVersion: 1 }];
+              const error: any = new Error('Mock concurrent write conflict');
+              error.hasErrorLabel = (label: string) => label === 'TransientTransactionError';
+              throw error;
+            }
+            if (mode === 'transient' && attempts === 1) {
+              const error: any = new Error('Mock write conflict');
+              error.hasErrorLabel = (label: string) => label === 'TransientTransactionError';
+              throw error;
+            }
+          },
+        };
+        resolve(doc);
+      },
+    };
+    return query;
+  }, restores);
+  replace(AuthSessionModel, 'findOne', (filter: any) => {
+    const query: any = {
+      select() { return query; },
+      lean: async () => state.sessions.some(s => s.sid === filter.sid && s.tokenVersion === filter.tokenVersion) ? { _id: 'active' } : null,
+    };
+    return query;
+  }, restores);
+  replace(AuthSessionModel, 'deleteMany', async (_filter: any, options: any) => {
+    assert.equal(options.session, activeTransaction);
+    if (mode === 'revoke-failure') throw new Error('Mock revocation failed');
+    activeTransaction.staged.sessions = [];
+    return { deletedCount: 1 };
+  }, restores);
+  replace(AuthSessionModel, 'create', async (docs: any[], options: any) => {
+    assert.equal(options.session, activeTransaction);
+    if (mode === 'create-failure') throw new Error('Mock session creation failed');
+    activeTransaction.staged.sessions.push({ sid: docs[0].sid, tokenVersion: docs[0].tokenVersion });
+    return docs;
+  }, restores);
+
+  const app = express();
+  app.use(express.json());
+  app.use('/api', createAuthenticationRouter({
+    parseJson1MiB: (_req, _res, next) => next(),
+    loginRateLimiter: (_req, _res, next) => next(),
+    refreshRateLimiter: (_req, _res, next) => next(),
+    forgotPasswordRateLimiter: (_req, _res, next) => next(),
+    escapeRegExp: (s) => s,
+  }));
+  try {
+    await withServer(app, async (url) => {
+      for (const forced of [true, false]) {
+        for (const failure of ['create-failure', 'save-failure', 'revoke-failure']) {
+          state.hash = originalHash; state.forced = forced; state.version = 0;
+          state.sessions = [{ sid: 'old-sid', tokenVersion: 0 }];
+          mode = failure; attempts = 0;
+          const token = generateAccessToken({ userId, sid: 'old-sid', username: 'change-user', role: 'student', tokenVersion: 0 }).token;
+          const response = await fetch(`${url}/api/auth/change-password`, {
+            method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+            body: JSON.stringify({ newPassword: 'different-valid-password' }),
+          });
+          assert.ok(response.status >= 500);
+          assert.equal(response.headers.get('set-cookie'), null);
+          assert.equal(state.hash, originalHash);
+          assert.equal(await bcrypt.compare('previous-valid-password', state.hash), true);
+          assert.equal(await bcrypt.compare('different-valid-password', state.hash), false);
+          assert.equal(state.forced, forced);
+          assert.equal(state.version, 0);
+          assert.deepEqual(state.sessions, [{ sid: 'old-sid', tokenVersion: 0 }]);
+        }
+        state.hash = originalHash; state.forced = forced; state.version = 0;
+        state.sessions = [{ sid: 'old-sid', tokenVersion: 0 }];
+        mode = 'success'; attempts = 0;
+        const token = generateAccessToken({ userId, sid: 'old-sid', username: 'change-user', role: 'student', tokenVersion: 0 }).token;
+        const response = await fetch(`${url}/api/auth/change-password`, {
+          method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+          body: JSON.stringify({ newPassword: 'different-valid-password' }),
+        });
+        assert.equal(response.status, 200);
+        assert.equal(await bcrypt.compare('different-valid-password', state.hash), true);
+        assert.equal(await bcrypt.compare('previous-valid-password', state.hash), false);
+        assert.equal(state.forced, false);
+        assert.equal(state.version, 1);
+        assert.equal(state.sessions.length, 1);
+        assert.notEqual(state.sessions[0].sid, 'old-sid');
+        assert.ok(response.headers.get('set-cookie'));
+      }
+      state.hash = originalHash; state.forced = true; state.version = 0;
+      state.sessions = [{ sid: 'old-sid', tokenVersion: 0 }];
+      mode = 'transient'; attempts = 0;
+      const token = generateAccessToken({ userId, sid: 'old-sid', username: 'change-user', role: 'student', tokenVersion: 0 }).token;
+      const transient = await fetch(`${url}/api/auth/change-password`, {
+        method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body: JSON.stringify({ newPassword: 'different-valid-password' }),
+      });
+      assert.equal(transient.status, 200);
+      assert.equal(attempts, 2);
+      state.hash = originalHash; state.forced = true; state.version = 0;
+      state.sessions = [{ sid: 'old-sid', tokenVersion: 0 }];
+      mode = 'concurrent'; attempts = 0;
+      const concurrent = await fetch(`${url}/api/auth/change-password`, {
+        method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body: JSON.stringify({ newPassword: 'different-valid-password' }),
+      });
+      assert.equal(concurrent.status, 409);
+      assert.equal(attempts, 2);
+      assert.equal(state.hash, concurrentHash);
+      assert.equal(state.version, 1);
+      assert.deepEqual(state.sessions, [{ sid: 'winner-sid', tokenVersion: 1 }]);
+      assert.equal(concurrent.headers.get('set-cookie'), null);
+      state.hash = originalHash; state.forced = true; state.version = 0;
+      state.sessions = [{ sid: 'old-sid', tokenVersion: 0 }];
+      mode = 'uncertain'; attempts = 0;
+      const uncertain = await fetch(`${url}/api/auth/change-password`, {
+        method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body: JSON.stringify({ newPassword: 'different-valid-password' }),
+      });
+      assert.equal(uncertain.status, 503);
+      assert.equal((await uncertain.json()).code, 'PASSWORD_CHANGE_OUTCOME_UNCERTAIN');
+      assert.equal(uncertain.headers.get('set-cookie'), null);
+      assert.equal(await bcrypt.compare('different-valid-password', state.hash), true);
+      assert.equal(state.version, 1);
+      state.hash = originalHash; state.forced = true; state.version = 0;
+      state.sessions = [{ sid: 'old-sid', tokenVersion: 0 }];
+      mode = 'unsupported'; attempts = 0;
+      const unsupported = await fetch(`${url}/api/auth/change-password`, {
+        method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body: JSON.stringify({ newPassword: 'different-valid-password' }),
+      });
+      assert.equal(unsupported.status, 503);
+      assert.equal((await unsupported.json()).code, 'PASSWORD_CHANGE_TRANSACTION_UNAVAILABLE');
+      assert.equal(state.hash, originalHash);
+      assert.equal(state.version, 0);
+      assert.deepEqual(state.sessions, [{ sid: 'old-sid', tokenVersion: 0 }]);
+      assert.equal(unsupported.headers.get('set-cookie'), null);
     });
   } finally {
     for (const restore of restores.reverse()) restore();

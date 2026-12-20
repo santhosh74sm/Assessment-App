@@ -4,7 +4,7 @@ import type { AuthUserPayload } from '../middleware/auth.ts';
 import mongoose from 'mongoose';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import { UserModel } from '../../database/models.ts';
+import { AuthSessionModel, UserModel } from '../../database/models.ts';
 import { internalHttpError } from '../errors/httpError.ts';
 import {
   exceedsPasswordByteLimit,
@@ -40,6 +40,17 @@ interface AuthenticationRouteDependencies {
 }
 
 const DUMMY_PASSWORD_HASH = '$2b$10$zj/x5FigGqyYVH5xBHEsMO/BpaeIXdnb5mXeSWCL4NihB.m5bA99q';
+
+class PasswordChangeRejected extends Error {
+  readonly status: number;
+  readonly code?: string;
+
+  constructor(status: number, message: string, code?: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
 
 export function createAuthenticationRouter({
   parseJson1MiB,
@@ -420,45 +431,50 @@ router.post('/auth/change-password', authenticate, parseJson1MiB, async (req: Re
       return res.status(400).json({ error: passwordValidation.error });
     }
 
-    const user = await UserModel.findById(req.user!.userId);
-    if (!user) {
-      return res.status(404).json({ error: 'User not found' });
+    const session = await mongoose.startSession();
+    let committed;
+    try {
+      committed = await session.withTransaction(async () => {
+        const user = await UserModel.findById(req.user!.userId).session(session);
+        if (!user) throw new PasswordChangeRejected(404, 'User not found');
+        if ((user.tokenVersion ?? 0) !== (req.user!.tokenVersion ?? 0)) {
+          throw new PasswordChangeRejected(409, 'Session changed. Please sign in again.', 'PASSWORD_CHANGE_CONFLICT');
+        }
+        if (newPassword.toLowerCase() === user.username.toLowerCase()) {
+          throw new PasswordChangeRejected(400, 'Please choose a password different from your username or ID');
+        }
+        if (await bcrypt.compare(newPassword, user.passwordHash)) {
+          throw new PasswordChangeRejected(400, 'New password must be different from your current password.', 'PASSWORD_REUSE_FORBIDDEN');
+        }
+
+        user.passwordHash = await hashPassword(newPassword);
+        user.mustChangePassword = false;
+        user.passwordResetRequested = false;
+        user.passwordResetRequestedAt = undefined;
+        user.tokenVersion = (user.tokenVersion ?? 0) + 1;
+        await user.save({ session });
+
+        const userPayload = {
+          userId: user._id.toString(), sid: generateAuthSessionId(), username: user.username,
+          role: user.role, schoolId: user.schoolId, schoolName: user.schoolName,
+          studentId: user.uniqueStudentId, tokenVersion: user.tokenVersion,
+        };
+        const { token: accessToken } = generateAccessToken(userPayload);
+        const refreshToken = generateRefreshToken(userPayload);
+        await AuthSessionModel.deleteMany({ userId: userPayload.userId }, { session });
+        await createAuthSession({
+          sid: userPayload.sid, userId: userPayload.userId,
+          currentRefreshJti: refreshToken.jti, tokenVersion: userPayload.tokenVersion,
+          expiresAt: refreshToken.expiresAt,
+        }, session);
+        return { accessToken, refreshToken };
+      }, { readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' } });
+    } finally {
+      await session.endSession().catch(() => undefined);
     }
-
-    // Prevent setting password identical to username
-    if (newPassword.toLowerCase() === user.username.toLowerCase()) {
-      return res.status(400).json({ error: 'Please choose a password different from your username or ID' });
-    }
-
-    // SEC-04: Asynchronous non-blocking password hashing preserving the exact value
-    user.passwordHash = await hashPassword(newPassword);
-    user.mustChangePassword = false;
-    user.passwordResetRequested = false;
-    user.passwordResetRequestedAt = undefined;
-    // AUD-HIGH-02: Increment token version to invalidate existing sessions across all clients
-    user.tokenVersion = (user.tokenVersion ?? 0) + 1;
-    await user.save();
-
-    const userPayload = {
-      userId: user._id.toString(),
-      sid: generateAuthSessionId(),
-      username: user.username,
-      role: user.role,
-      schoolId: user.schoolId,
-      schoolName: user.schoolName,
-      studentId: user.uniqueStudentId,
-      tokenVersion: user.tokenVersion,
-    };
-
-    const { token: newAccessToken } = generateAccessToken(userPayload);
-    const refresh = generateRefreshToken(userPayload);
-    await createAuthSession({
-      sid: userPayload.sid,
-      userId: userPayload.userId,
-      currentRefreshJti: refresh.jti,
-      tokenVersion: userPayload.tokenVersion ?? 0,
-      expiresAt: refresh.expiresAt,
-    });
+    if (!committed) throw new Error('Password change transaction did not confirm a commit.');
+    const newAccessToken = committed.accessToken;
+    const refresh = committed.refreshToken;
     const { token: newRefreshToken } = refresh;
     const csrfToken = generateCsrfToken();
 
@@ -471,6 +487,18 @@ router.post('/auth/change-password', authenticate, parseJson1MiB, async (req: Re
       csrfToken,
     });
   } catch (err: any) {
+    if (err instanceof PasswordChangeRejected) {
+      return res.status(err.status).json({ error: err.message, ...(err.code ? { code: err.code } : {}) });
+    }
+    if (err?.hasErrorLabel?.('UnknownTransactionCommitResult')) {
+      return res.status(503).json({ error: 'Password change outcome could not be confirmed. Please sign in again.', code: 'PASSWORD_CHANGE_OUTCOME_UNCERTAIN' });
+    }
+    if (err?.hasErrorLabel?.('TransientTransactionError') || err?.code === 112) {
+      return res.status(409).json({ error: 'Password change conflicted with another request. Please try again.', code: 'PASSWORD_CHANGE_CONFLICT' });
+    }
+    if ([20, 303].includes(Number(err?.code)) || /transactions are not supported|transaction numbers are only allowed/i.test(String(err?.message || ''))) {
+      return res.status(503).json({ error: 'Password change requires database transaction support.', code: 'PASSWORD_CHANGE_TRANSACTION_UNAVAILABLE' });
+    }
     if (err instanceof AuthSessionStoreUnavailableError) {
       return res.status(503).json({ error: 'Authentication session service is temporarily unavailable. Please sign in again shortly.' });
     }
