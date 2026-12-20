@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -190,15 +190,13 @@ function AppContent() {
     setCurrentPath('/');
   };
 
-  // Login & Setup form state
+  // Login form state
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loginFormKey, setLoginFormKey] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [setupMode, setSetupMode] = useState(false);
-  const [checkingSetup, setCheckingSetup] = useState(true);
 
   // Forgot Password state
   const [showForgotPassword, setShowForgotPassword] = useState(false);
@@ -206,18 +204,6 @@ function AppContent() {
   const [forgotLoading, setForgotLoading] = useState(false);
   const [forgotMessage, setForgotMessage] = useState<string | null>(null);
   const [forgotError, setForgotError] = useState<string | null>(null);
-
-  useEffect(() => {
-    fetch('/api/auth/setup-status')
-      .then((res) => res.json())
-      .then((data) => {
-        if (!data.hasUsers) {
-          setSetupMode(true);
-        }
-      })
-      .catch((err) => console.error('Setup check failed:', err))
-      .finally(() => setCheckingSetup(false));
-  }, []);
 
   // SEC-05: Restore session on initial load via HttpOnly cookie and handle refresh
   useEffect(() => {
@@ -245,15 +231,14 @@ function AppContent() {
     return () => { active = false; };
   }, []);
 
-  const handleLoginOrSetup = async (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setLoading(true);
 
     try {
       await authClient.beginTransition();
-      const endpoint = setupMode ? '/api/auth/setup-first-admin' : '/api/auth/login';
-      const res = await fetch(endpoint, {
+      const res = await fetch('/api/auth/login', {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
@@ -492,12 +477,12 @@ function AppContent() {
   }
 
   return <LoginPage
-    setupMode={setupMode} showForgotPassword={showForgotPassword} theme={theme} setTheme={setTheme}
+    showForgotPassword={showForgotPassword} theme={theme} setTheme={setTheme}
     error={error} forgotError={forgotError} forgotMessage={forgotMessage} loading={loading}
-    checkingSetup={checkingSetup} forgotLoading={forgotLoading} username={username} setUsername={setUsername}
+    forgotLoading={forgotLoading} username={username} setUsername={setUsername}
     password={password} setPassword={setPassword} showPassword={showPassword} setShowPassword={setShowPassword}
     forgotUsername={forgotUsername} setForgotUsername={setForgotUsername} loginFormKey={loginFormKey}
-    onLogin={handleLoginOrSetup} onForgot={handleForgotPasswordSubmit}
+    onLogin={handleLogin} onForgot={handleForgotPasswordSubmit}
     onRecovery={() => { setShowForgotPassword(true); setForgotError(null); setForgotMessage(null); setForgotUsername(''); }}
     onBack={() => { setShowForgotPassword(false); setForgotError(null); setForgotMessage(null); }}
   />;

@@ -1,6 +1,7 @@
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
+import { PASSWORD_MAX_BYTES, PASSWORD_MIN_LENGTH, validatePassword } from '../../shared/passwordPolicy.ts';
 import { parseCookies } from '../middleware/auth.ts';
 import { createRateLimiter } from '../middleware/rateLimiter.ts';
 import multer from 'multer';
@@ -152,13 +153,6 @@ export const loginRateLimiter = createRateLimiter({
   message: 'Too many login attempts. Please try again after 15 minutes.',
 });
 
-export const firstAdminSetupRateLimiter = createRateLimiter({
-  prefix: 'first_admin_setup',
-  windowMs: 15 * 60 * 1000,
-  max: 10,
-  message: 'Too many setup attempts. Please try again later.',
-});
-
 export const refreshRateLimiter = createRateLimiter({
   prefix: 'refresh_token',
   windowMs: 60 * 1000,
@@ -226,14 +220,23 @@ export function formatDocs<T = any>(docs: unknown): T[] {
 // Helper to escape regex special characters (SEC-HIGH-02: Prevent ReDoS)
 export const escapeRegExp = (string: string) => string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-// SEC-MED-03: Cryptographically secure temporary password generation
-export function generateSecureTemporaryPassword(length: number = 8): string {
+// SEC-MED-03: Cryptographically secure temporary password generation obeying AUTH-03
+export function generateSecureTemporaryPassword(length: number = PASSWORD_MIN_LENGTH): string {
+  if (!Number.isInteger(length) || length < PASSWORD_MIN_LENGTH || length > PASSWORD_MAX_BYTES) {
+    throw new RangeError(
+      `Temporary password length must be an integer between ${PASSWORD_MIN_LENGTH} and ${PASSWORD_MAX_BYTES}.`,
+    );
+  }
   const chars = '23456789abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ';
   let pass = '';
   for (let i = 0; i < length - 1; i++) {
     pass += chars.charAt(crypto.randomInt(0, chars.length));
   }
   pass += '!';
+  const validation = validatePassword(pass);
+  if (!validation.valid) {
+    throw new Error(validation.error || 'Generated temporary password does not satisfy password policy.');
+  }
   return pass;
 }
 

@@ -57,17 +57,17 @@ npm run dev
 ```
 Server starts on: `http://localhost:3000` (or `http://10.0.2.2:3000` when accessed from the Android Emulator).
 
-Normal server startup connects only. Collection, index, and initial-administrator provisioning are explicit operations (`npm run db:provision` or `npm run db:provision-indexes`) and are not run automatically.
+Normal server startup connects to the configured database and verifies whether a Super Admin exists (by role) before starting the HTTP server. Explicit index provisioning is available via `npm run db:provision-indexes`.
 
 ---
 
-## 4. Production Initial Super Admin Setup
+## 4. Initial Super Admin Setup
 
-The initial Super Admin credentials are:
-- **Username**: `san`
-- **Initial Password**: `san`
-- **First Login**: Mandatory password change is strictly enabled on first login.
-- Subsequent logins utilize the updated password. Additional Super Admin and Student accounts can then be generated via the UI.
+On local development startup against a database without any `super_admin` account, the backend terminal prompts interactively to create the initial Super Admin in the connected database:
+- Username must be valid and unique (case-insensitive across usernames and Student IDs).
+- Password must be at least 8 characters long (AUTH-03; maximum 72 UTF-8 bytes; no mandatory complexity rules) with hidden input and confirmation.
+- The operator-selected password is final (`mustChangePassword: false`).
+- Interactive initialization is disabled in production and non-local environments; production fails safely if no Super Admin exists.
 
 ---
 
@@ -75,10 +75,8 @@ The initial Super Admin credentials are:
 
 - `GET  /api/health` — System & MongoDB connection health check
 - `GET  /api/database/status` — Live status of `puzzles_assessment_dev`
-- `GET  /api/auth/setup-status` — Verification of initialization status
-- `POST /api/auth/setup-first-admin` — Initial Super Admin creation when 0 users exist
 - `POST /api/auth/login` — Authentication for all roles, returns JWT token
-- `POST /api/auth/change-password` — Password update endpoint
+- `POST /api/auth/change-password` — Password update endpoint (minimum 8 characters, AUTH-03)
 - `GET  /api/student/tests` — Tests assigned to authenticated student
 - `POST /api/student/tests/:id/start` — Start a test attempt (consumes attempt)
 - `POST /api/student/tests/:id/submit` — Submit answers and calculate normalized score

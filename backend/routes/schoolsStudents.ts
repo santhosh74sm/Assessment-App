@@ -1,8 +1,9 @@
 import express from 'express';
 import type { Request, Response } from 'express';
-import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import mongoose from 'mongoose';
+import { PASSWORD_MIN_LENGTH } from '../../shared/passwordPolicy.ts';
+import { hashPassword } from '../services/passwordService.ts';
 import { UserModel, SchoolModel, StudentTestAssignmentModel, PublishHistoryModel, PublishHistoryStudentsModel } from '../../database/models.ts';
 import { authenticate, requireRole } from '../middleware/auth.ts';
 import { HttpError, internalHttpError } from '../errors/httpError.ts';
@@ -195,12 +196,11 @@ router.post('/super-admin/reset-password', authenticate, requireRole('super_admi
       return res.status(404).json({ error: 'User account not found' });
     }
 
-    // SEC-MED-03: Generate cryptographically secure temporary password
-    const tempPass = generateSecureTemporaryPassword(8);
+    // SEC-MED-03: Generate cryptographically secure temporary password obeying AUTH-03
+    const tempPass = generateSecureTemporaryPassword(PASSWORD_MIN_LENGTH);
 
-    // SEC-04: Asynchronous non-blocking password hashing
-    const salt = await bcrypt.genSalt(10);
-    user.passwordHash = await bcrypt.hash(tempPass, salt);
+    // SEC-04: Asynchronous non-blocking password hashing with AUTH-03 validation
+    user.passwordHash = await hashPassword(tempPass);
     user.mustChangePassword = true;
     // Per requirement 7: The reset request must remain active until user creates new password
     user.passwordResetRequested = true;
@@ -358,11 +358,10 @@ router.post('/students', authenticate, rejectStudentRole('Students cannot create
       }));
     }
 
-    // SEC-HIGH-01 & SEC-MED-03: Generate cryptographically secure initial temporary password
-    const initialPassword = generateSecureTemporaryPassword(8);
-    // SEC-04: Asynchronous non-blocking password hashing
-    const salt = await bcrypt.genSalt(10);
-    const passwordHash = await bcrypt.hash(initialPassword, salt);
+    // SEC-HIGH-01 & SEC-MED-03: Generate cryptographically secure initial temporary password obeying AUTH-03
+    const initialPassword = generateSecureTemporaryPassword(PASSWORD_MIN_LENGTH);
+    // SEC-04: Asynchronous non-blocking password hashing with AUTH-03 validation
+    const passwordHash = await hashPassword(initialPassword);
     const newStudent = await UserModel.create({
       username: uniqueStudentId,
       role: 'student',

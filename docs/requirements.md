@@ -5,17 +5,15 @@ The School Puzzle / Assessment Application is an end-to-end evaluation platform 
 
 ## 2. User Roles & Access Control (RBAC)
 1. **Super Admin**:
-   - Initial Super Admin account: `san` / `san` (mandatory first-login password change enabled).
+   - Initial Super Admin is created securely via the interactive local terminal prompt during startup when no `super_admin` account exists in the connected database (password must satisfy AUTH-03: minimum 8 characters, no mandatory complexity rules, final password with no forced immediate change).
    - Global multi-tenant access across all schools.
-   - School and Admin creation (generates unique Admin ID where username = initial password = Admin ID).
-   - Creation of other Super Admins.
    - Question Group and Question Bank authoring.
    - Test publishing (Selected Questions vs. Random Questions).
    - System-wide reports and publish history.
 
 2. **Student**:
    - Attributes: Student Name, Class, Section, School Admission Number, Unique App Number / Student ID.
-   - Username = Unique Student ID, Password = Unique Student ID (forced change on first login).
+   - Username = Unique Student ID; initial temporary password is cryptographically generated (minimum 8 characters per AUTH-03, forced change on first login).
    - Isolated access: Can only view assigned tests, attempt them once, and review own results/timeline.
 
 ## 3. Assessment Lifecycle & Business Rules

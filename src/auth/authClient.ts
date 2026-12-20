@@ -157,7 +157,7 @@ function tokenSession(token: string | null): { userId: string; sid: string } | n
 /** Retry only an access token expiry rejected by authentication middleware before route execution. */
 export async function authenticatedFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
   const path = String(input);
-  const excluded = /^\/api\/(?:auth\/(?:login|logout|refresh|setup-first-admin|forgot-password|change-password)|student\/logout)(?:[/?]|$)/.test(path);
+  const excluded = /^\/api\/(?:auth\/(?:login|logout|refresh|forgot-password|change-password)|student\/logout)(?:[/?]|$)/.test(path);
   if (excluded) return fetch(input, init);
   if (isLogoutPending()) throw new Error('Sign-out in progress.');
   const method = (init.method || 'GET').toUpperCase();

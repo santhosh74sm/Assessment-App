@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { AlertCircle, KeyRound, Eye, EyeOff } from 'lucide-react';
 import { getAuthHeaders } from '../utils/csrf.ts';
+import { PASSWORD_MIN_LENGTH_ERROR, validatePassword } from '../../shared/passwordPolicy.ts';
 
 interface ForcePasswordModalProps {
   username: string;
@@ -20,8 +21,9 @@ export function ForcePasswordModal({ username, token, onSuccess }: ForcePassword
     e.preventDefault();
     setError(null);
 
-    if (newPassword.length < 4) {
-      setError('Password must have at least 4 characters.');
+    const passwordValidation = validatePassword(newPassword);
+    if (!passwordValidation.valid) {
+      setError(passwordValidation.error || PASSWORD_MIN_LENGTH_ERROR);
       return;
     }
 
@@ -30,8 +32,8 @@ export function ForcePasswordModal({ username, token, onSuccess }: ForcePassword
       return;
     }
 
-    if (newPassword.toLowerCase() === 'san' || newPassword === username) {
-      setError('Please choose a different password from your old one or username.');
+    if (newPassword.toLowerCase() === username.toLowerCase()) {
+      setError('Please choose a password different from your username or ID.');
       return;
     }
 
@@ -89,7 +91,7 @@ export function ForcePasswordModal({ username, token, onSuccess }: ForcePassword
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} noValidate className="space-y-4">
           <div>
             <label htmlFor="new-password" className="block text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
               New Password
@@ -100,6 +102,7 @@ export function ForcePasswordModal({ username, token, onSuccess }: ForcePassword
                 autoFocus
                 type={showNewPassword ? 'text' : 'password'}
                 required
+                aria-describedby="new-password-help"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 placeholder="Enter new password"
@@ -119,6 +122,9 @@ export function ForcePasswordModal({ username, token, onSuccess }: ForcePassword
                 )}
               </button>
             </div>
+            <p id="new-password-help" className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
+              Minimum 8 characters. Uppercase, lowercase, numbers, and symbols are optional.
+            </p>
           </div>
 
           <div>

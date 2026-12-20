@@ -6,7 +6,12 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { UserModel } from '../../database/models.ts';
 import { internalHttpError } from '../errors/httpError.ts';
-import { bootstrapFirstSuperAdmin, FirstAdminBootstrapError } from '../services/firstAdminBootstrap.ts';
+import {
+  exceedsPasswordByteLimit,
+  PASSWORD_MAX_BYTES_ERROR,
+  validatePassword,
+} from '../../shared/passwordPolicy.ts';
+import { hashPassword } from '../services/passwordService.ts';
 import {
   generateAccessToken,
   generateRefreshToken,
@@ -28,7 +33,6 @@ import {
 
 interface AuthenticationRouteDependencies {
   parseJson1MiB: express.RequestHandler;
-  firstAdminSetupRateLimiter: express.RequestHandler;
   loginRateLimiter: express.RequestHandler;
   refreshRateLimiter: express.RequestHandler;
   forgotPasswordRateLimiter: express.RequestHandler;
@@ -39,7 +43,6 @@ const DUMMY_PASSWORD_HASH = '$2b$10$zj/x5FigGqyYVH5xBHEsMO/BpaeIXdnb5mXeSWCL4Nih
 
 export function createAuthenticationRouter({
   parseJson1MiB,
-  firstAdminSetupRateLimiter,
   loginRateLimiter,
   refreshRateLimiter,
   forgotPasswordRateLimiter,
@@ -50,19 +53,6 @@ export function createAuthenticationRouter({
 // 1. AUTHENTICATION & PASSWORD MANAGEMENT
 // ==========================================
 
-// Check if system has any users
-router.get('/auth/setup-status', async (_req: Request, res: Response, next: express.NextFunction) => {
-  try {
-    if (mongoose.connection.readyState !== 1) {
-      return res.json({ hasUsers: true, isConnected: false, totalUsers: 0 });
-    }
-    const usersCount = await UserModel.countDocuments();
-    return res.json({ hasUsers: usersCount > 0, totalUsers: usersCount, isConnected: true });
-  } catch (err: any) {
-    return next(internalHttpError('Failed to check setup status', 'SETUP_STATUS_FAILED', err));
-  }
-});
-
 function shouldEnforceSecureCookie(req: Request): boolean {
   if (process.env.NODE_ENV !== 'production') return false;
   const host = req.headers.host || '';
@@ -72,84 +62,6 @@ function shouldEnforceSecureCookie(req: Request): boolean {
   }
   return true;
 }
-
-// Setup First Super Admin (Only allowed when database has 0 users)
-router.post('/auth/setup-first-admin', firstAdminSetupRateLimiter, parseJson1MiB, async (req: Request, res: Response, next: express.NextFunction) => {
-  if (mongoose.connection.readyState !== 1) {
-    return res.status(503).json({
-      error: 'Database service is temporarily unavailable. Cannot initialize administrator account.',
-      isConnected: false,
-    });
-  }
-
-  try {
-    const { username, password } = req.body;
-    if (!username || !password || typeof username !== 'string' || typeof password !== 'string' || !username.trim()) {
-      return res.status(400).json({ error: 'Username and password are required' });
-    }
-
-    // SEC-04: Asynchronous non-blocking password hashing
-    const salt = await bcrypt.genSalt(10);
-    const passwordHash = await bcrypt.hash(password, salt);
-    const bootstrapResult = await bootstrapFirstSuperAdmin({
-      username: username.trim(),
-      passwordHash,
-      mustChangePassword: false,
-    });
-    if (bootstrapResult.status === 'already-completed') {
-      return res.status(409).json({ error: 'Setup is already completed. Please sign in.' });
-    }
-    const firstSuperAdmin = bootstrapResult.user;
-
-    const userPayload = {
-      userId: firstSuperAdmin._id.toString(),
-      sid: generateAuthSessionId(),
-      username: firstSuperAdmin.username,
-      role: firstSuperAdmin.role,
-      tokenVersion: firstSuperAdmin.tokenVersion ?? 0,
-    };
-
-    const { token: accessToken } = generateAccessToken(userPayload);
-    const refresh = generateRefreshToken(userPayload);
-    await createAuthSession({
-      sid: userPayload.sid,
-      userId: userPayload.userId,
-      currentRefreshJti: refresh.jti,
-      tokenVersion: userPayload.tokenVersion ?? 0,
-      expiresAt: refresh.expiresAt,
-    });
-    const { token: refreshToken } = refresh;
-    const csrfToken = generateCsrfToken();
-
-    setAuthCookies(res, accessToken, refreshToken, csrfToken, shouldEnforceSecureCookie(req));
-
-    return res.status(201).json({
-      message: 'First Super Admin initialized successfully for production.',
-      token: accessToken,
-      csrfToken,
-      user: {
-        id: firstSuperAdmin._id.toString(),
-        username: firstSuperAdmin.username,
-        role: firstSuperAdmin.role,
-        mustChangePassword: false,
-      },
-    });
-  } catch (err: any) {
-    if (err instanceof FirstAdminBootstrapError) {
-      if (err.code === 'SETUP_ALREADY_COMPLETED') {
-        return res.status(409).json({ error: 'Setup is already completed. Please sign in.' });
-      }
-      if (err.code === 'SETUP_STATE_MISSING') {
-        return res.status(503).json({ error: err.message, code: err.code });
-      }
-      return res.status(503).json({ error: err.message, code: err.code });
-    }
-    if (err instanceof AuthSessionStoreUnavailableError) {
-      return res.status(503).json({ error: 'Authentication session service is temporarily unavailable. Please try again shortly.' });
-    }
-    return next(internalHttpError('Unable to create administrator account. Please try again.', 'ADMIN_SETUP_FAILED', err));
-  }
-});
 
 // Login (Super Admin and Student)
 // SEC-HIGH-04: Rate limiting on login attempts
@@ -175,6 +87,12 @@ router.post('/auth/login', loginRateLimiter, parseJson1MiB, async (req: Request,
       return res.status(400).json({ error: 'Username and password are required' });
     }
 
+    // Reject inputs exceeding bcrypt's 72-byte limit explicitly instead of truncating.
+    // Minimum-length creation rules are intentionally not applied to login verification.
+    if (exceedsPasswordByteLimit(password)) {
+      return res.status(400).json({ error: PASSWORD_MAX_BYTES_ERROR });
+    }
+
     // SEC-HIGH-02: Safely escape user-controlled regex pattern
     const escapedUsername = escapeRegExp(trimmedUsername);
 
@@ -196,15 +114,10 @@ router.post('/auth/login', loginRateLimiter, parseJson1MiB, async (req: Request,
     }
 
     // SEC-04: Asynchronous non-blocking password comparison.
-    // Compares password against stored hash without blocking the Node.js event loop.
-    // If the input contains whitespace, safely falls back to trimmed comparison
-    // to preserve existing login compatibility without running redundant sync checks.
+    // Verify the exact password value without trimming or applying creation-time minimum length.
     let isMatch = false;
     try {
       isMatch = await bcrypt.compare(password, user.passwordHash);
-      if (!isMatch && password.trim() !== password) {
-        isMatch = await bcrypt.compare(password.trim(), user.passwordHash);
-      }
     } catch (bcryptErr: any) {
       return next(internalHttpError('Authentication could not be completed.', 'PASSWORD_VERIFY_FAILED', bcryptErr));
     }
@@ -502,8 +415,9 @@ router.post('/auth/change-password', authenticate, parseJson1MiB, async (req: Re
 
   try {
     const { newPassword } = req.body;
-    if (typeof newPassword !== 'string' || !newPassword || newPassword.trim().length < 4) {
-      return res.status(400).json({ error: 'Password must be at least 4 characters long' });
+    const passwordValidation = validatePassword(newPassword);
+    if (!passwordValidation.valid) {
+      return res.status(400).json({ error: passwordValidation.error });
     }
 
     const user = await UserModel.findById(req.user!.userId);
@@ -516,9 +430,8 @@ router.post('/auth/change-password', authenticate, parseJson1MiB, async (req: Re
       return res.status(400).json({ error: 'Please choose a password different from your username or ID' });
     }
 
-    // SEC-04: Asynchronous non-blocking password hashing
-    const salt = await bcrypt.genSalt(10);
-    user.passwordHash = await bcrypt.hash(newPassword, salt);
+    // SEC-04: Asynchronous non-blocking password hashing preserving the exact value
+    user.passwordHash = await hashPassword(newPassword);
     user.mustChangePassword = false;
     user.passwordResetRequested = false;
     user.passwordResetRequestedAt = undefined;

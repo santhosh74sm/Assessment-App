@@ -373,7 +373,7 @@ export const PublishedTestSchema = new Schema<IPublishedTestDocument>(
     questionIds: { type: [String], default: [] },
     questionsSnapshot: [{ type: Schema.Types.Mixed }],
     randomCount: { type: Number, default: 5 },
-    createdBy: { type: String, default: 'san' },
+    createdBy: { type: String },
   },
   {
     timestamps: true,
@@ -720,7 +720,7 @@ export const AssessmentTemplateSchema = new Schema<IAssessmentTemplateDocument>(
       ],
       default: [],
     },
-    createdBy: { type: String, default: 'san' },
+    createdBy: { type: String },
   },
   {
     timestamps: true,

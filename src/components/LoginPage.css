@@ -64,12 +64,10 @@
 .login-back { min-height: 2.8rem; border: 0; background: none; color: var(--login-purple); font-size: .86rem; font-weight: 800; cursor: pointer; }
 .login-help { margin: 2.2rem 0 0; padding-top: 1.25rem; border-top: 1px solid var(--login-border); color: var(--login-muted); font-size: .78rem; line-height: 1.6; }
 .login-footer { align-self: flex-start; font-size: .76rem; font-weight: 600; color: var(--login-muted); }
-.login-notice, .login-alert, .login-success { display: flex; gap: .65rem; align-items: flex-start; margin-bottom: 1.25rem; padding: .85rem 1rem; border-radius: .75rem; font-size: .85rem; line-height: 1.5; }
-.login-notice { background: #fff1c9; color: #604313; }
+.login-alert, .login-success { display: flex; gap: .65rem; align-items: flex-start; margin-bottom: 1.25rem; padding: .85rem 1rem; border-radius: .75rem; font-size: .85rem; line-height: 1.5; }
 .login-alert { background: #ffeaed; color: #8f233b; }
 .login-success { display: block; background: #e3f7ec; color: #214c3b; }
 .login-success p { display: flex; align-items: center; gap: .5rem; margin: 0 0 .35rem; font-weight: 800; }
-.dark .login-notice { background: #54401f; color: #ffdf9b; }
 .dark .login-alert { background: #542939; color: #ffd4dc; }
 .dark .login-success { background: #294b42; color: #d8ffec; }
 .login-page button:focus-visible { outline: 3px solid #a273ec; outline-offset: 3px; }

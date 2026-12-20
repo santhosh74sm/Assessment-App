@@ -8,10 +8,6 @@ import test from 'node:test';
 import mongoose from 'mongoose';
 import { acquireTestRunLock } from '../scripts/testRunLock.mjs';
 import {
-  assertTestProvisioningTarget,
-  TEST_PROVISIONING_DATABASE_NAME,
-} from '../scripts/provision-test-database.ts';
-import {
   assertTestDatabaseOperationAllowed,
   buildTargetUri,
   DatabaseConfigurationError,
@@ -24,23 +20,6 @@ import {
 
 const TEST_DATABASE_NAME = 'puzzles_assessment_local_test';
 const ATLAS_URI = 'mongodb+srv://user:secret@example.mongodb.net/puzzles_assessment_dev?retryWrites=true&w=majority';
-
-test('test provisioning requires the exact isolated target and a verified connection before writes', () => {
-  assert.doesNotThrow(() => assertTestProvisioningTarget(TEST_PROVISIONING_DATABASE_NAME));
-  assert.doesNotThrow(() => assertTestProvisioningTarget(TEST_PROVISIONING_DATABASE_NAME, {
-    isConnected: true,
-    dbName: TEST_PROVISIONING_DATABASE_NAME,
-  }));
-  assert.throws(() => assertTestProvisioningTarget(REQUIRED_DATABASE_NAME), /requires MONGO_TEST_DB_NAME/);
-  assert.throws(() => assertTestProvisioningTarget(TEST_PROVISIONING_DATABASE_NAME, {
-    isConnected: true,
-    dbName: REQUIRED_DATABASE_NAME,
-  }), /verified connection/);
-  assert.throws(() => assertTestProvisioningTarget(TEST_PROVISIONING_DATABASE_NAME, {
-    isConnected: false,
-    dbName: TEST_PROVISIONING_DATABASE_NAME,
-  }), /verified connection/);
-});
 
 function withEnvironment(values: Record<string, string | undefined>, run: () => void) {
   const prior = new Map<string, string | undefined>();

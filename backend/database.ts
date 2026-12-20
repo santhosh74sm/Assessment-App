@@ -1,7 +1,4 @@
 import mongoose from 'mongoose';
-import { AuthSessionModel, FirstAdminSetupStateModel, UserModel } from '../database/models.ts';
-import bcrypt from 'bcryptjs';
-import { provisionFirstSuperAdmin } from './services/firstAdminBootstrap.ts';
 
 // Fail fast rather than buffering commands while MongoDB is unavailable.
 mongoose.set('bufferCommands', false);
@@ -315,15 +312,6 @@ async function disconnectSilently(): Promise<void> {
   }
 }
 
-function assertConnectedToTargetDatabase(targetDb = getTargetDatabaseName()): void {
-  const actualName = mongoose.connection.name;
-  if (mongoose.connection.readyState !== 1 || actualName !== targetDb) {
-    throw new DatabaseConfigurationError(
-      `Database provisioning requires an active connection to its configured target.`
-    );
-  }
-}
-
 /** Connect only to the runtime's validated target. Provisioning is deliberately not part of connection. */
 export async function connectMongoDB(): Promise<{ isConnected: boolean; dbName: string }> {
   const targetDb = getTargetDatabaseName();
@@ -362,72 +350,6 @@ export async function connectMongoDB(): Promise<{ isConnected: boolean; dbName: 
     console.warn(`[Database] Connection unavailable (${errorName}${databaseErrorCode(error)}).`);
     await disconnectSilently();
     return { isConnected: false, dbName: 'none' };
-  }
-}
-
-/** Explicit provisioning only: create missing collections and provision critical indexes. */
-export async function ensureCollectionStructures(): Promise<void> {
-  const targetDb = getTargetDatabaseName();
-  assertConnectedToTargetDatabase(targetDb);
-  const db = mongoose.connection.db;
-  if (!db) throw new Error('MongoDB database handle is unavailable for provisioning.');
-
-  const existingCollections = new Set((await db.listCollections().toArray()).map((collection) => collection.name));
-  const requiredCollections = [
-    'users',
-    'schools',
-    'questiongroups',
-    'questions',
-    'publishedtests',
-    'studenttestassignments',
-    'publishhistories',
-    'assessmenttemplates',
-    'authsessions',
-    'firstadminsetupstates',
-  ];
-
-  for (const collectionName of requiredCollections) {
-    if (existingCollections.has(collectionName)) continue;
-    try {
-      await db.createCollection(collectionName);
-      console.log(`[Database Provisioning] Created collection '${collectionName}' in ${targetDb}.`);
-    } catch (error: any) {
-      // Another explicit provisioner may have created it after listCollections.
-      if (error?.code !== 48) throw new Error(`Could not create collection '${collectionName}'.`);
-    }
-  }
-
-  await UserModel.createIndexes();
-  console.log(`[Database Provisioning] User indexes provisioned in ${targetDb}.`);
-  await AuthSessionModel.createIndexes();
-  console.log(`[Database Provisioning] Authentication-session indexes provisioned in ${targetDb}.`);
-  await FirstAdminSetupStateModel.createIndexes();
-  console.log(`[Database Provisioning] Setup-state indexes provisioned in ${targetDb}.`);
-  console.log(`[Database Provisioning] Collection and critical-index provisioning completed for ${targetDb}.`);
-}
-
-/** Explicit provisioning only. Existing administrator accounts and credentials are preserved. */
-export async function ensureInitialSuperAdmin(): Promise<void> {
-  const targetDb = getTargetDatabaseName();
-  assertConnectedToTargetDatabase(targetDb);
-  try {
-    // This helper is invoked only by the explicit provisioning command.
-    const salt = await bcrypt.genSalt(10);
-    const passwordHash = await bcrypt.hash('san', salt);
-    const result = await provisionFirstSuperAdmin({
-      username: 'san',
-      passwordHash,
-      mustChangePassword: true,
-    });
-    if (result.status === 'created') {
-      console.log(`[Database Provisioning] Initial administrator created in ${targetDb}.`);
-    } else {
-      console.log(`[Database Provisioning] Existing users or completed setup found in ${targetDb}; accounts preserved.`);
-    }
-  } catch (error: any) {
-    const errorName = typeof error?.name === 'string' ? error.name : 'UnknownError';
-    console.error(`[Database Provisioning] Administrator provisioning failed (${errorName}) for ${targetDb}; details withheld.`);
-    throw error;
   }
 }
 

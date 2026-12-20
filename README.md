@@ -62,17 +62,19 @@ npm start
 
 `puzzles_assessment_dev` is the only database supported by this application. Set the MongoDB connection URI with `MONGO_URI`; the application forces the URI path and Mongoose database option to `puzzles_assessment_dev`. `MONGODB_URI` is not supported. A legacy `MONGO_DB_NAME` value is accepted only when it exactly matches the required database; a different value stops startup before connecting. Keep connection credentials in the private `.env` file and out of logs.
 
-Normal server startup and background reconnection only connect to the required database. They do not create collections, create indexes, or create the initial administrator. Those operations are explicit and are not run automatically:
+Normal server startup verifies the active MongoDB connection and checks whether a Super Admin account exists (by role) before starting the HTTP server:
+
+- **If a Super Admin exists:** Startup continues normally without prompting or modifying existing accounts.
+- **If no Super Admin exists in local development:** An interactive terminal prompt asks whether to create the initial Super Admin in the connected database. Passwords must be at least 8 characters long (AUTH-03), with hidden input and confirmation. The chosen password is final (no forced password change immediately after initialization).
+- **If no Super Admin exists in production or non-local environments:** Interactive prompts are disabled and startup fails safely.
+- **Explicit index provisioning:** Collections and declared indexes can still be provisioned explicitly with:
 
 ```bash
-# Provisions missing collections, critical indexes, and the initial administrator if absent.
-npm run db:provision
-
 # Provisions declared indexes for all application models.
 npm run db:provision-indexes
 ```
 
-These commands connect to `puzzles_assessment_dev` and can write database structures or, for the full provisioning command, create an initial administrator if one is absent. Run them only when provisioning is intentionally required.
+There is no public HTTP endpoint, browser setup UI, hardcoded default credential, or standalone provisioning script for initial Super Admin creation.
 
 ## Roles and capabilities
 

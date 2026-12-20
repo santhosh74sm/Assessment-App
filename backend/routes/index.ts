@@ -12,7 +12,6 @@ import {
   canonicalizeRequestValue,
   cookieParsingFallback,
   escapeRegExp,
-  firstAdminSetupRateLimiter,
   forgotPasswordRateLimiter,
   formatDoc,
   formatDocs,
@@ -38,7 +37,7 @@ router.use(cookieParsingFallback);
 // ==========================================
 // 1. AUTHENTICATION & PASSWORD MANAGEMENT
 // ==========================================
-router.use(createAuthenticationRouter({ parseJson1MiB, firstAdminSetupRateLimiter, loginRateLimiter, refreshRateLimiter, forgotPasswordRateLimiter, escapeRegExp }));
+router.use(createAuthenticationRouter({ parseJson1MiB, loginRateLimiter, refreshRateLimiter, forgotPasswordRateLimiter, escapeRegExp }));
 
 // ==========================================
 // 2. SUPER ADMIN: SCHOOL WORKSPACE MANAGEMENT

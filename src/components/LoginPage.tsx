@@ -1,11 +1,11 @@
 import type { Dispatch, FormEvent, SetStateAction } from 'react';
-import { AlertCircle, ArrowRight, CheckCircle2, Lock, Monitor, Moon, Shield, Sun, User } from 'lucide-react';
+import { AlertCircle, ArrowRight, CheckCircle2, Lock, Monitor, Moon, Sun, User } from 'lucide-react';
 import './LoginPage.css';
 
 type Props = {
-  setupMode: boolean; showForgotPassword: boolean; theme: string; setTheme: (theme: 'light' | 'dark' | 'system') => void;
+  showForgotPassword: boolean; theme: string; setTheme: (theme: 'light' | 'dark' | 'system') => void;
   error: string | null; forgotError: string | null; forgotMessage: string | null; loading: boolean;
-  checkingSetup: boolean; forgotLoading: boolean; username: string; setUsername: Dispatch<SetStateAction<string>>;
+  forgotLoading: boolean; username: string; setUsername: Dispatch<SetStateAction<string>>;
   password: string; setPassword: Dispatch<SetStateAction<string>>; showPassword: boolean;
   setShowPassword: Dispatch<SetStateAction<boolean>>; forgotUsername: string; setForgotUsername: Dispatch<SetStateAction<string>>;
   loginFormKey: number; onLogin: (e: FormEvent) => void; onForgot: (e: FormEvent) => void;
@@ -37,7 +37,7 @@ function PuzzleIllustration() {
 }
 
 export function LoginPage(p: Props) {
-  const { setupMode, showForgotPassword, theme } = p;
+  const { showForgotPassword, theme } = p;
   return <div className="login-page">
     <aside className="login-story" aria-label="About Puzzles">
       <div className="login-brand"><span className="login-mark-wrap"><PuzzleMark/></span><span><strong>Puzzles</strong><small>Assessment App</small></span></div>
@@ -49,14 +49,13 @@ export function LoginPage(p: Props) {
         {([['light', Sun], ['dark', Moon], ['system', Monitor]] as const).map(([value, Icon]) => <button key={value} type="button" onClick={() => p.setTheme(value)} aria-label={`${value} theme`} aria-pressed={theme === value} className={theme === value ? 'is-selected' : ''}><Icon aria-hidden="true" size={16}/><span>{value[0].toUpperCase()+value.slice(1)}</span></button>)}
       </div>
       <div className="login-content">
-        <header className="login-heading"><p className="login-mobile-tagline">Think. Solve. Grow.</p><h1>{setupMode ? 'Set up your school' : showForgotPassword ? 'Let’s get you back in' : 'Welcome back!'}</h1><p>{setupMode ? 'Create the primary administrator account to get started.' : showForgotPassword ? 'Enter your username or Student ID to request a password reset.' : 'Sign in to continue your learning journey.'}</p></header>
-        {setupMode && <div role="status" aria-live="polite" className="login-notice"><Shield aria-hidden="true" size={18}/>First-time setup is active.</div>}
+        <header className="login-heading"><p className="login-mobile-tagline">Think. Solve. Grow.</p><h1>{showForgotPassword ? 'Let’s get you back in' : 'Welcome back!'}</h1><p>{showForgotPassword ? 'Enter your username or Student ID to request a password reset.' : 'Sign in to continue your learning journey.'}</p></header>
         {showForgotPassword ? <section className="login-flow" aria-label="Password recovery">{p.forgotError && <div role="alert" aria-live="assertive" id="recovery-error" className="login-alert"><AlertCircle aria-hidden="true" size={18}/>{p.forgotError}</div>}{p.forgotMessage ? <div className="login-flow"><div role="status" aria-live="polite" className="login-success"><p><CheckCircle2 aria-hidden="true" size={18}/>Request submitted</p><span>{p.forgotMessage}</span></div><button type="button" onClick={p.onBack} className="login-primary">Back to sign in</button></div> : <form onSubmit={p.onForgot} className="login-form"><div className="login-field"><label htmlFor="recovery-username">Username or Student ID</label><div className="login-input-wrap"><User aria-hidden="true" size={18}/><input id="recovery-username" type="text" required autoFocus autoComplete="username" value={p.forgotUsername} onChange={e=>p.setForgotUsername(e.target.value)} aria-invalid={!!p.forgotError} aria-describedby={p.forgotError ? 'recovery-error' : undefined} placeholder="Enter your username or ID"/></div></div><button type="submit" disabled={p.forgotLoading} aria-label={p.forgotLoading ? 'Submitting request' : 'Request password reset'} className="login-primary"><span role="status" aria-live="polite">{p.forgotLoading ? 'Submitting request…' : 'Request password reset'}</span>{!p.forgotLoading && <ArrowRight aria-hidden="true" size={18}/>}</button><button type="button" onClick={p.onBack} className="login-back">Back to sign in</button></form>}</section> : <>
           {p.error && <div id="login-error" role="alert" aria-live="assertive" className="login-alert"><AlertCircle aria-hidden="true" size={18}/>{p.error}</div>}
-          <form key={p.loginFormKey} onSubmit={p.onLogin} className="login-form"><div className="login-field"><label htmlFor="login-username">{setupMode ? 'Admin username' : 'Username or Student ID'}</label><div className="login-input-wrap"><User aria-hidden="true" size={18}/><input id="login-username" type="text" required autoComplete="username" value={p.username} onChange={e=>p.setUsername(e.target.value)} aria-invalid={!!p.error} aria-describedby={p.error ? 'login-error' : undefined} placeholder={setupMode ? 'Choose an admin username' : 'Enter your username or ID'}/></div></div>
-            <div className="login-field"><label htmlFor="login-password">Password</label><div className="login-input-wrap"><Lock aria-hidden="true" size={18}/><input id="login-password" type={p.showPassword ? 'text' : 'password'} required autoComplete={setupMode ? 'new-password' : 'current-password'} value={p.password} onChange={e=>p.setPassword(e.target.value)} aria-invalid={!!p.error} aria-describedby={p.error ? 'login-error' : undefined} placeholder={setupMode ? 'Choose a secure password' : 'Enter your password'}/><button type="button" onClick={()=>p.setShowPassword(v=>!v)} className="login-show" aria-label={p.showPassword ? 'Hide password' : 'Show password'} aria-pressed={p.showPassword}>{p.showPassword ? 'Hide' : 'Show'}</button></div></div>
-            {!setupMode && <button type="button" onClick={p.onRecovery} className="login-recovery">Forgot password?</button>}
-            <button type="submit" disabled={p.loading || p.checkingSetup} aria-label={p.loading ? 'Signing in' : setupMode ? 'Create administrator account' : 'Sign in'} className="login-primary"><span role="status" aria-live="polite">{p.loading ? 'Signing in…' : setupMode ? 'Create administrator account' : 'Sign in'}</span>{!p.loading && <ArrowRight aria-hidden="true" size={18}/>}</button>
+          <form key={p.loginFormKey} onSubmit={p.onLogin} className="login-form"><div className="login-field"><label htmlFor="login-username">Username or Student ID</label><div className="login-input-wrap"><User aria-hidden="true" size={18}/><input id="login-username" type="text" required autoComplete="username" value={p.username} onChange={e=>p.setUsername(e.target.value)} aria-invalid={!!p.error} aria-describedby={p.error ? 'login-error' : undefined} placeholder="Enter your username or ID"/></div></div>
+            <div className="login-field"><label htmlFor="login-password">Password</label><div className="login-input-wrap"><Lock aria-hidden="true" size={18}/><input id="login-password" type={p.showPassword ? 'text' : 'password'} required autoComplete="current-password" value={p.password} onChange={e=>p.setPassword(e.target.value)} aria-invalid={!!p.error} aria-describedby={p.error ? 'login-error' : undefined} placeholder="Enter your password"/><button type="button" onClick={()=>p.setShowPassword(v=>!v)} className="login-show" aria-label={p.showPassword ? 'Hide password' : 'Show password'} aria-pressed={p.showPassword}>{p.showPassword ? 'Hide' : 'Show'}</button></div></div>
+            <button type="button" onClick={p.onRecovery} className="login-recovery">Forgot password?</button>
+            <button type="submit" disabled={p.loading} aria-label={p.loading ? 'Signing in' : 'Sign in'} className="login-primary"><span role="status" aria-live="polite">{p.loading ? 'Signing in…' : 'Sign in'}</span>{!p.loading && <ArrowRight aria-hidden="true" size={18}/>}</button>
           </form></>}
         <p className="login-help">Students and administrators use the sign-in details provided by their school.</p>
       </div>

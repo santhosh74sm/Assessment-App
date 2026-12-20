@@ -127,7 +127,7 @@ export function createAssessmentTemplateRouter({
         shuffleQuestions: Boolean(shuffleQuestions),
         randomCount,
         targets: cleanTargets,
-        createdBy: req.user?.username || 'san',
+        createdBy: req.user?.username,
       });
 
       return res.status(201).json({

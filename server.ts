@@ -7,11 +7,12 @@ import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
 import {
+  closeMongoDB,
   connectMongoDB,
   registerConnectionListeners,
-  startBackgroundMongoReconnect,
   stopBackgroundMongoReconnect,
 } from './backend/database.ts';
+import { runLocalSuperAdminStartup } from './backend/services/localSuperAdminInit.ts';
 import { createHealthRouter } from './backend/routes/health.ts';
 import { getJwtSecret, parseCookies } from './backend/middleware/auth.ts';
 import { createRateLimiter } from './backend/middleware/rateLimiter.ts';
@@ -95,6 +96,26 @@ async function startServer() {
   // SEC-05: JWT_SECRET validation at startup. In production, fails immediately if missing or < 32 chars.
   getJwtSecret();
 
+  // Register database connection lifecycle listeners
+  registerConnectionListeners();
+
+  // Connect to the configured database and verify/initialize Super Admin before starting
+  // Vite or the HTTP server. Never treat a connection or query failure as "not found".
+  const dbInfo = await connectMongoDB();
+  if (!dbInfo.isConnected) {
+    console.error('Error: Database connection failed. Startup aborted.');
+    await closeMongoDB();
+    process.exitCode = 1;
+    return;
+  }
+
+  const initResult = await runLocalSuperAdminStartup();
+  if (initResult.status !== 'exists' && initResult.status !== 'created') {
+    await closeMongoDB();
+    process.exitCode = initResult.exitCode;
+    return;
+  }
+
   // SEC-MED-05 & SEC-05: HTTP Security Headers Middleware & Hardened CSP
   app.use((req, res, next) => {
     const nonce = crypto.randomBytes(16).toString('base64');
@@ -171,6 +192,7 @@ async function startServer() {
   const hasDist = fs.existsSync(path.resolve(distPath, 'index.html'));
   const isProduction = Boolean(hasDist && process.env.NODE_ENV === 'production' && process.env.npm_lifecycle_event !== 'dev');
 
+  let viteServer: Awaited<ReturnType<typeof createViteServer>> | null = null;
   if (isProduction && hasDist) {
     console.log(`[System] Running in production mode, serving built SPA from: ${distPath}`);
     app.use(express.static(distPath));
@@ -189,6 +211,7 @@ async function startServer() {
         cspNonce: '__VITE_CSP_NONCE__',
       },
     });
+    viteServer = vite;
     app.use(vite.middlewares);
 
     app.get('*', async (req, res, next) => {
@@ -232,32 +255,47 @@ async function startServer() {
 
   let activeServer: any = null;
 
-  function startListening(port: number, fallback?: number) {
-    const serverInstance = app.listen(port, HOST, () => {
-      console.log(`[System] Server listening on ${HOST}:${port} (mode: ${isProduction ? 'production' : 'development'})`);
+  function startListening(port: number, fallback?: number): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const serverInstance = app.listen(port, HOST);
+      const onError = (err: NodeJS.ErrnoException) => {
+        serverInstance.removeListener('listening', onListening);
+        if (err.code === 'EADDRINUSE' && fallback && fallback !== port) {
+          console.warn(`[System] Port ${port} is in use (EADDRINUSE), attempting fallback to port ${fallback}...`);
+          startListening(fallback).then(resolve, reject);
+        } else {
+          reject(err);
+        }
+      };
+      const onListening = () => {
+        serverInstance.removeListener('error', onError);
+        activeServer = serverInstance;
+        console.log(`[System] Server listening on ${HOST}:${port} (mode: ${isProduction ? 'production' : 'development'})`);
+        resolve();
+      };
+      serverInstance.once('error', onError);
+      serverInstance.once('listening', onListening);
     });
-
-    serverInstance.on('error', (err: any) => {
-      if (err.code === 'EADDRINUSE' && fallback && fallback !== port) {
-        console.warn(`[System] Port ${port} is in use (EADDRINUSE), attempting fallback to port ${fallback}...`);
-        startListening(fallback);
-      } else {
-        console.error(`[System] Server listen error on port ${port}:`, err.message);
-      }
-    });
-
-    activeServer = serverInstance;
-    return serverInstance;
   }
 
+  let shuttingDown = false;
   const cleanShutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     stopBackgroundMongoReconnect();
+    const finishShutdown = async () => {
+      if (viteServer) {
+        await viteServer.close().catch(() => undefined);
+      }
+      await closeMongoDB();
+      process.exit(0);
+    };
     if (activeServer) {
       activeServer.close(() => {
-        process.exit(0);
+        void finishShutdown();
       });
     } else {
-      process.exit(0);
+      void finishShutdown();
     }
   };
   process.on('SIGTERM', cleanShutdown);
@@ -267,25 +305,22 @@ async function startServer() {
     console.warn(JSON.stringify({ timestamp: new Date().toISOString(), event: 'unhandledRejection', errorType: reason instanceof Error ? 'Error' : typeof reason }));
   });
 
-  // Register database connection lifecycle listeners
-  registerConnectionListeners();
-
-  // Establish a connection only; collection, index, and administrator provisioning
-  // is available separately and is never run by normal startup or reconnection.
-  console.log('[System] Initializing MongoDB database connection...');
-  const dbInfo = await connectMongoDB();
-  if (dbInfo.isConnected) {
-    console.log(`[System] MongoDB connection verified for ${dbInfo.dbName}.`);
-  } else {
-    console.warn('[System] MongoDB unavailable or MONGO_URI is unset. Database-dependent endpoints will return 503 until the permitted database is reachable.');
-    startBackgroundMongoReconnect(15000);
+  try {
+    await startListening(targetPort, fallbackPort);
+    console.log('Application started successfully.');
+  } catch (err: any) {
+    console.error(`[System] Server listen error:`, err?.message || err);
+    if (viteServer) {
+      await viteServer.close().catch(() => undefined);
+    }
+    await closeMongoDB();
+    process.exitCode = 1;
   }
-
-  startListening(targetPort, fallbackPort);
 }
 
-startServer().catch((err) => {
+startServer().catch(async (err) => {
   console.error('[System] Failed to start server:', err?.message || err);
+  await closeMongoDB();
   process.exit(1);
 });
 
