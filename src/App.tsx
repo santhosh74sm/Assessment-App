@@ -12,9 +12,6 @@ import { LoginPage } from './components/LoginPage';
 const SuperAdminDashboard = lazy(() =>
   import('./components/SuperAdminDashboard.tsx').then((m) => ({ default: m.SuperAdminDashboard }))
 );
-const SchoolAdminDashboard = lazy(() =>
-  import('./components/SchoolAdminDashboard.tsx').then((m) => ({ default: m.SchoolAdminDashboard }))
-);
 const StudentPortal = lazy(() =>
   import('./components/StudentPortal.tsx').then((m) => ({ default: m.StudentPortal }))
 );
@@ -154,17 +151,17 @@ export default function App() {
 
 import { getCsrfToken, setCsrfToken } from './utils/csrf.ts';
 import { authClient, isLogoutPending, getLogoutPendingStage, setLogoutPendingStage, clearLogoutPending, setAuthenticatedSession } from './auth/authClient.ts';
-import type { AuthenticatedUser, ApiErrorResponse } from './types.ts';
+import type { ValidatedAuthenticatedUser, ApiErrorResponse } from './types.ts';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function isAuthenticatedUser(value: unknown): value is AuthenticatedUser {
+function isAuthenticatedUser(value: unknown): value is ValidatedAuthenticatedUser {
   return isRecord(value) &&
-    typeof value.id === 'string' &&
+    typeof value.id === 'string' && value.id.trim().length > 0 &&
     typeof value.username === 'string' &&
-    (value.role === 'super_admin' || value.role === 'school_admin' || value.role === 'student') &&
+    (value.role === 'super_admin' || value.role === 'student') &&
     typeof value.mustChangePassword === 'boolean';
 }
 
@@ -173,7 +170,7 @@ function AppContent() {
   const [currentPath, setCurrentPath] = useState(() => window.location.pathname);
   // SEC-05: In-memory token only (never persisted to localStorage)
   const [token, setToken] = useState<string | null>(null);
-  const [currentUser, setCurrentUser] = useState<AuthenticatedUser | null>(null);
+  const [currentUser, setCurrentUser] = useState<ValidatedAuthenticatedUser | null>(null);
   const [isSessionChecking, setIsSessionChecking] = useState(true);
   const [logoutPending, setLogoutPending] = useState(() => isLogoutPending());
   const logoutBusyRef = useRef(false);
@@ -485,9 +482,6 @@ function AppContent() {
             <SuperAdminDashboard token={token || ''} currentUser={currentUser} onLogout={handleLogout} />
           )}
 
-          {currentUser.role === 'school_admin' && (
-            <SchoolAdminDashboard user={currentUser} onLogout={handleLogout} />
-          )}
 
           {currentUser.role === 'student' && (
             <StudentPortal token={token || ''} user={currentUser} onLogout={handleLogout} />

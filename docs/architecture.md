@@ -30,7 +30,7 @@ The API is implemented as HTTP routes and is not tied in its route definitions t
 
 - `index.html` is the Vite HTML entry and loads `src/main.tsx`.
 - `src/main.tsx` mounts the React app; `src/App.tsx` manages the application shell, session flow, and role-based portal selection.
-- `src/components/` contains the Super Admin and School Admin dashboards, Student portal, publishing and question-bank interfaces, previews, reports, and shared interface components.
+- `src/components/` contains the Super Admin dashboard, Student portal, publishing and question-bank interfaces, previews, reports, and shared interface components.
 - `src/context/` contains React context, and `src/utils/` contains frontend utilities.
 - The browser UI calls the backend API using `/api` paths.
 

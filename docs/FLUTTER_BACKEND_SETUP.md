@@ -67,7 +67,7 @@ The initial Super Admin credentials are:
 - **Username**: `san`
 - **Initial Password**: `san`
 - **First Login**: Mandatory password change is strictly enabled on first login.
-- Subsequent logins utilize the updated password. Additional Super Admins, School Admins, and Student accounts can then be generated via the UI.
+- Subsequent logins utilize the updated password. Additional Super Admin and Student accounts can then be generated via the UI.
 
 ---
 

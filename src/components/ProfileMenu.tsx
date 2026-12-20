@@ -8,7 +8,6 @@ import {
   ChevronDown, 
   Check, 
   ShieldCheck, 
-  School, 
   GraduationCap, 
   AlertTriangle 
 } from 'lucide-react';
@@ -128,7 +127,7 @@ export function ProfileMenu({
   };
 
   const role = user?.role || 'super_admin';
-  const displayName = user?.studentName || user?.name || user?.username || (role === 'super_admin' ? 'Super Admin' : 'Admin');
+  const displayName = user?.studentName || user?.name || user?.username || (role === 'super_admin' ? 'Super Admin' : 'Student');
 
   const getRoleBadge = () => {
     if (role === 'super_admin') {
@@ -136,14 +135,6 @@ export function ProfileMenu({
         <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-700 dark:text-indigo-400 font-mono">
           <ShieldCheck className="w-3 h-3 text-indigo-600 dark:text-indigo-400 shrink-0" />
           Super Admin
-        </span>
-      );
-    }
-    if (role === 'school_admin') {
-      return (
-        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 font-mono">
-          <School className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
-          School Admin
         </span>
       );
     }

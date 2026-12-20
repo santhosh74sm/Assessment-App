@@ -7,7 +7,6 @@ import {
   ShieldCheck,
   Search,
   CheckCircle,
-  Key,
   GraduationCap,
   Edit,
   Trash2,
@@ -39,14 +38,7 @@ interface StudentRecord {
   mustChangePassword?: boolean;
   createdAt?: string;
 }
-interface AdminRecord extends StudentRecord { username: string; name?: string }
 interface CreateAccountResult {
-  username?: string;
-  initialPassword?: string;
-  temporaryPassword?: string;
-  studentId?: string;
-  uniqueStudentId?: string;
-  schoolName?: string;
   student?: Pick<StudentRecord, 'studentName' | 'className' | 'section'>;
   credentials?: { username?: string; initialPassword?: string };
 }
@@ -99,7 +91,6 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
   const [isSubmittingStudent, setIsSubmittingStudent] = useState(false);
 
   // Results & alerts
-  const [createdAdminResult, setCreatedAdminResult] = useState<CreateAccountResult | null>(null);
   const [createdStudentResult, setCreatedStudentResult] = useState<CreateAccountResult | null>(null);
   const [feedbackMessage, setFeedbackMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
@@ -110,28 +101,22 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
   const [studentTotal, setStudentTotal] = useState(0);
   const [rosterClasses, setRosterClasses] = useState<string[]>([]);
   const [rosterSections, setRosterSections] = useState<string[]>([]);
-  const [adminsList, setAdminsList] = useState<AdminRecord[]>([]);
   const [studentSearch, setStudentSearch] = useState('');
   const [classFilter, setClassFilter] = useState('');
   const [sectionFilter, setSectionFilter] = useState('');
   const [studentStatus, setStudentStatus] = useState<SchoolListStatus>('loading');
-  const [adminStatus, setAdminStatus] = useState<SchoolListStatus>('loading');
   const studentRequest = useRef<AbortController | null>(null);
-  const adminRequest = useRef<AbortController | null>(null);
   const selectedSchoolRef = useRef(activeSchoolId);
 
   const selectSchool = (schoolId: string) => {
     if (selectedSchoolRef.current === schoolId) return;
     selectedSchoolRef.current = schoolId;
     studentRequest.current?.abort();
-    adminRequest.current?.abort();
     setStudentsList([]);
     setStudentTotal(0);
-    setAdminsList([]);
     setRosterClasses([]);
     setRosterSections([]);
     setStudentStatus('loading');
-    setAdminStatus('loading');
     setStudentPage(1);
     setClassFilter('');
     setSectionFilter('');
@@ -152,10 +137,6 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
   const [deletingStudent, setDeletingStudent] = useState<StudentRecord | null>(null);
   const [isSubmittingDelete, setIsSubmittingDelete] = useState(false);
 
-  // School Admin Delete confirmation state
-  const [deletingAdmin, setDeletingAdmin] = useState<AdminRecord | null>(null);
-  const [isSubmittingDeleteAdmin, setIsSubmittingDeleteAdmin] = useState(false);
-
   // School Workspace Delete confirmation state
   const [deletingSchool, setDeletingSchool] = useState<SchoolRecord | null>(null);
   const [isSubmittingDeleteSchool, setIsSubmittingDeleteSchool] = useState(false);
@@ -164,7 +145,7 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
   const [viewingReportStudent, setViewingReportStudent] = useState<StudentRecord | null>(null);
 
   // Super Admin Reset Password modal state
-  const [resettingUser, setResettingUser] = useState<AdminRecord | StudentRecord | null>(null);
+  const [resettingUser, setResettingUser] = useState<StudentRecord | null>(null);
   const [generatedTempPassword, setGeneratedTempPassword] = useState<string | null>(null);
   const [isGeneratingPassword, setIsGeneratingPassword] = useState(false);
   const [copiedTempPassword, setCopiedTempPassword] = useState(false);
@@ -199,29 +180,16 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
     }, setStudentStatus);
   };
 
-  const loadSchoolAdmins = (schoolId: string) => {
-    if (!schoolId || schoolId !== selectedSchoolRef.current) return;
-    return loadSchoolList(adminRequest, `/api/schools/${schoolId}/admins`, getHeaders(), (body) => {
-      if (!Array.isArray(body)) throw new Error('Invalid school admin list');
-      setAdminsList(body);
-    }, setAdminStatus);
-  };
-
   const loadSchoolDetails = async (schoolId: string) => {
     if (!schoolId || schoolId !== selectedSchoolRef.current) return;
     setStudentPage(1);
-    await Promise.all([loadSchoolStudents(schoolId, 1), loadSchoolAdmins(schoolId)]);
+    await loadSchoolStudents(schoolId, 1);
   };
 
   useEffect(() => {
     loadSchoolStudents(activeSchoolId, studentPage);
     return () => studentRequest.current?.abort();
   }, [activeSchoolId, studentPage, studentSearch, classFilter, sectionFilter, token]);
-
-  useEffect(() => {
-    loadSchoolAdmins(activeSchoolId);
-    return () => adminRequest.current?.abort();
-  }, [activeSchoolId, token]);
 
   const handleCreateSchool = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -250,23 +218,6 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
       setFeedbackMessage({ type: 'error', text: getErrorMessage(e, 'Unable to add school. Please try again.') });
     } finally {
       setIsSubmittingSchool(false);
-    }
-  };
-
-  const handleCreateSchoolAdmin = async (schoolId: string) => {
-    try {
-      const res = await authenticatedFetch(`/api/schools/${schoolId}/admins`, {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: getHeaders(),
-      });
-      const data = await res.json();
-      if (res.ok) {
-        setCreatedAdminResult(data);
-        loadSchoolDetails(schoolId);
-      }
-    } catch (e) {
-      console.error(e);
     }
   };
 
@@ -401,32 +352,6 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
     }
   };
 
-  const handleConfirmDeleteAdmin = async () => {
-    if (!deletingAdmin || !activeSchoolId) return;
-    setIsSubmittingDeleteAdmin(true);
-    setFeedbackMessage(null);
-    try {
-      const adminId = deletingAdmin.id || deletingAdmin.username;
-      const res = await authenticatedFetch(`/api/schools/${activeSchoolId}/admins/${adminId}`, {
-        method: 'DELETE',
-        credentials: 'same-origin',
-        headers: getHeaders(),
-      });
-      const data = await res.json();
-      if (res.ok) {
-        setFeedbackMessage({ type: 'success', text: data.message || `School admin deleted successfully.` });
-        setDeletingAdmin(null);
-        await loadSchoolDetails(activeSchoolId);
-      } else {
-        setFeedbackMessage({ type: 'error', text: data.error || 'Unable to delete school admin. Please try again.' });
-      }
-    } catch (err: unknown) {
-      setFeedbackMessage({ type: 'error', text: getErrorMessage(err, 'Unable to delete school admin. Please try again.') });
-    } finally {
-      setIsSubmittingDeleteAdmin(false);
-    }
-  };
-
   const handleConfirmDeleteSchool = async () => {
     if (!deletingSchool) return;
     setIsSubmittingDeleteSchool(true);
@@ -461,7 +386,7 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
     }
   };
 
-  const handleOpenResetPassword = async (userObj: AdminRecord | StudentRecord) => {
+  const handleOpenResetPassword = async (userObj: StudentRecord) => {
     setResettingUser(userObj);
     setGeneratedTempPassword(null);
     setResetPasswordError(null);
@@ -590,7 +515,7 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
       <div>
         <h2 className="text-xl sm:text-2xl font-semibold tracking-tight text-slate-900 dark:text-white">Schools & Students</h2>
         <p className="text-sm text-slate-600 dark:text-slate-400">
-          Add schools, create school admin logins, add students, and view student lists.
+          Add schools, add students, and view student lists.
         </p>
       </div>
 
@@ -608,48 +533,6 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
           <button onClick={() => setFeedbackMessage(null)} className="text-xs underline opacity-80 hover:opacity-100 cursor-pointer">
             Dismiss
           </button>
-        </div>
-      )}
-
-      {/* Admin Credential Banner */}
-      {createdAdminResult && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="p-5 rounded-2xl bg-indigo-50/90 dark:bg-indigo-950/80 border border-indigo-200 dark:border-indigo-500/60 shadow-xs space-y-2"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-mono uppercase text-indigo-700 dark:text-indigo-400 font-bold flex items-center gap-1.5">
-              <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-              School Admin Login Created
-            </span>
-            <button
-              onClick={() => setCreatedAdminResult(null)}
-              className="text-xs text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white cursor-pointer"
-            >
-              &times; Close
-            </button>
-          </div>
-          <p className="text-sm text-slate-700 dark:text-slate-300">
-            School: <strong className="text-slate-900 dark:text-white">{createdAdminResult.schoolName}</strong>
-          </p>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-            <div className="p-3 rounded-xl bg-white dark:bg-slate-900/90 border border-indigo-100 dark:border-slate-800">
-              <span className="text-xs text-slate-500 dark:text-slate-400 block font-mono">Username</span>
-              <span className="text-sm font-bold text-emerald-700 dark:text-emerald-400 font-mono select-all">
-                {createdAdminResult.username}
-              </span>
-            </div>
-            <div className="p-3 rounded-xl bg-white dark:bg-slate-900/90 border border-indigo-100 dark:border-slate-800">
-              <span className="text-xs text-slate-500 dark:text-slate-400 block font-mono">Temporary Password</span>
-              <span className="text-sm font-bold text-amber-700 dark:text-amber-400 font-mono select-all">
-                {createdAdminResult.initialPassword}
-              </span>
-            </div>
-          </div>
-          <p className="text-xs text-slate-600 dark:text-slate-400 italic">
-            * The school admin must choose a new password when they first sign in.
-          </p>
         </div>
       )}
 
@@ -785,15 +668,6 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
                         {sch.createdAt ? new Date(sch.createdAt).toLocaleDateString() : 'Active'}
                       </span>
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <button
-                          type="button"
-                          title="Add School Admin"
-                          onClick={() => handleCreateSchoolAdmin(sch.id)}
-                          className="text-xs px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-indigo-300 dark:border-slate-700/60 font-medium transition-all flex items-center gap-1 cursor-pointer"
-                        >
-                          <Key className="w-3 h-3 text-indigo-600 dark:text-indigo-400" />
-                          <span>+ Admin</span>
-                        </button>
                         <button
                           type="button"
                           title="Delete School"
@@ -936,7 +810,7 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
         </form>
       </div>
 
-      {/* School Detail View: School Admins & Registered Students */}
+      {/* School Detail View: Registered Students */}
       {activeSchool ? (
         <div className="space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
@@ -948,91 +822,9 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
                 </span>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                {adminStatus === 'success' ? adminsList.length : '—'} Admins &bull; {studentStatus === 'success' ? studentsList.length : '—'} Students
+                {studentStatus === 'success' ? studentsList.length : '—'} Students
               </p>
             </div>
-            <button
-              onClick={() => handleCreateSchoolAdmin(activeSchool.id)}
-              className="text-xs px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold transition-all flex items-center gap-1.5 w-fit shadow-xs cursor-pointer"
-            >
-              <Key className="w-3.5 h-3.5 text-white" />
-              + Add School Admin
-            </button>
-          </div>
-
-          {/* School Admins section */}
-          <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3 shadow-xs">
-            <div className="flex items-center justify-between">
-              <h4 className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-                School Admins {adminStatus === 'success' && `(${adminsList.length})`}
-              </h4>
-              <span className="text-xs text-slate-500 dark:text-slate-400">Admin logins for this school</span>
-            </div>
-
-            {adminStatus === 'loading' ? (
-              <p role="status" className="text-xs text-slate-500">Loading school admins...</p>
-            ) : adminStatus === 'error' ? (
-              <div role="alert" className="text-sm text-red-700 dark:text-red-300">
-                Could not load school admins.{' '}
-                <button type="button" className="underline" onClick={() => loadSchoolAdmins(activeSchoolId)}>Retry</button>
-              </div>
-            ) : adminsList.length > 0 ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-                {adminsList.map((adm) => (
-                  <div key={adm.id} className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700/60 text-xs space-y-2 flex flex-col justify-between">
-                    <div>
-                      <div className="flex items-center justify-between">
-                        <span className="font-mono font-bold text-indigo-700 dark:text-indigo-300">{adm.username}</span>
-                        <span className="px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 font-mono text-[10px]">
-                          {adm.passwordResetRequested
-                            ? 'Reset Requested'
-                            : adm.mustChangePassword
-                            ? 'Needs Password Change'
-                            : 'Active'}
-                        </span>
-                      </div>
-                      <p className="text-slate-500 dark:text-slate-400 text-[11px] mt-0.5">
-                        Created: {adm.createdAt ? new Date(adm.createdAt).toLocaleDateString() : 'Recently'}
-                      </p>
-                      {adm.passwordResetRequested && (
-                        <div className="mt-1.5 p-1 rounded-md bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-[10px] text-amber-800 dark:text-amber-300 flex items-center gap-1 font-semibold">
-                          <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-ping shrink-0" />
-                          <span>Password reset requested</span>
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="pt-2 border-t border-slate-200 dark:border-slate-700/50 flex items-center justify-between gap-1.5">
-                      {adm.passwordResetRequested ? (
-                        <button
-                          type="button"
-                          onClick={() => handleOpenResetPassword(adm)}
-                          className="px-2 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 hover:text-amber-900 border border-amber-300 dark:bg-amber-950/80 dark:hover:bg-amber-900 dark:text-amber-300 dark:border-amber-700/70 text-xs font-semibold flex items-center gap-1 transition-all shadow-xs cursor-pointer"
-                          title="Reset Password"
-                        >
-                          <KeyRound className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                          <span>Reset Password</span>
-                        </button>
-                      ) : (
-                        <div />
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => setDeletingAdmin(adm)}
-                        className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-rose-50 text-rose-700 hover:text-rose-800 border border-rose-300 hover:border-rose-400 dark:bg-slate-800 dark:hover:bg-rose-600/30 dark:text-rose-400 dark:border-slate-700 text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer shadow-xs"
-                        title="Delete School Admin"
-                      >
-                        <Trash2 className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
-                        <span className="text-rose-700 dark:text-rose-400 font-semibold">Delete Admin</span>
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <p className="text-xs text-slate-500 italic">No admin logins created yet. Click "+ Add School Admin" above.</p>
-            )}
           </div>
 
           {/* Students Roster Section with Search & Filter */}
@@ -1407,70 +1199,6 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
         </div>
       )}
 
-      {/* Delete School Admin Confirmation Modal */}
-      {deletingAdmin && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="modal-delete-admin-title"
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 dark:bg-black/80 backdrop-blur-sm"
-        >
-          <div className="bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-900/40 rounded-2xl w-full max-w-md shadow-2xl p-6 space-y-4 animate-in fade-in zoom-in-95 duration-150 text-slate-900 dark:text-white">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-rose-50 dark:bg-rose-500/10 text-rose-600 dark:text-rose-400 flex items-center justify-center border border-rose-200 dark:border-rose-500/20 shrink-0">
-                <AlertTriangle className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 id="modal-delete-admin-title" className="text-base font-semibold text-slate-900 dark:text-white">Delete School Admin</h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">Please confirm</p>
-              </div>
-            </div>
-
-            <p className="text-sm text-slate-600 dark:text-slate-300 font-medium">
-              Are you sure you want to delete this school admin?
-            </p>
-
-            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs space-y-1">
-              <div>
-                <span className="text-slate-500 dark:text-slate-400">Admin Username:</span>{' '}
-                <span className="font-mono text-indigo-600 dark:text-indigo-400 font-bold">{deletingAdmin.username}</span>
-              </div>
-              <div>
-                <span className="text-slate-500 dark:text-slate-400">School:</span>{' '}
-                <span className="text-slate-800 dark:text-slate-200">{activeSchool?.name || deletingAdmin.schoolName}</span>
-              </div>
-              <div>
-                <span className="text-slate-500 dark:text-slate-400">Role:</span>{' '}
-                <span className="font-mono text-slate-700 dark:text-slate-300">school_admin</span>
-              </div>
-            </div>
-
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              This admin will no longer be able to log in. Students, tests, and records will not be affected.
-            </p>
-
-            <div className="pt-2 flex items-center justify-end gap-2.5">
-              <button
-                type="button"
-                onClick={() => setDeletingAdmin(null)}
-                disabled={isSubmittingDeleteAdmin}
-                className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmDeleteAdmin}
-                disabled={isSubmittingDeleteAdmin}
-                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-xs font-semibold text-white transition-colors shadow-xs cursor-pointer"
-              >
-                {isSubmittingDeleteAdmin ? 'Deleting...' : 'Yes, Delete School Admin'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Delete School Workspace Confirmation Modal */}
       {deletingSchool && (
         <div
@@ -1502,7 +1230,6 @@ export function SchoolsSection({ token, schools, onRefreshSchools }: SchoolsSect
               </div>
               <ul className="list-disc list-inside text-slate-700 dark:text-slate-300 space-y-1 pl-1 text-[11px] font-mono">
                 <li>School ({deletingSchool.name})</li>
-                <li>All admin accounts for this school</li>
                 <li>All student accounts and logins for this school</li>
                 <li>Unstarted tests for this school</li>
               </ul>

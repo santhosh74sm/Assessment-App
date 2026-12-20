@@ -151,7 +151,7 @@ router.post('/auth/setup-first-admin', firstAdminSetupRateLimiter, parseJson1MiB
   }
 });
 
-// Login (Supports Super Admin, School Admin, Student)
+// Login (Super Admin and Student)
 // SEC-HIGH-04: Rate limiting on login attempts
 // SEC-HIGH-02: Safe regex escaping to prevent ReDoS
 // SEC-INFO-01: Removed /tmp/auth.log credential logging
@@ -187,6 +187,10 @@ router.post('/auth/login', loginRateLimiter, parseJson1MiB, async (req: Request,
     });
 
     if (!user || !user.passwordHash || typeof user.passwordHash !== 'string') {
+      await bcrypt.compare(password, DUMMY_PASSWORD_HASH);
+      return res.status(401).json({ error: 'Username or password is incorrect.' });
+    }
+    if (user.role !== 'super_admin' && user.role !== 'student') {
       await bcrypt.compare(password, DUMMY_PASSWORD_HASH);
       return res.status(401).json({ error: 'Username or password is incorrect.' });
     }
@@ -319,6 +323,10 @@ router.post('/auth/refresh', refreshRateLimiter, parseJson1MiB, async (req: Requ
     if (!user) {
       clearAuthCookies(res);
       return res.status(401).json({ error: 'User account not found.' });
+    }
+    if (user.role !== 'super_admin' && user.role !== 'student') {
+      clearAuthCookies(res);
+      return res.status(401).json({ error: 'Session is no longer supported. Please sign in again.' });
     }
 
     // AUD-HIGH-02: Invalidate refresh if user's tokenVersion changed (password change/reset)

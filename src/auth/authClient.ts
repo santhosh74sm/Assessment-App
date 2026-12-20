@@ -1,7 +1,7 @@
-import type { AuthenticatedUser } from '../types.ts';
+import type { ValidatedAuthenticatedUser } from '../types.ts';
 import { getCsrfToken, setCsrfToken } from '../utils/csrf.ts';
 
-type Authenticated = { status: 'authenticated'; user: AuthenticatedUser; token?: string; csrfToken?: string };
+type Authenticated = { status: 'authenticated'; user: ValidatedAuthenticatedUser; token?: string; csrfToken?: string };
 export type AuthResult = Authenticated | { status: 'anonymous' | 'unavailable' | 'stale' };
 type LockManagerLike = { request<T>(name: string, callback: () => Promise<T>): Promise<T> };
 const LOGOUT_PENDING_KEY = 'puzzles_logout_pending';
@@ -22,11 +22,11 @@ export function isLogoutPending(): boolean {
   return getLogoutPendingStage() !== null;
 }
 
-function isUser(value: unknown): value is AuthenticatedUser {
+function isUser(value: unknown): value is ValidatedAuthenticatedUser {
   if (!value || typeof value !== 'object') return false;
   const user = value as Record<string, unknown>;
-  return typeof user.id === 'string' && typeof user.username === 'string' &&
-    (user.role === 'super_admin' || user.role === 'school_admin' || user.role === 'student') &&
+  return typeof user.id === 'string' && user.id.trim().length > 0 && typeof user.username === 'string' &&
+    (user.role === 'super_admin' || user.role === 'student') &&
     typeof user.mustChangePassword === 'boolean';
 }
 
@@ -79,13 +79,18 @@ export function createAuthClient(options: {
         };
       }
       if (response.status !== 401) return { status: 'unavailable' };
+      const failure: unknown = await response.json().catch(() => null);
+      const rotationUncertain = Boolean(failure && typeof failure === 'object' &&
+        (failure as Record<string, unknown>).error === 'Refresh token has already been used or revoked. Please sign in again.');
       // A different tab may have rotated the cookie. Recheck after its response arrives.
       for (let attempt = 0; attempt < 2; attempt++) {
         const current = await checkMe();
         if (current.status !== 'anonymous') return current;
         if (attempt === 0) await pause(150);
       }
-      return { status: 'anonymous' };
+      if (isLogoutPending()) return { status: 'anonymous' };
+      // A rotation conflict also covers a winning response whose cookie has not arrived yet.
+      return { status: rotationUncertain ? 'unavailable' : 'anonymous' };
     } catch {
       return { status: 'unavailable' };
     }

@@ -292,6 +292,11 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
     res.status(401).json({ error: 'User account not found or has been deactivated.' });
     return;
   }
+  if (currentUser.role !== 'super_admin' && currentUser.role !== 'student') {
+    clearAuthCookies(res);
+    res.status(401).json({ error: 'Session is no longer supported. Please sign in again.' });
+    return;
+  }
 
   if (decoded.role !== currentUser.role) {
     clearAuthCookies(res);
@@ -386,7 +391,7 @@ export function checkSchoolIsolation(req: Request, res: Response, next: NextFunc
     return next();
   }
 
-  // School Admin and Student can only access their assigned school
+  // Students can only access their assigned school
   const requestedSchoolId = req.params.schoolId || req.query.schoolId || req.body.schoolId;
   if (requestedSchoolId && req.user.schoolId && requestedSchoolId !== req.user.schoolId) {
     res.status(403).json({ error: 'Forbidden: Access restricted to your own school workspace' });

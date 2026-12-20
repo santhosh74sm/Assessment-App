@@ -231,10 +231,6 @@ router.get('/reports/students/:studentId', authenticate, async (req: Request, re
       }
     }
 
-    // Finding 2 Fix: Enforce strict school tenant isolation for School Admins
-    if (req.user!.role === 'school_admin' && student.schoolId !== req.user!.schoolId) {
-      return res.status(403).json({ error: 'Access forbidden: You can only view reports for students in your own school' });
-    }
 
     const targetStudentId = student?.uniqueStudentId || studentId;
     const assignments = await StudentTestAssignmentModel.find({
@@ -481,10 +477,6 @@ router.put(
         return res.status(404).json({ error: 'Assessment not found.' });
       }
 
-      // School tenant isolation: school_admin can only score students in their own school
-      if (req.user!.role === 'school_admin' && assignment.schoolId !== req.user!.schoolId) {
-        return res.status(403).json({ error: 'Access forbidden: You can only score assessments in your own school.' });
-      }
 
       const qIdx = assignment.questions.findIndex(
         (q: QuestionAttemptLog) => String(q.questionId || q.id || q._id) === String(questionId)

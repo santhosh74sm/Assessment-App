@@ -174,34 +174,11 @@ router.get('/schools', authenticate, async (req: Request, res: Response, next: e
       );
       return res.json(sorted);
     }
-    // School Admin or Student can only view their own school
+    // Students can only view their own school
     const schools = await SchoolModel.find({ _id: user.schoolId });
     return res.json(formatDocs(schools));
   } catch (err: any) {
     return next(internalHttpError('Failed to fetch schools', 'SCHOOL_LIST_FAILED', err));
-  }
-});
-
-// List Admins for a School
-router.get('/schools/:schoolId/admins', authenticate, requireRole('super_admin'), async (req: Request, res: Response, next: express.NextFunction) => {
-  try {
-    const { schoolId } = req.params;
-    const admins = await UserModel.find({ role: 'school_admin', schoolId }).sort({ createdAt: -1 });
-
-    const formatted = admins.map((u) => ({
-      id: u._id.toString(),
-      username: u.username,
-      role: u.role,
-      schoolId: u.schoolId,
-      schoolName: u.schoolName,
-      mustChangePassword: u.mustChangePassword,
-      passwordResetRequested: Boolean(u.passwordResetRequested),
-      passwordResetRequestedAt: u.passwordResetRequestedAt,
-      createdAt: u.createdAt,
-    }));
-    return res.json(formatted);
-  } catch (err: any) {
-    return next(internalHttpError('Failed to fetch school admins', 'SCHOOL_ADMIN_LIST_FAILED', err));
   }
 });
 
@@ -247,102 +224,6 @@ router.post('/super-admin/reset-password', authenticate, requireRole('super_admi
   }
 });
 
-// Create School Admin (Username = Admin ID, Password = Admin ID)
-router.post('/schools/:schoolId/admins', authenticate, requireRole('super_admin'), async (req: Request, res: Response, next: express.NextFunction) => {
-  try {
-    const { schoolId } = req.params;
-    const school = await SchoolModel.findById(schoolId);
-    if (!school) return res.status(404).json({ error: 'School not found' });
-
-    // Generate unique Admin ID: e.g. ADM-SCH-XXXX
-    let adminId = '';
-    let isUnique = false;
-    while (!isUnique) {
-      const randomSuffix = Math.floor(1000 + Math.random() * 9000);
-      adminId = `ADM-${school.code}-${randomSuffix}`;
-      const exists = await UserModel.findOne({ username: adminId });
-      if (!exists) isUnique = true;
-    }
-
-    // SEC-04: Asynchronous non-blocking password hashing
-    const salt = await bcrypt.genSalt(10);
-    const passwordHash = await bcrypt.hash(adminId, salt);
-
-    const newAdmin = await UserModel.create({
-      username: adminId,
-      role: 'school_admin',
-      passwordHash,
-      mustChangePassword: true,
-      schoolId: school._id.toString(),
-      schoolName: school.name,
-    });
-
-    return res.status(201).json({
-      admin: {
-        id: newAdmin._id.toString(),
-        username: newAdmin.username,
-        role: newAdmin.role,
-        schoolId: newAdmin.schoolId,
-        schoolName: newAdmin.schoolName,
-        mustChangePassword: newAdmin.mustChangePassword,
-        createdAt: newAdmin.createdAt,
-      },
-      credentials: {
-        username: adminId,
-        initialPassword: adminId,
-      },
-    });
-  } catch (err: any) {
-    return next(internalHttpError('Failed to create school admin', 'SCHOOL_ADMIN_CREATE_FAILED', err));
-  }
-});
-
-// Delete School Admin
-router.delete('/schools/:schoolId/admins/:adminId', authenticate, requireRole('super_admin'), async (req: Request, res: Response, next: express.NextFunction) => {
-  try {
-    const { schoolId, adminId } = req.params;
-
-    // Verify school exists
-    const school = await SchoolModel.findById(schoolId);
-    if (!school) {
-      return res.status(404).json({ error: 'School not found' });
-    }
-
-    // Find the target school admin
-    let admin = await UserModel.findById(adminId);
-    if (!admin) {
-      admin = await UserModel.findOne({ username: adminId });
-    }
-
-    if (!admin) {
-      return res.status(404).json({ error: 'School admin not found' });
-    }
-
-    // Verify role is strictly school_admin
-    if (admin.role !== 'school_admin') {
-      return res.status(400).json({ error: 'User is not a school administrator' });
-    }
-
-    // Verify the admin belongs to the target school
-    if (admin.schoolId !== school._id.toString()) {
-      return res.status(400).json({ error: 'School admin does not belong to this school workspace' });
-    }
-
-    const adminUsername = admin.username;
-
-    // Delete ONLY the target school admin user document from MongoDB Atlas
-    await UserModel.findByIdAndDelete(admin._id);
-
-    return res.json({
-      success: true,
-      message: `School Admin '${adminUsername}' deleted successfully from MongoDB Atlas.`,
-      deletedId: admin._id.toString(),
-    });
-  } catch (err: any) {
-    return next(internalHttpError('Failed to delete school admin', 'SCHOOL_ADMIN_DELETE_FAILED', err));
-  }
-});
-
 // Delete School Workspace (Super Admin Only)
 router.delete('/schools/:schoolId', authenticate, requireRole('super_admin'), async (req: Request, res: Response, next: express.NextFunction) => {
   try {
@@ -355,11 +236,9 @@ router.delete('/schools/:schoolId', authenticate, requireRole('super_admin'), as
 
     const schoolIdStr = school._id.toString();
     const schoolName = school.name;
-
     const session = await mongoose.startSession();
     try {
       await session.withTransaction(async () => {
-        await UserModel.deleteMany({ role: 'school_admin', schoolId: schoolIdStr }, { session });
         await UserModel.deleteMany({ role: 'student', schoolId: schoolIdStr }, { session });
 
         const assignmentFilter = {
@@ -400,7 +279,7 @@ router.delete('/schools/:schoolId', authenticate, requireRole('super_admin'), as
 
     return res.json({
       success: true,
-      message: `School Workspace '${schoolName}' and associated admin/student accounts have been deleted. Historical assessment data has been preserved.`,
+      message: `School Workspace '${schoolName}' and associated student accounts have been deleted. Historical assessment data has been preserved.`,
       deletedSchoolId: schoolIdStr,
     });
   } catch (err: any) {
@@ -425,14 +304,6 @@ router.post('/students', authenticate, rejectStudentRole('Students cannot create
 
     if (!studentName || !className || !section || !schoolAdmissionNumber || !schoolId) {
       return res.status(400).json({ error: 'All student fields are required' });
-    }
-
-    // Role check: Only Super Admin or School Admin belonging to the school
-    if (req.user!.role === 'school_admin' && req.user!.schoolId !== schoolId) {
-      return res.status(403).json({ error: 'You cannot add students to another school' });
-    }
-    if (req.user!.role === 'student') {
-      return res.status(403).json({ error: 'Students cannot create candidate profiles' });
     }
 
     const school = await SchoolModel.findById(schoolId);
@@ -551,8 +422,6 @@ router.get('/students', authenticate, async (req: Request, res: Response, next: 
         { uniqueStudentId: selfStudentId },
         { username: selfStudentId },
       ];
-    } else if (req.user!.role === 'school_admin') {
-      query.schoolId = req.user!.schoolId;
     } else if (schoolId) {
       query.schoolId = schoolId;
     }
@@ -603,10 +472,6 @@ router.put('/students/:id', authenticate, rejectStudentRole('Students cannot edi
       return res.status(404).json({ error: 'Student not found' });
     }
 
-    // Enforce school isolation for School Admins
-    if (req.user!.role === 'school_admin' && student.schoolId !== req.user!.schoolId) {
-      return res.status(403).json({ error: 'Forbidden: You cannot modify students from another school' });
-    }
 
     // Validate required fields
     if (!studentName || !className || !section || !schoolAdmissionNumber) {
@@ -699,10 +564,6 @@ router.delete('/students/:id', authenticate, async (req: Request, res: Response,
       return res.status(404).json({ error: 'Student not found' });
     }
 
-    // Enforce school isolation for School Admins
-    if (req.user!.role === 'school_admin' && student.schoolId !== req.user!.schoolId) {
-      return res.status(403).json({ error: 'Forbidden: You cannot delete students from another school' });
-    }
 
     const studentUniqueId = student.uniqueStudentId;
     const studentIdentifiers = [student.uniqueStudentId, student.username, student._id.toString()].filter(Boolean);

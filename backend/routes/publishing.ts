@@ -482,8 +482,8 @@ router.get('/target-classes', authenticate, async (req: Request, res: Response, 
       schoolIdList = allSchools.map((s: any) => s._id.toString());
     }
 
-    // Role-based restrictions if not super_admin
-    if (req.user!.role === 'school_admin' || req.user!.role === 'student') {
+    // Students can only target their own school.
+    if (req.user!.role === 'student') {
       if (req.user!.schoolId) {
         schoolIdList = [req.user!.schoolId];
       }
@@ -537,8 +537,8 @@ router.get('/target-sections', authenticate, async (req: Request, res: Response,
       schoolIdList = allSchools.map((s: any) => s._id.toString());
     }
 
-    // Role-based restrictions if not super_admin
-    if (req.user!.role === 'school_admin' || req.user!.role === 'student') {
+    // Students can only target their own school.
+    if (req.user!.role === 'student') {
       if (req.user!.schoolId) {
         schoolIdList = [req.user!.schoolId];
       }
@@ -612,28 +612,16 @@ router.get('/target-students', authenticate, async (req: Request, res: Response,
       selectedIds?: string;
     };
     let schoolIdList: string[] = [];
-    if (req.user!.role === 'school_admin') {
-      const authenticatedSchoolId = req.user!.schoolId?.trim();
-      if (
-        !authenticatedSchoolId ||
-        !mongoose.Types.ObjectId.isValid(authenticatedSchoolId) ||
-        !(await SchoolModel.exists({ _id: authenticatedSchoolId }))
-      ) {
-        return res.status(403).json({ error: 'Access forbidden: Insufficient permissions' });
-      }
-      schoolIdList = [authenticatedSchoolId];
-    } else {
-      if (schoolIds) {
-        schoolIdList = schoolIds
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean);
-      }
+    if (schoolIds) {
+      schoolIdList = schoolIds
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+    }
 
-      if (schoolIdList.some((s) => s.toUpperCase() === 'ALL' || s.toUpperCase() === 'ALL_SCHOOLS')) {
-        const allSchools = await SchoolModel.find({}, { _id: 1 });
-        schoolIdList = allSchools.map((s: any) => s._id.toString());
-      }
+    if (schoolIdList.some((s) => s.toUpperCase() === 'ALL' || s.toUpperCase() === 'ALL_SCHOOLS')) {
+      const allSchools = await SchoolModel.find({}, { _id: 1 });
+      schoolIdList = allSchools.map((s: any) => s._id.toString());
     }
 
     if (schoolIdList.length === 0) {

@@ -12,7 +12,7 @@ mongoose.set('autoCreate', false);
 export interface IUserDocument extends Document {
   id?: string;
   username: string;
-  role: 'super_admin' | 'school_admin' | 'student';
+  role: 'super_admin' | 'student';
   passwordHash: string;
   mustChangePassword: boolean;
   passwordResetRequested?: boolean;
@@ -32,7 +32,7 @@ export interface IUserDocument extends Document {
 export const UserSchema = new Schema<IUserDocument>(
   {
     username: { type: String, required: true, unique: true, index: true },
-    role: { type: String, required: true, enum: ['super_admin', 'school_admin', 'student'], index: true },
+    role: { type: String, required: true, enum: ['super_admin', 'student'], index: true },
     passwordHash: { type: String, required: true },
     mustChangePassword: { type: Boolean, default: true },
     passwordResetRequested: { type: Boolean, default: false, index: true },

@@ -1,6 +1,6 @@
 # Puzzles Assessment App
 
-A school assessment platform with Super Admin, School Admin, and Student portals. It supports question-bank management, selected or rule-based random assessments, timed student attempts, and assessment history and reports.
+A school assessment platform with Super Admin and Student portals. It supports question-bank management, selected or rule-based random assessments, timed student attempts, and assessment history and reports.
 
 ## Technology stack
 
@@ -76,7 +76,7 @@ These commands connect to `puzzles_assessment_dev` and can write database struct
 
 ## Roles and capabilities
 
-- **Super Admin:** Manage schools and school administrators, question groups and questions, assessment publishing, templates, and reports/history.
+- **Super Admin:** Manage schools and students, question groups and questions, assessment publishing, templates, and reports/history.
 - **School Admin:** Access the school-scoped portal represented by the application.
 - **Student:** View assigned assessments, complete timed attempts, and view personal reports.
 

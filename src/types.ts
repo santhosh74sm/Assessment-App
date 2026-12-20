@@ -23,6 +23,8 @@ export interface AuthenticatedUser {
   token?: string;
 }
 
+export type ValidatedAuthenticatedUser = AuthenticatedUser & { id: string };
+
 export interface StudentAssessmentQuestion extends QuestionAttemptLog {
   pairs?: MatchPair[];
   timeAllowedSeconds?: number | null;
