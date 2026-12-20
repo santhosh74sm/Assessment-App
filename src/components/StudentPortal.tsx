@@ -15,6 +15,7 @@ import confetti from 'canvas-confetti';
 import { getAttemptPosition, saveStudentAnswer, type PendingStudentAnswer } from '../utils/studentAnswerSave.ts';
 import { formatAvailabilityWindow } from '../utils/dateTime.ts';
 import { formatClassLabel } from '../utils/formatClassLabel.ts';
+import { scheduleEligibilityRefresh } from '../utils/studentDashboardEligibility.ts';
 import { getAuthHeaders, getCsrfToken } from '../utils/csrf.ts';
 import type { AuthenticatedUser, StudentAssignmentView } from '../types.ts';
 import type { StudentAnswerValue } from '../../shared/types/index.ts';
@@ -31,6 +32,8 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
     { status: 'loading' | 'error' } | { status: 'success'; tests: StudentAssignmentView[] }
   >({ status: 'loading' });
   const assessmentListRequest = useRef(0);
+  const assessmentListPending = useRef(false);
+  const lastReturnRefreshAt = useRef(0);
   const [activeTest, setActiveTest] = useState<StudentAssignmentView | null>(null);
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
   const [answersMap, setAnswersMap] = useState<Record<string, { answer: StudentAnswerValue; writtenExplanation?: string; timeTaken: number }>>({});
@@ -110,6 +113,8 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
   };
 
   const loadStudentTests = async () => {
+    if (assessmentListPending.current) return;
+    assessmentListPending.current = true;
     const request = ++assessmentListRequest.current;
     setAssessmentList({ status: 'loading' });
     try {
@@ -122,6 +127,8 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
       if (request === assessmentListRequest.current) setAssessmentList({ status: 'success', tests: data });
     } catch {
       if (request === assessmentListRequest.current) setAssessmentList({ status: 'error' });
+    } finally {
+      assessmentListPending.current = false;
     }
   };
 
@@ -142,6 +149,29 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
   useEffect(() => {
     loadStudentTests();
     refreshProfile();
+  }, []);
+
+  useEffect(() => {
+    if (assessmentList.status !== 'success' || activeTest) return;
+    return scheduleEligibilityRefresh(assessmentList.tests, () => {
+      if (!activeTestRef.current && document.visibilityState === 'visible') loadStudentTests();
+    });
+  }, [assessmentList, activeTest]);
+
+  useEffect(() => {
+    const refreshOnReturn = () => {
+      if (document.visibilityState !== 'visible' || activeTestRef.current) return;
+      const now = performance.now();
+      if (now - lastReturnRefreshAt.current < 1000) return;
+      lastReturnRefreshAt.current = now;
+      loadStudentTests();
+    };
+    document.addEventListener('visibilitychange', refreshOnReturn);
+    window.addEventListener('focus', refreshOnReturn);
+    return () => {
+      document.removeEventListener('visibilitychange', refreshOnReturn);
+      window.removeEventListener('focus', refreshOnReturn);
+    };
   }, []);
 
   useEffect(() => {

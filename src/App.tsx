@@ -166,7 +166,6 @@ function isAuthenticatedUser(value: unknown): value is ValidatedAuthenticatedUse
 }
 
 function AppContent() {
-  const { theme, setTheme } = useTheme();
   const [currentPath, setCurrentPath] = useState(() => window.location.pathname);
   // SEC-05: In-memory token only (never persisted to localStorage)
   const [token, setToken] = useState<string | null>(null);
@@ -477,7 +476,7 @@ function AppContent() {
   }
 
   return <LoginPage
-    showForgotPassword={showForgotPassword} theme={theme} setTheme={setTheme}
+    showForgotPassword={showForgotPassword}
     error={error} forgotError={forgotError} forgotMessage={forgotMessage} loading={loading}
     forgotLoading={forgotLoading} username={username} setUsername={setUsername}
     password={password} setPassword={setPassword} showPassword={showPassword} setShowPassword={setShowPassword}

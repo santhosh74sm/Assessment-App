@@ -439,6 +439,7 @@ router.get('/student/tests', authenticate, async (req: Request, res: Response, n
         isUpcoming,
         isExpired,
         isScheduleInvalid: !scheduleState.valid,
+        serverNow: currentTime.toISOString(),
         isPaused,
         canStart,
         canResume,
