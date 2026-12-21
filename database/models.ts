@@ -71,6 +71,16 @@ export const UserSchema = new Schema<IUserDocument>(
   }
 );
 
+export const studentIdCollation = { locale: 'en', strength: 2 } as const;
+UserSchema.index(
+  { role: 1, uniqueStudentId: 1 },
+  {
+    name: 'student_uniqueStudentId_ci',
+    unique: true,
+    partialFilterExpression: { role: 'student', uniqueStudentId: { $type: 'string' } },
+    collation: studentIdCollation,
+  },
+);
 UserSchema.index({ role: 1, schoolId: 1, className: 1, section: 1 });
 UserSchema.index(
   { schoolId: 1, schoolAdmissionNumber: 1 },

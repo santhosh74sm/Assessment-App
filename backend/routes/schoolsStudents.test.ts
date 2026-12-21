@@ -3,7 +3,82 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import type { ClientSession } from 'mongoose';
-import { syncStudentProfileHistory } from './schoolsStudents.ts';
+import crypto from 'node:crypto';
+import { SchoolModel, UserModel, UserSchema } from '../../database/models.ts';
+import { createSchoolsStudentsRouter, syncStudentProfileHistory } from './schoolsStudents.ts';
+
+test('student ID uniqueness spans schools and preserves existing user indexes', () => {
+  const indexes = UserSchema.indexes();
+  const entry = indexes.find(([, options]) => options.name === 'student_uniqueStudentId_ci');
+  assert.ok(entry);
+  assert.deepEqual(Object.entries(entry[0]), [['role', 1], ['uniqueStudentId', 1]]);
+  assert.equal(entry[1].unique, true);
+  assert.deepEqual(entry[1].collation, { locale: 'en', strength: 2 });
+  assert.deepEqual(entry[1].partialFilterExpression, { role: 'student', uniqueStudentId: { $type: 'string' } });
+  assert.ok(indexes.some(([k, o]) => k.uniqueStudentId && !k.role && !o.unique));
+  assert.ok(indexes.some(([k, o]) => k.username && o.unique));
+  assert.ok(indexes.some(([k, o]) => k.schoolId && k.schoolAdmissionNumber && o.unique));
+});
+
+test('registration retries only generated identity collisions within one candidate budget', async t => {
+  const pass = () => {};
+  const router = createSchoolsStudentsRouter({
+    parseJson1MiB: pass, rejectStudentRole: () => pass,
+    parseStudentListPagination: () => ({ page: 1, pageSize: 10, offset: 0 }),
+    escapeRegExp: s => s, formatDoc: (d: any) => d, formatDocs: () => [],
+    generateSecureTemporaryPassword: () => 'temporary-test-value',
+  });
+  const handler = (router as any).stack.find((l: any) => l.route?.path === '/students' && l.route.methods.post).route.stack.at(-1).handle;
+  const body = { schoolId: 'school', className: 'Class 5', section: 'a', studentName: 'Test', schoolAdmissionNumber: '1' };
+  let suffix = 1000;
+  let attempts = 0;
+  const inserts: any[] = [];
+  const occupied = new Set(['STU-5A-1000', 'stu-5a-1001']);
+  const duplicate = (keyPattern: object) => ({ code: 11000, keyPattern });
+  const collisions = [duplicate({ username: 1 }), duplicate({ role: 1, uniqueStudentId: 1 })];
+  const failures: unknown[] = [...collisions];
+  t.mock.method(crypto, 'randomInt', () => suffix++);
+  t.mock.method(SchoolModel, 'findById', async () => ({ _id: 'school', name: 'School' }));
+  t.mock.method(UserModel, 'findOne', (filter: any, _: any, options: any) => {
+    if (filter.schoolAdmissionNumber) return null;
+    attempts++;
+    const id = filter.$or[0].username;
+    assert.deepEqual(filter, { $or: [{ username: id }, { uniqueStudentId: id }] });
+    assert.deepEqual(options.collation, { locale: 'en', strength: 2 });
+    return { lean: async () => occupied.has(id) || occupied.has(id.toLowerCase()) };
+  });
+  t.mock.method(UserModel, 'create', async (doc: any) => {
+    inserts.push(doc);
+    if (failures.length) throw failures.shift();
+    return doc;
+  });
+  const register = async () => {
+    attempts = inserts.length = 0;
+    const res = { status(n: number) { return { json: (data: any) => ({ status: n, data }) }; } };
+    return handler({ body, user: { role: 'super_admin' } }, res, (error: any) => error);
+  };
+  const success = await register();
+  assert.equal(success.status, 201);
+  assert.equal(success.data.credentials.username, 'STU-5A-1004');
+  assert.equal(attempts, 5);
+  assert.equal(inserts.length, 3);
+  assert.ok(inserts.every(d => d.username === d.uniqueStudentId && d.passwordHash === inserts[0].passwordHash));
+  for (const [failure, status] of [
+    [duplicate({ schoolId: 1, schoolAdmissionNumber: 1 }), 400],
+    [duplicate({ other: 1 }), 409],
+    [{ name: 'MongoNetworkError' }, 503],
+  ] as const) {
+    failures.push(failure);
+    assert.equal((await register()).status, status);
+    assert.equal(attempts, 1);
+    assert.equal(inserts.length, 1);
+  }
+  occupied.add('STU-5A-' + suffix);
+  failures.push(...Array(15).fill(collisions[1]));
+  assert.equal((await register()).code, 'STUDENT_ID_GENERATION_FAILED');
+  assert.equal(attempts, 15);
+  assert.equal(inserts.length, 14);
+});
 
 function createProfileHarness(statuses: any[]) {
   const state = {

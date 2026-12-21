@@ -4,7 +4,7 @@ import crypto from 'crypto';
 import mongoose from 'mongoose';
 import { PASSWORD_MIN_LENGTH } from '../../shared/passwordPolicy.ts';
 import { hashPassword } from '../services/passwordService.ts';
-import { UserModel, SchoolModel, StudentTestAssignmentModel, PublishHistoryModel, PublishHistoryStudentsModel } from '../../database/models.ts';
+import { studentIdCollation, UserModel, SchoolModel, StudentTestAssignmentModel, PublishHistoryModel, PublishHistoryStudentsModel } from '../../database/models.ts';
 import { authenticate, requireRole } from '../middleware/auth.ts';
 import { HttpError, internalHttpError } from '../errors/httpError.ts';
 import type { School, User } from '../types.ts';
@@ -333,56 +333,59 @@ router.post('/students', authenticate, rejectStudentRole('Students cannot create
 
     // Unique App Number / Student ID with Bounded Retry Limit
     const MAX_ID_ATTEMPTS = 15;
-    let uniqueStudentId = '';
-    let isUnique = false;
-
+    let initialPassword: string | undefined;
+    let passwordHash: string | undefined;
     for (let attempt = 0; attempt < MAX_ID_ATTEMPTS; attempt++) {
       const randomSuffix = crypto.randomInt(1000, 10000);
-      const candidateId = `STU-${cleanClass}${cleanSection}-${randomSuffix}`;
+      const uniqueStudentId = `STU-${cleanClass}${cleanSection}-${randomSuffix}`;
       const exists = await UserModel.findOne(
-        { $or: [{ username: candidateId }, { uniqueStudentId: candidateId }] },
-        { _id: 1 }
+        { $or: [{ username: uniqueStudentId }, { uniqueStudentId }] },
+        { _id: 1 },
+        { collation: studentIdCollation },
       ).lean();
-      if (!exists) {
-        uniqueStudentId = candidateId;
-        isUnique = true;
-        break;
+      if (exists) continue;
+
+      initialPassword ??= generateSecureTemporaryPassword(PASSWORD_MIN_LENGTH);
+      passwordHash ??= await hashPassword(initialPassword);
+      let newStudent;
+      try {
+        newStudent = await UserModel.create({
+          username: uniqueStudentId,
+          role: 'student',
+          passwordHash,
+          mustChangePassword: true,
+          schoolId: school._id.toString(),
+          schoolName: school.name,
+          studentName: studentName.trim(),
+          className: className.trim(),
+          section: cleanSection,
+          schoolAdmissionNumber: cleanAdmissionNo,
+          uniqueStudentId,
+        });
+      } catch (error: any) {
+        // Retry only a definite duplicate on one of the two generated identity keys.
+        const key = error?.keyPattern;
+        if (error?.code !== 11000 || error.writeConcernError || !key) throw error;
+        const fields = Object.keys(key).length;
+        if ((fields === 1 && key.username === 1) ||
+            (fields === 2 && key.role === 1 && key.uniqueStudentId === 1)) continue;
+        throw error;
       }
+
+      return res.status(201).json({
+        student: formatDoc(newStudent),
+        credentials: {
+          username: uniqueStudentId,
+          initialPassword,
+        },
+      });
     }
 
-    if (!isUnique) {
-      return next(new HttpError({
-        status: 500,
-        code: 'STUDENT_ID_GENERATION_FAILED',
-        message: 'Unable to generate a unique Student ID after multiple attempts. Please try again.',
-      }));
-    }
-
-    // SEC-HIGH-01 & SEC-MED-03: Generate cryptographically secure initial temporary password obeying AUTH-03
-    const initialPassword = generateSecureTemporaryPassword(PASSWORD_MIN_LENGTH);
-    // SEC-04: Asynchronous non-blocking password hashing with AUTH-03 validation
-    const passwordHash = await hashPassword(initialPassword);
-    const newStudent = await UserModel.create({
-      username: uniqueStudentId,
-      role: 'student',
-      passwordHash,
-      mustChangePassword: true,
-      schoolId: school._id.toString(),
-      schoolName: school.name,
-      studentName: studentName.trim(),
-      className: className.trim(),
-      section: cleanSection,
-      schoolAdmissionNumber: cleanAdmissionNo,
-      uniqueStudentId,
-    });
-
-    return res.status(201).json({
-      student: formatDoc(newStudent),
-      credentials: {
-        username: uniqueStudentId,
-        initialPassword,
-      },
-    });
+    return next(new HttpError({
+      status: 500,
+      code: 'STUDENT_ID_GENERATION_FAILED',
+      message: 'Unable to generate a unique Student ID after multiple attempts. Please try again.',
+    }));
   } catch (err: any) {
     if (
       err.code === 11000 &&
