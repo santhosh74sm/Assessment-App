@@ -165,6 +165,33 @@ function isAuthenticatedUser(value: unknown): value is ValidatedAuthenticatedUse
     typeof value.mustChangePassword === 'boolean';
 }
 
+type LoginSession = { status: 'authenticated'; user: ValidatedAuthenticatedUser; token: string; csrfToken: string } |
+  { status: 'anonymous' | 'unavailable' };
+
+async function checkLoginSession(): Promise<LoginSession> {
+  const controller = new AbortController();
+  let rejectDeadline!: (error: Error) => void;
+  const deadline = new Promise<never>((_, reject) => { rejectDeadline = reject; });
+  const timeout = setTimeout(() => {
+    controller.abort();
+    rejectDeadline(new Error('Session check timed out'));
+  }, 3000);
+  try {
+    const response = await Promise.race([deadline,
+      fetch('/api/auth/me', { credentials: 'same-origin', signal: controller.signal })]);
+    if (response.status === 401) return { status: 'anonymous' };
+    if (!response.ok) return { status: 'unavailable' };
+    const data: unknown = await Promise.race([deadline, response.json()]);
+    if (!isAuthenticatedUser(data) || !isRecord(data) ||
+        typeof data.token !== 'string' || typeof data.csrfToken !== 'string') return { status: 'unavailable' };
+    return { status: 'authenticated', user: data, token: data.token, csrfToken: data.csrfToken };
+  } catch {
+    return { status: 'unavailable' };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 function AppContent() {
   const [currentPath, setCurrentPath] = useState(() => window.location.pathname);
   // SEC-05: In-memory token only (never persisted to localStorage)
@@ -196,6 +223,16 @@ function AppContent() {
   const [loginFormKey, setLoginFormKey] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loginAccountMismatch, setLoginAccountMismatch] = useState<string | null>(null);
+  const loginPendingRef = useRef(false);
+  const loginRequestId = useRef(0);
+  const loginCancelRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => {
+    ++loginRequestId.current;
+    loginCancelRef.current?.();
+    loginCancelRef.current = null;
+    loginPendingRef.current = false;
+  }, []);
 
   // Forgot Password state
   const [showForgotPassword, setShowForgotPassword] = useState(false);
@@ -232,19 +269,56 @@ function AppContent() {
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loginPendingRef.current) return;
+    loginPendingRef.current = true;
+    const requestId = ++loginRequestId.current;
     setError(null);
     setLoading(true);
-
+    const controller = new AbortController();
+    let rejectDeadline!: (error: Error) => void;
+    const deadline = new Promise<never>((_, reject) => { rejectDeadline = reject; });
+    const cancel = () => { controller.abort(); rejectDeadline(new Error('Sign-in cancelled')); };
+    loginCancelRef.current = cancel;
+    const timeout = setTimeout(() => { controller.abort(); rejectDeadline(new Error('Sign-in timed out')); }, 15000);
+    let postSent = false;
+    let definiteFailure = false;
+    const intendedUsername = username;
+    let verification: LoginSession | null = null;
+    const acceptSession = (session: Extract<LoginSession, { status: 'authenticated' }>) => {
+      const intended = intendedUsername.trim().toLowerCase();
+      const matching = session.user.username.toLowerCase() === intended ||
+        session.user.uniqueStudentId?.toLowerCase() === intended;
+      setCsrfToken(session.csrfToken);
+      setToken(session.token);
+      setAuthenticatedSession(session.user.id, session.token);
+      setCurrentUser(session.user);
+      setLoginAccountMismatch(matching ? null : session.user.username);
+      try {
+        localStorage.removeItem('puzzles_token');
+        localStorage.removeItem('puzzles_user');
+      } catch (_) {}
+      setUsername('');
+      setPassword('');
+      setShowPassword(false);
+      setError(null);
+      setLoginFormKey((k) => k + 1);
+    };
     try {
-      await authClient.beginTransition();
-      const res = await fetch('/api/auth/login', {
+      const res = await Promise.race([deadline, (async () => {
+        await authClient.beginTransition();
+        if (controller.signal.aborted || requestId !== loginRequestId.current) throw new Error('Sign-in cancelled');
+        postSent = true;
+        return fetch('/api/auth/login', {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password }),
-      });
+        signal: controller.signal,
+        });
+      })()]);
 
-      const responseBody: unknown = await res.json().catch(() => ({}));
+      definiteFailure = res.status === 400 || res.status === 401 || res.status === 403 || res.status === 429;
+      const responseBody: unknown = await Promise.race([deadline, res.json().catch(() => ({}))]);
       const data = isRecord(responseBody) ? responseBody : {};
       if (!res.ok) {
         throw new Error(
@@ -255,24 +329,24 @@ function AppContent() {
         );
       }
 
-      // SEC-05: In-memory session state only
-      if (typeof data.csrfToken === 'string') setCsrfToken(data.csrfToken);
       if (!isAuthenticatedUser(data.user)) throw new Error('Authentication response did not include a valid user profile.');
-      setToken(typeof data.token === 'string' ? data.token : null);
-      setAuthenticatedSession(data.user.id, typeof data.token === 'string' ? data.token : null);
-      setCurrentUser(data.user);
-      try {
-        localStorage.removeItem('puzzles_token');
-        localStorage.removeItem('puzzles_user');
-      } catch (_) {}
-
-      // Reset login form fields completely
-      setUsername('');
-      setPassword('');
-      setShowPassword(false);
-      setError(null);
-      setLoginFormKey((k) => k + 1);
+      if (requestId !== loginRequestId.current) return;
+      verification = await checkLoginSession();
+      if (requestId !== loginRequestId.current) return;
+      if (verification.status !== 'authenticated') throw new Error('Unable to verify the sign-in session. Please try again.');
+      acceptSession(verification);
     } catch (err: unknown) {
+      if (requestId !== loginRequestId.current) return;
+      if (postSent && !definiteFailure) {
+        const session = verification ?? await checkLoginSession();
+        if (requestId !== loginRequestId.current) return;
+        if (session.status === 'authenticated') {
+          acceptSession(session);
+        } else {
+          setError('Unable to confirm sign-in. Check your connection and try again.');
+        }
+        return;
+      }
       const msg = err instanceof Error ? err.message : '';
       if (
         msg.toLowerCase().includes('failed to fetch') ||
@@ -289,7 +363,12 @@ function AppContent() {
         setError(msg || 'Something went wrong. Please try again.');
       }
     } finally {
-      setLoading(false);
+      clearTimeout(timeout);
+      if (loginCancelRef.current === cancel) loginCancelRef.current = null;
+      if (requestId === loginRequestId.current) {
+        loginPendingRef.current = false;
+        setLoading(false);
+      }
     }
   };
 
@@ -387,6 +466,7 @@ function AppContent() {
         setPassword('');
         setShowPassword(false);
         setError(null);
+        setLoginAccountMismatch(null);
         setLoginFormKey((k) => k + 1);
       };
       if (stage === 'student') {
@@ -445,6 +525,16 @@ function AppContent() {
   // Initial session check loading state
   if (isSessionChecking && !currentUser) {
     return <DashboardLoadingFallback />;
+  }
+
+  if (currentUser && loginAccountMismatch) {
+    return <main className="min-h-screen flex items-center justify-center p-6">
+      <div className="w-full max-w-md rounded-3xl border p-8 text-center">
+        <h1 className="text-2xl font-bold">Different account is signed in</h1>
+        <p className="mt-3">This browser is signed in as {loginAccountMismatch}. Sign out before using another account.</p>
+        <button type="button" onClick={() => void handleLogout()} className="mt-6 rounded-xl bg-indigo-600 px-4 py-3 text-white">Sign Out</button>
+      </div>
+    </main>;
   }
 
   // If user is authenticated

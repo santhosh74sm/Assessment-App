@@ -33,6 +33,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
   >({ status: 'loading' });
   const assessmentListRequest = useRef(0);
   const assessmentListPending = useRef(false);
+  const assessmentListCancel = useRef<(() => void) | null>(null);
   const lastReturnRefreshAt = useRef(0);
   const [activeTest, setActiveTest] = useState<StudentAssignmentView | null>(null);
   const [deadlineReached, setDeadlineReached] = useState(false);
@@ -122,19 +123,43 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
     assessmentListPending.current = true;
     const request = ++assessmentListRequest.current;
     setAssessmentList({ status: 'loading' });
+    const controller = new AbortController();
+    let rejectDeadline!: (error: Error) => void;
+    const deadline = new Promise<never>((_, reject) => { rejectDeadline = reject; });
+    const cancel = () => {
+      controller.abort();
+      rejectDeadline(new Error('Assessment list request cancelled'));
+    };
+    assessmentListCancel.current = cancel;
+    const timeout = setTimeout(() => {
+      controller.abort();
+      rejectDeadline(new Error('Assessment list request timed out'));
+    }, 15000);
     try {
-      const res = await authenticatedFetch('/api/student/tests', {
-        headers: getClientHeaders(),
-      });
-      if (!res.ok) throw new Error('Assessment list request failed');
-      const data = await res.json();
+      const data = await Promise.race([deadline, (async () => {
+        const res = await authenticatedFetch('/api/student/tests', {
+          headers: getClientHeaders(),
+          signal: controller.signal,
+        });
+        if (!res.ok) throw new Error('Assessment list request failed');
+        return res.json();
+      })()]);
       if (!Array.isArray(data)) throw new Error('Invalid assessment list response');
       if (request === assessmentListRequest.current) setAssessmentList({ status: 'success', tests: data });
     } catch {
       if (request === assessmentListRequest.current) setAssessmentList({ status: 'error' });
     } finally {
-      assessmentListPending.current = false;
+      clearTimeout(timeout);
+      if (assessmentListCancel.current === cancel) assessmentListCancel.current = null;
+      if (request === assessmentListRequest.current) assessmentListPending.current = false;
     }
+  };
+
+  const cancelAssessmentListRequest = () => {
+    ++assessmentListRequest.current;
+    assessmentListPending.current = false;
+    assessmentListCancel.current?.();
+    assessmentListCancel.current = null;
   };
 
   const refreshProfile = async () => {
@@ -154,6 +179,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
   useEffect(() => {
     loadStudentTests();
     refreshProfile();
+    return cancelAssessmentListRequest;
   }, []);
 
   useEffect(() => {
