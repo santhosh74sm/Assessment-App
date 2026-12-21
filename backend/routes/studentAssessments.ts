@@ -370,11 +370,16 @@ router.get('/student/tests', authenticate, async (req: Request, res: Response, n
     }
 
     const studentId = req.user!.studentId || req.user!.username;
-    const assignments = await StudentTestAssignmentModel.find({ studentId }).sort({ createdAt: -1 });
+    const assignments = await StudentTestAssignmentModel.find({ studentId }, {
+      _id: 1, publishedTestId: 1, publishName: 1, studentName: 1, schoolAdmissionNumber: 1,
+      status: 1, exitType: 1, startTime: 1, endTime: 1,
+      'questions.questionId': 1, 'questions.id': 1, 'questions._id': 1,
+    }).sort({ createdAt: -1 });
 
     const publishedTests = await PublishedTestModel.find({
       _id: { $in: assignments.map((a) => a.publishedTestId) },
-    });
+    }, { _id: 1, publishName: 1, status: 1, isPaused: 1,
+      startDate: 1, startTime: 1, endDate: 1, endTime: 1, startAtUtc: 1, endAtUtc: 1 });
     const pubMap = new Map<string, any>();
     for (const pt of publishedTests) {
       pubMap.set(pt._id.toString(), pt);
@@ -382,13 +387,14 @@ router.get('/student/tests', authenticate, async (req: Request, res: Response, n
 
     const escapedStudentId = escapeRegExp(studentId);
     const hasValidUserId = Boolean(req.user!.userId && mongoose.isValidObjectId(req.user!.userId));
-    const studentUser = (hasValidUserId ? await UserModel.findById(req.user!.userId).lean() : null) ||
+    const studentUser = (hasValidUserId ? await UserModel.findById(req.user!.userId,
+      { studentName: 1, schoolAdmissionNumber: 1 }).lean() : null) ||
       await UserModel.findOne({
         $or: [
           { uniqueStudentId: { $regex: new RegExp(`^${escapedStudentId}$`, 'i') } },
           { username: { $regex: new RegExp(`^${escapedStudentId}$`, 'i') } },
         ],
-      }).lean();
+      }, { studentName: 1, schoolAdmissionNumber: 1 }).lean();
 
     // SEC-CRIT-04: Determine current time from the server clock only.
     const currentTime = getServerAuthoritativeNow();

@@ -167,6 +167,90 @@ test('a roster transfer keeps assigned tests visible and startable without delet
   } finally { restores.reverse().forEach(restore => restore()); }
 });
 
+test('student list projects card data and question IDs while preserving counts and deadline eligibility', async () => {
+  const restores: Array<() => void> = [];
+  const live = new mongoose.Types.ObjectId().toString();
+  const deleted = new mongoose.Types.ObjectId().toString();
+  const now = new Date('2026-12-15T05:29:59.000Z');
+  const deadline = new Date('2026-12-15T05:30:00.000Z');
+  const assignments = [
+    { _id: 'new', publishedTestId: 'pub', status: 'NOT_STARTED', publishName: 'Fallback',
+      questions: [{ questionId: live, content: 'Large content', studentAnswer: 'A' },
+        { questionId: deleted, writtenExplanation: 'Private answer' }] },
+    { _id: 'active', publishedTestId: 'pub', status: 'IN_PROGRESS', exitType: null,
+      questions: [{ questionId: live, options: ['A', 'B'] }] },
+    { _id: 'done', publishedTestId: 'pub', status: 'COMPLETED', exitType: null,
+      questions: [{ questionId: live, earnedPoints: 10 }] },
+  ];
+  const publication = { _id: 'pub', publishName: 'Assessment', status: 'ACTIVE', isPaused: false,
+    startDate: '2026-12-15', startTime: '10:00', endDate: '2026-12-15', endTime: '11:00',
+    startAtUtc: new Date('2026-12-15T04:30:00.000Z'), endAtUtc: deadline,
+    questionsSnapshot: [{ studentAnswer: 'private' }] };
+  const projected = (doc: any, fields: Record<string, number>) => Object.fromEntries(
+    Object.keys(fields).filter(key => !key.startsWith('questions.') && key in doc).map(key => [key, doc[key]]));
+  replace(StudentTestAssignmentModel, 'find', (filter: any, fields: Record<string, number>) => {
+    assert.deepEqual(filter, { studentId: 'student-1' });
+    for (const field of ['_id', 'publishedTestId', 'publishName', 'studentName', 'schoolAdmissionNumber',
+      'status', 'exitType', 'startTime', 'endTime', 'questions.questionId', 'questions.id', 'questions._id']) {
+      assert.equal(fields[field], 1, field);
+    }
+    assert.equal(fields.questions, undefined);
+    const rows = assignments.map(a => ({ ...projected(a, fields),
+      questions: a.questions.map(q => Object.fromEntries(Object.entries(q).filter(([key]) =>
+        fields[`questions.${key}`] === 1))) }));
+    assert.equal(JSON.stringify(rows).includes('Private answer'), false);
+    return query(rows);
+  }, restores);
+  replace(PublishedTestModel, 'find', (filter: any, fields: Record<string, number>) => {
+    assert.deepEqual(filter, { _id: { $in: ['pub', 'pub', 'pub'] } });
+    for (const field of ['_id', 'publishName', 'status', 'isPaused', 'startDate', 'startTime',
+      'endDate', 'endTime', 'startAtUtc', 'endAtUtc']) assert.equal(fields[field], 1, field);
+    assert.equal(fields.questionsSnapshot, undefined);
+    return Promise.resolve([projected(publication, fields)]);
+  }, restores);
+  replace(UserModel, 'findOne', (_filter: unknown, fields: Record<string, number>) => {
+    assert.deepEqual(fields, { studentName: 1, schoolAdmissionNumber: 1 });
+    return query({ studentName: 'Student', schoolAdmissionNumber: '42' });
+  }, restores);
+  const userId = new mongoose.Types.ObjectId().toString();
+  replace(UserModel, 'findById', (id: string, fields: Record<string, number>) => {
+    assert.equal(id, userId);
+    assert.deepEqual(fields, { studentName: 1, schoolAdmissionNumber: 1 });
+    return query({ studentName: 'Student', schoolAdmissionNumber: '42' });
+  }, restores);
+  replace(QuestionModel, 'find', (_filter: unknown, fields: Record<string, number>) => {
+    assert.deepEqual(fields, { _id: 1 });
+    return query([{ _id: live }]);
+  }, restores);
+  const router = createStudentAssessmentsRouter({
+    parseJson1MiB: () => {}, parseJson5MiB: () => {}, answerRateLimiter: () => {},
+    requireStudentRole: () => () => {}, getServerAuthoritativeNow: () => now, escapeRegExp: value => value,
+  });
+  const handler = getHandler(router, '/student/tests', 'get');
+  const list = (includeUserId = false) => handler({ user: { role: 'student', studentId: 'student-1',
+    ...(includeUserId ? { userId } : {}) } },
+    { json: (body: unknown) => body }, (error: unknown) => { throw error; });
+  try {
+    const before = await list();
+    assert.deepEqual(before.map((card: any) => [card.status, card.totalQuestions, card.canStart, card.canResume]),
+      [['NOT_STARTED', 1, true, false], ['IN_PROGRESS', 1, false, true], ['COMPLETED', 1, false, false]]);
+    assert.deepEqual(Object.keys(before[0]).sort(), ['id', '_id', 'assignmentId', 'publishedTestId',
+      'studentName', 'schoolAdmissionNumber', 'publishName', 'status', 'exitType', 'totalQuestions',
+      'startDate', 'startTime', 'endDate', 'endTime', 'isUpcoming', 'isExpired', 'isScheduleInvalid',
+      'serverNow', 'assessmentEndAtUtc', 'isPaused', 'canStart', 'canResume'].sort());
+    assert.equal(before[0].studentName, 'Student');
+    assert.equal(before[0].assessmentEndAtUtc, deadline.toISOString());
+    assert.equal(JSON.stringify(before).includes('studentAnswer'), false);
+    now.setTime(deadline.getTime());
+    const atDeadline = await list();
+    assert.equal(atDeadline[0].canStart, false);
+    assert.equal(atDeadline[1].canResume, false);
+    assert.equal(atDeadline[0].isExpired, true);
+    assert.equal(atDeadline[0].status, 'NOT_STARTED');
+    assert.deepEqual(await list(true), atDeadline);
+  } finally { restores.reverse().forEach(restore => restore()); }
+});
+
 test('Publish History detail preserves API status lists while sourcing them from child documents', async () => {
   const restores: Array<() => void> = [];
   const history = {
