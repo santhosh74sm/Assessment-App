@@ -387,6 +387,7 @@ test('selected and random republish preserve ordered rankings through start, res
           withTransaction: (run: () => unknown) => run(), endSession() {},
         }), h.restore);
         install(PublishedTestModel, 'findById', async () => ({ startDate: 'Today', endDate: 'Open' }), h.restore);
+        install(PublishedTestModel, 'updateOne', async () => ({ matchedCount: 1 }), h.restore);
         // Only the ID is available in the live bank. Type and keys must come from the snapshot.
         install(QuestionModel, 'find', () => ({ lean: async () => [{ _id: q.questionId }] }), h.restore);
         install(StudentTestAssignmentModel, 'findById', async () => row, h.restore);

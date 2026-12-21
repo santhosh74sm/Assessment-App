@@ -1432,6 +1432,7 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response, next
     };
     pubTest.targets = targetsRecord;
     Object.assign(pubTest, schedule);
+    pubTest.deadlineProcessedAt = null;
     pubTest.questionIds = selectedQuestionIds || [];
     pubTest.questionsSnapshot = eligibleQuestionsSnapshot;
     pubTest.randomCount = randomCount ? Number(randomCount) : undefined;

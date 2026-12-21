@@ -56,8 +56,8 @@ export function evaluateAssessmentSchedule(schedule: AssessmentScheduleLike, now
   const startAt = bounds.start.state === 'bounded' ? bounds.start.instant : null;
   const endAt = bounds.end.state === 'bounded' ? bounds.end.instant : null;
   const isUpcoming = valid && startAt !== null && isScheduledForFuture(now, startAt);
-  const isExpired = valid && endAt !== null && isAssessmentExpired(now, endAt, 0);
-  const expiredForActions = valid && endAt !== null && isAssessmentExpired(now, endAt, 1);
+  const isExpired = valid && endAt !== null && isAssessmentExpired(now, endAt);
+  const expiredForActions = isExpired;
   const canStart = valid && !isUpcoming && !expiredForActions;
   const canContinue = valid && !expiredForActions;
   return { valid, bounds, startAt, endAt, isUpcoming, isExpired, expiredForActions, canStart, canContinue };

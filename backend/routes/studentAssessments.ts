@@ -24,7 +24,7 @@ import {
 } from '../middleware/auth.ts';
 import { AuthSessionStoreUnavailableError, revokeAuthSession } from '../services/authSessions.ts';
 import { internalHttpError } from '../errors/httpError.ts';
-import { hasAutomaticallyScorableAnswer } from '../services/questionScoring.ts';
+import { aggregateAssessmentScore, hasAutomaticallyScorableAnswer } from '../services/questionScoring.ts';
 import { evaluateQuestionCorrectness } from './questions.ts';
 import { serializeStudentQuestion } from '../services/studentQuestionSerializer.ts';
 import { to12Hour } from '../../shared/date-time/format.ts';
@@ -61,6 +61,8 @@ export interface AssignmentHistoryFinalizationDependencies {
   historyModel: any;
   findStudentStatus: (identity: PublishHistoryStudentIdentity, session?: ClientSession) => Promise<any>;
   updateStudentStatus: (identity: PublishHistoryStudentIdentity, updates: PublishHistoryStudentStatusUpdate, session?: ClientSession) => Promise<unknown>;
+  findPublication?: (publishId: string, session: ClientSession) => Promise<any>;
+  markPublicationForDeadline?: (publishId: string, session: ClientSession) => Promise<{ matchedCount?: number }>;
 }
 
 export class AssessmentStatusConflictError extends Error {
@@ -76,6 +78,9 @@ const defaultFinalizationDependencies: AssignmentHistoryFinalizationDependencies
   historyModel: PublishHistoryModel,
   findStudentStatus,
   updateStudentStatus,
+  findPublication: (publishId, session) => PublishedTestModel.findById(publishId).session(session),
+  markPublicationForDeadline: (publishId, session) => PublishedTestModel.updateOne(
+    { _id: publishId }, { $set: { deadlineProcessedAt: null } }, { session }),
 };
 
 async function withAssignmentHistoryTransaction<T>(
@@ -142,6 +147,9 @@ export async function startAssignmentWithStudentStatus(
     );
     if (!startedAssignment) return null;
     await dependencies.updateStudentStatus(studentIdentity, { status: 'IN_PROGRESS', exitType: null }, session);
+    if (dependencies.markPublicationForDeadline) {
+      assertHistoryMatched(await dependencies.markPublicationForDeadline(startedAssignment.publishedTestId, session));
+    }
     return startedAssignment;
   }, dependencies.startSession);
 }
@@ -172,6 +180,11 @@ export async function markAssignmentIncomplete(
     if (assignment.status !== 'IN_PROGRESS') {
       return { error: 'Assessment is not in progress and cannot be exited or locked.', code: 409 };
     }
+    const publication = await dependencies.findPublication?.(assignment.publishedTestId, session);
+    const schedule = publication ? evaluateAssessmentSchedule(publication, new Date()) : null;
+    if (schedule?.expiredForActions) {
+      return { error: 'Assessment deadline reached. Automatic submission is pending.', code: 409 };
+    }
 
     let earnedTotal = 0;
     let possibleTotal = 0;
@@ -198,7 +211,8 @@ export async function markAssignmentIncomplete(
     const completionHistory = formatCompletionHistory(completedAt);
     const scoreOutOf100 = possibleTotal > 0 ? Math.round((earnedTotal / possibleTotal) * 100) : 0;
     const incompleteAssignment = await dependencies.assignmentModel.findOneAndUpdate(
-      { _id: assignmentId, studentId, status: 'IN_PROGRESS' },
+      { _id: assignmentId, studentId, status: 'IN_PROGRESS',
+        ...(schedule?.endAt ? { $expr: { $lt: ['$$NOW', schedule.endAt] } } : {}) },
       {
         $set: {
           status: 'INCOMPLETE',
@@ -262,6 +276,12 @@ const getQuestionTimeLimitSeconds = (question: any): number | null => {
   const rawLimit = question?.timeAllowedSeconds ?? question?.timeSeconds;
   const limit = Number(rawLimit);
   return Number.isFinite(limit) && limit > 0 ? limit : null;
+};
+
+const deadlineHasPassed = async (assignment: any) => {
+  if (assignment.status !== 'IN_PROGRESS') return false;
+  const publication = await PublishedTestModel.findById(assignment.publishedTestId);
+  return publication ? evaluateAssessmentSchedule(publication, getServerAuthoritativeNow()).expiredForActions : false;
 };
 
 const getQuestionTimerFields = (question: any, startedAt: Date) => {
@@ -399,12 +419,7 @@ router.get('/student/tests', authenticate, async (req: Request, res: Response, n
       const isUpcoming = scheduleState.isUpcoming;
       const isExpired = scheduleState.isExpired;
 
-      // Finding 9 Fix: Clean transition for abandoned/expired in-progress attempts
-      if (a.status === 'IN_PROGRESS' && scheduleState.valid && !scheduleState.canContinue) {
-        await markAssignmentIncomplete(a._id.toString(), a.studentId, 'EXIT', 'Assessment testing window has expired');
-        a.status = 'INCOMPLETE';
-        a.exitType = 'EXIT';
-      }
+      // The backend deadline worker finalizes expired in-progress attempts.
 
       let activeQuestionsCount = (a.questions || []).length;
       if (a.status === 'NOT_STARTED') {
@@ -440,6 +455,7 @@ router.get('/student/tests', authenticate, async (req: Request, res: Response, n
         isExpired,
         isScheduleInvalid: !scheduleState.valid,
         serverNow: currentTime.toISOString(),
+        assessmentEndAtUtc: scheduleState.endAt?.toISOString() || null,
         isPaused,
         canStart,
         canResume,
@@ -620,6 +636,7 @@ router.post('/student/tests/:assignmentId/start', authenticate, async (req: Requ
         publishName: assignment.publishName,
         status: assignment.status,
         startedAt: assignment.startedAt,
+        assessmentEndAtUtc: scheduleState.endAt?.toISOString() || null,
         ...serializeQuestionTimer(assignment),
         expiredQuestionId,
         questions: sanitizedQuestions,
@@ -662,11 +679,15 @@ router.post('/student/tests/:assignmentId/start', authenticate, async (req: Requ
       });
     }
 
+    if (evaluateAssessmentSchedule(pubTest, getServerAuthoritativeNow()).expiredForActions) {
+      return res.status(400).json({ error: 'This assessment has expired and can no longer be started.' });
+    }
     const startedAt = new Date();
     const firstQuestion = activeQuestions[0];
     const timerFields = getQuestionTimerFields(firstQuestion, startedAt);
     const startedAssignment = await startAssignmentWithStudentStatus(
-      { _id: assignment._id, status: 'NOT_STARTED' },
+      { _id: assignment._id, status: 'NOT_STARTED',
+        ...(scheduleState.endAt ? { $expr: { $lt: ['$$NOW', scheduleState.endAt] } } : {}) },
       {
         $set: {
           questions: activeQuestions,
@@ -732,6 +753,7 @@ router.post('/student/tests/:assignmentId/start', authenticate, async (req: Requ
       publishName: assignment.publishName,
       status: assignment.status,
       startedAt: assignment.startedAt,
+      assessmentEndAtUtc: scheduleState.endAt?.toISOString() || null,
       ...serializeQuestionTimer(assignment),
       questions: sanitizedQuestions,
     });
@@ -746,11 +768,11 @@ router.get('/student/tests/:assignmentId/status', authenticate, requireStudentRo
     const studentId = req.user!.studentId || req.user!.username;
     const attempt = await StudentTestAssignmentModel.findOne(
       { _id: req.params.assignmentId, studentId },
-      { status: 1, exitType: 1 },
+      { status: 1, exitType: 1, scoreOutOf100: 1, totalPointsEarned: 1, correctCount: 1, wrongCount: 1, totalTimeTakenSeconds: 1, autoSubmittedAt: 1, scheduledDeadlineAt: 1 },
     ).lean();
     res.set('Cache-Control', 'no-store');
     if (!attempt) return res.status(404).json({ error: 'Assessment not found' });
-    return res.json({ status: attempt.status, exitType: attempt.exitType });
+    return res.json(attempt);
   } catch (err) {
     return next(internalHttpError('Failed to check assessment status', 'ASSESSMENT_STATUS_FAILED', err));
   }
@@ -765,6 +787,8 @@ router.post('/student/tests/:assignmentId/exit', authenticate, requireStudentRol
     const studentId = req.user!.studentId || req.user!.username;
     const requestedExitType: 'EXIT' | 'LOGOUT' = req.body.exitType === 'LOGOUT' ? 'LOGOUT' : 'EXIT';
     const reason = req.body.reason || (requestedExitType === 'LOGOUT' ? 'Student logged out during assessment' : 'Student explicitly exited assessment');
+    const assignment = await StudentTestAssignmentModel.findOne({ _id: assignmentId, studentId });
+    if (assignment && await deadlineHasPassed(assignment)) return res.status(409).json({ error: 'Assessment deadline reached. Automatic submission is pending.' });
 
     const result = await markAssignmentIncomplete(assignmentId, studentId, requestedExitType, reason);
     if ('error' in result) {
@@ -783,6 +807,8 @@ router.post('/student/tests/:assignmentId/lock', authenticate, requireStudentRol
     const studentId = req.user!.studentId || req.user!.username;
     const exitType: 'EXIT' | 'LOGOUT' = req.body.exitType === 'LOGOUT' ? 'LOGOUT' : 'EXIT';
     const reason = req.body.reason || 'Assessment exit or security lock';
+    const assignment = await StudentTestAssignmentModel.findOne({ _id: assignmentId, studentId });
+    if (assignment && await deadlineHasPassed(assignment)) return res.status(409).json({ error: 'Assessment deadline reached. Automatic submission is pending.' });
 
     const result = await markAssignmentIncomplete(assignmentId, studentId, exitType, reason);
     if ('error' in result) {
@@ -810,13 +836,16 @@ router.post('/student/logout', authenticate, async (req: Request, res: Response,
       status: 'IN_PROGRESS',
     });
 
+    let markedIncompleteCount = 0;
     for (const assignment of inProgressList) {
+      if (await deadlineHasPassed(assignment)) continue;
       await markAssignmentIncomplete(
         assignment._id.toString(),
         studentId,
         'LOGOUT',
         'Student logged out during active assessment'
       );
+      markedIncompleteCount++;
     }
 
     // The session ID is shared by the access/refresh pair, so this revokes any
@@ -826,9 +855,9 @@ router.post('/student/logout', authenticate, async (req: Request, res: Response,
 
     return res.json({
       success: true,
-      markedIncompleteCount: inProgressList.length,
-      message: inProgressList.length > 0
-        ? `Marked ${inProgressList.length} in-progress assessment(s) as INCOMPLETE (LOGOUT).`
+      markedIncompleteCount,
+      message: markedIncompleteCount > 0
+        ? `Marked ${markedIncompleteCount} in-progress assessment(s) as INCOMPLETE (LOGOUT).`
         : 'Logged out successfully.'
     });
   } catch (err: any) {
@@ -862,8 +891,8 @@ router.post('/student/tests/:assignmentId/answer', authenticate, answerRateLimit
       return res.status(403).json({ error: 'This test is temporarily paused. Please check back later.' });
     }
 
+    const scheduleState = evaluateAssessmentSchedule(pubTest, getServerAuthoritativeNow());
     if (pubTest) {
-      const scheduleState = evaluateAssessmentSchedule(pubTest, getServerAuthoritativeNow());
       if (!scheduleState.valid) {
         return res.status(400).json({ error: 'Assessment schedule is invalid. Please contact your administrator.' });
       }
@@ -971,6 +1000,9 @@ router.post('/student/tests/:assignmentId/answer', authenticate, answerRateLimit
     const timerMatch = deadline
       ? { activeQuestionDeadlineAt: { $gt: requestReceivedAt } }
       : { activeQuestionDeadlineAt: null };
+    if (evaluateAssessmentSchedule(pubTest, getServerAuthoritativeNow()).expiredForActions) {
+      return res.status(400).json({ error: 'Assessment has expired and can no longer accept answers.' });
+    }
     const updatedAssignment = await StudentTestAssignmentModel.findOneAndUpdate(
       {
         _id: assignmentId,
@@ -979,6 +1011,7 @@ router.post('/student/tests/:assignmentId/answer', authenticate, answerRateLimit
         activeQuestionId,
         timerVersion: version,
         ...timerMatch,
+        ...(scheduleState.endAt ? { $expr: { $lt: ['$$NOW', scheduleState.endAt] } } : {}),
       },
       {
         $set: updatePayload,
@@ -1043,8 +1076,8 @@ router.post('/student/tests/:assignmentId/submit', authenticate, requireStudentR
       return res.status(403).json({ error: 'This test is temporarily paused. Please check back later.' });
     }
 
+    const scheduleState = evaluateAssessmentSchedule(pubTest, getServerAuthoritativeNow());
     if (pubTest) {
-      const scheduleState = evaluateAssessmentSchedule(pubTest, getServerAuthoritativeNow());
       if (!scheduleState.valid) {
         return res.status(400).json({ error: 'Assessment schedule is invalid. Please contact your administrator.' });
       }
@@ -1292,35 +1325,8 @@ router.post('/student/tests/:assignmentId/submit', authenticate, requireStudentR
       }
     }
 
-    // Finalize score computations
-    let earnedPointsTotal = 0;
-    let possiblePointsTotal = 0;
-    let correctCount = 0;
-    let wrongCount = 0;
-    let totalTime = 0;
-
-    for (const q of assignment.questions) {
-      const hasPoints = q.points != null && !isNaN(Number(q.points)) && Number(q.points) > 0;
-      const hasCorrectAnswer = hasAutomaticallyScorableAnswer(q);
-      // Finding 8 Fix: Non-evaluative questions without correctAnswer must not distort possible points
-      if (hasCorrectAnswer && hasPoints) {
-        possiblePointsTotal += Number(q.points);
-      }
-      totalTime += Math.max(0, Number(q.timeTakenSeconds) || 0);
-
-      if (hasCorrectAnswer) {
-        if (q.isCorrect) {
-          earnedPointsTotal += (q.earnedPoints != null && !isNaN(Number(q.earnedPoints)) ? Number(q.earnedPoints) : (hasPoints ? Number(q.points) : 0));
-          correctCount++;
-        } else {
-          wrongCount++;
-        }
-      }
-      // If question has no correct answer, do not attempt automatic evaluation or increment counts
-    }
-
-    const calculatedScore = possiblePointsTotal > 0 ? Math.round((earnedPointsTotal / possiblePointsTotal) * 100) : 0;
-    const finalScore = Number.isFinite(calculatedScore) ? calculatedScore : 0;
+    const { earnedPointsTotal, correctCount, wrongCount, totalTime,
+      scoreOutOf100: finalScore } = aggregateAssessmentScore(assignment.questions);
 
     const completedAt = new Date();
     const completionHistory = formatCompletionHistory(completedAt);
@@ -1332,6 +1338,9 @@ router.post('/student/tests/:assignmentId/submit', authenticate, requireStudentR
         ? { activeQuestionDeadlineAt: { $lte: requestReceivedAt } }
         : { activeQuestionDeadlineAt: { $gt: requestReceivedAt } }
       : { activeQuestionDeadlineAt: null };
+    if (evaluateAssessmentSchedule(pubTest, getServerAuthoritativeNow()).expiredForActions) {
+      return res.status(400).json({ error: 'Assessment has expired and will be automatically submitted.' });
+    }
     const completedAssignment = await finalizeCompletedAssignmentWithHistory(
       {
         _id: assignmentId,
@@ -1340,6 +1349,7 @@ router.post('/student/tests/:assignmentId/submit', authenticate, requireStudentR
         activeQuestionId,
         timerVersion: Number(assignment.timerVersion) || 0,
         ...submitTimerMatch,
+        ...(scheduleState.endAt ? { $expr: { $lt: ['$$NOW', scheduleState.endAt] } } : {}),
       },
       {
         $set: {

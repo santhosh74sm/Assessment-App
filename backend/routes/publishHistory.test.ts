@@ -137,6 +137,7 @@ test('a roster transfer keeps assigned tests visible and startable without delet
   replace(UserModel, 'findOne', () => query({ uniqueStudentId: studentId, schoolId: 'school', className: 'Grade 6', section: 'B' }), restores);
   replace(PublishedTestModel, 'find', async () => [pub], restores);
   replace(PublishedTestModel, 'findById', async () => pub, restores);
+  replace(PublishedTestModel, 'updateOne', async () => ({ matchedCount: 1 }), restores);
   replace(QuestionModel, 'find', () => query([{ _id: questionId }]), restores);
   replace(StudentTestAssignmentModel, 'find', () => query([assignment]), restores);
   replace(StudentTestAssignmentModel, 'findById', async () => assignment, restores);

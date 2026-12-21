@@ -18,6 +18,7 @@ import { getJwtSecret, parseCookies } from './backend/middleware/auth.ts';
 import { createRateLimiter } from './backend/middleware/rateLimiter.ts';
 import { errorHandler } from './backend/middleware/errorHandler.ts';
 import { requestIdMiddleware } from './backend/middleware/requestContext.ts';
+import { startAssessmentDeadlineWorker } from './backend/services/assessmentDeadlineWorker.ts';
 
 const apiIngressRateLimiter = createRateLimiter({
   prefix: 'api_ingress',
@@ -254,6 +255,7 @@ async function startServer() {
   app.use(errorHandler);
 
   let activeServer: any = null;
+  const stopAssessmentDeadlineWorker = startAssessmentDeadlineWorker();
 
   function startListening(port: number, fallback?: number): Promise<void> {
     return new Promise((resolve, reject) => {
@@ -284,6 +286,7 @@ async function startServer() {
     shuttingDown = true;
     stopBackgroundMongoReconnect();
     const finishShutdown = async () => {
+      await stopAssessmentDeadlineWorker();
       if (viteServer) {
         await viteServer.close().catch(() => undefined);
       }
@@ -309,6 +312,7 @@ async function startServer() {
     await startListening(targetPort, fallbackPort);
     console.log('Application started successfully.');
   } catch (err: any) {
+    await stopAssessmentDeadlineWorker();
     console.error(`[System] Server listen error:`, err?.message || err);
     if (viteServer) {
       await viteServer.close().catch(() => undefined);

@@ -1,27 +1,19 @@
-/**
- * Compares at the same minute precision as the legacy server-time string.
- * Current time is floored to the minute before applying the requested grace.
- */
+/** Compare the current server instant with the configured start instant. */
 export function isScheduledForFuture(current?: Date | string | null, start?: Date | string | null): boolean {
   const currentMs = toEpochMs(current);
   const startMs = toEpochMs(start);
   if (currentMs === null || startMs === null) return false;
-  return floorToMinute(currentMs) < startMs;
+  return currentMs < startMs;
 }
 
 /**
- * Checks if currentISO time is strictly expired compared to endISO,
- * with optional grace window (default 1 minute).
+ * The configured end instant is exclusive for student actions.
  */
-export function isAssessmentExpired(current?: Date | string | null, end?: Date | string | null, graceMinutes = 1): boolean {
+export function isAssessmentExpired(current?: Date | string | null, end?: Date | string | null): boolean {
   const currentMs = toEpochMs(current);
   const endMs = toEpochMs(end);
   if (currentMs === null || endMs === null) return false;
-  return floorToMinute(currentMs) > endMs + graceMinutes * 60 * 1000;
-}
-
-function floorToMinute(value: number): number {
-  return Math.floor(value / 60_000) * 60_000;
+  return currentMs >= endMs;
 }
 
 function toEpochMs(value?: Date | string | null): number | null {

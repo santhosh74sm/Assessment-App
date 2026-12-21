@@ -38,6 +38,9 @@ export interface StudentAssignmentView extends Omit<StudentTestAssignment, 'ques
   activeQuestionStartedAt?: string;
   timerVersion?: number;
   serverNow?: string;
+  assessmentEndAtUtc?: string | null;
+  autoSubmittedAt?: string;
+  scheduledDeadlineAt?: string;
   remainingSeconds?: number;
   isScheduleInvalid?: boolean;
   isPaused?: boolean;

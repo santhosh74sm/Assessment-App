@@ -11,15 +11,13 @@ test('upcoming assessment wakes at its IST start and later uses the new server r
   const upcoming = card('2026-12-15T04:29:30.000Z', '2026-12-15', '10:00 AM');
   assert.equal(nextEligibilityRefreshDelay([upcoming]), 30_000);
   const available = { ...upcoming, serverNow: '2026-12-15T04:30:00.000Z', canStart: true, isUpcoming: false };
-  assert.equal(nextEligibilityRefreshDelay([available]), 3_660_000);
+  assert.equal(nextEligibilityRefreshDelay([available]), 3_600_000);
 });
 
-test('end display and action grace each get one refresh, then stop', () => {
+test('end gets one exact-boundary refresh, then stops', () => {
   const available = card('2026-12-15T05:29:30.000Z', '2026-12-15', '10:00 AM', '11:00 AM');
-  assert.equal(nextEligibilityRefreshDelay([available]), 90_000);
-  const displayExpired = { ...available, serverNow: '2026-12-15T05:31:00.000Z', isExpired: true, canStart: true };
-  assert.equal(nextEligibilityRefreshDelay([displayExpired]), 60_000);
-  const closed = { ...displayExpired, serverNow: '2026-12-15T05:32:00.000Z', canStart: false };
+  assert.equal(nextEligibilityRefreshDelay([available]), 30_000);
+  const closed = { ...available, serverNow: '2026-12-15T05:30:00.000Z', isExpired: true, canStart: false };
   assert.equal(nextEligibilityRefreshDelay([closed]), null);
 });
 

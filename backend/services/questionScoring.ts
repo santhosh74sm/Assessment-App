@@ -1,4 +1,4 @@
-import type { ScorableQuestionLike } from '../types.ts';
+import type { QuestionAttemptLog, ScorableQuestionLike } from '../types.ts';
 
 export function isRankingQuestion(question: ScorableQuestionLike): boolean {
   return Boolean(question.isRanking || question.isRankingQuestion ||
@@ -46,4 +46,31 @@ export function hasAutomaticallyScorableAnswer(question: ScorableQuestionLike | 
       String(q.correctAnswer).trim() !== '') ||
     (Array.isArray(q.correctAnswers) && q.correctAnswers.length > 0)
   );
+}
+
+/** Preserve the aggregation used by manual submission before deadline finalization. */
+export function aggregateAssessmentScore(questions: QuestionAttemptLog[]) {
+  let earnedPointsTotal = 0;
+  let possiblePointsTotal = 0;
+  let correctCount = 0;
+  let wrongCount = 0;
+  let totalTime = 0;
+  for (const q of questions) {
+    const hasPoints = q.points != null && !isNaN(Number(q.points)) && Number(q.points) > 0;
+    const hasCorrectAnswer = hasAutomaticallyScorableAnswer(q);
+    if (hasCorrectAnswer && hasPoints) possiblePointsTotal += Number(q.points);
+    totalTime += Math.max(0, Number(q.timeTakenSeconds) || 0);
+    if (hasCorrectAnswer) {
+      if (q.isCorrect) {
+        earnedPointsTotal += (q.earnedPoints != null && !isNaN(Number(q.earnedPoints))
+          ? Number(q.earnedPoints) : (hasPoints ? Number(q.points) : 0));
+        correctCount++;
+      } else {
+        wrongCount++;
+      }
+    }
+  }
+  const calculatedScore = possiblePointsTotal > 0 ? Math.round((earnedPointsTotal / possiblePointsTotal) * 100) : 0;
+  const scoreOutOf100 = Number.isFinite(calculatedScore) ? calculatedScore : 0;
+  return { earnedPointsTotal, correctCount, wrongCount, totalTime, scoreOutOf100 };
 }

@@ -35,6 +35,9 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
   const assessmentListPending = useRef(false);
   const lastReturnRefreshAt = useRef(0);
   const [activeTest, setActiveTest] = useState<StudentAssignmentView | null>(null);
+  const [deadlineReached, setDeadlineReached] = useState(false);
+  const deadlineMonotonicAtRef = useRef<number | null>(null);
+  const deadlineAssignmentRef = useRef<string | null>(null);
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
   const [answersMap, setAnswersMap] = useState<Record<string, { answer: StudentAnswerValue; writtenExplanation?: string; timeTaken: number }>>({});
   const [currentSelectedAnswer, setCurrentSelectedAnswer] = useState<StudentAnswerValue>(null);
@@ -159,6 +162,40 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
   }, [assessmentList, activeTest]);
 
   useEffect(() => {
+    if (!activeTest?.assessmentEndAtUtc || !activeTest.serverNow) return;
+    const remaining = deadlineMonotonicAtRef.current != null
+      ? deadlineMonotonicAtRef.current - performance.now()
+      : Date.parse(activeTest.assessmentEndAtUtc) - Date.parse(activeTest.serverNow);
+    if (!Number.isFinite(remaining)) return;
+    let cancelled = false;
+    let pollTimer: ReturnType<typeof setTimeout> | undefined;
+    const checkFinalization = async () => {
+      if (cancelled) return;
+      try {
+        const testId = activeTest.assignmentId || activeTest.id;
+        const response = await authenticatedFetch(`/api/student/tests/${testId}/status`, { headers: getClientHeaders() });
+        if (response.ok) {
+          const result = await response.json();
+          if (result.status === 'COMPLETED') {
+            if (cancelled) return;
+            activeTestRef.current = null;
+            setActiveTest(null);
+            setTestResult(result);
+            loadStudentTests();
+            return;
+          }
+        }
+      } catch { /* Recovery continues while the connection is unavailable. */ }
+      if (!cancelled) pollTimer = setTimeout(checkFinalization, 3000);
+    };
+    const deadlineTimer = setTimeout(() => {
+      setDeadlineReached(true);
+      void checkFinalization();
+    }, Math.max(0, remaining));
+    return () => { cancelled = true; clearTimeout(deadlineTimer); if (pollTimer) clearTimeout(pollTimer); };
+  }, [activeTest]);
+
+  useEffect(() => {
     const refreshOnReturn = () => {
       if (document.visibilityState !== 'visible' || activeTestRef.current) return;
       const now = performance.now();
@@ -257,6 +294,19 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
   };
 
   const applyAttempt = (test: StudentAssignmentView, draft?: PendingStudentAnswer) => {
+    const assignmentKey = test.assignmentId || test.id;
+    if (deadlineAssignmentRef.current !== assignmentKey) {
+      deadlineAssignmentRef.current = assignmentKey;
+      deadlineMonotonicAtRef.current = null;
+    }
+    if (test.assessmentEndAtUtc && test.serverNow) {
+      const remaining = Date.parse(test.assessmentEndAtUtc) - Date.parse(test.serverNow);
+      if (Number.isFinite(remaining)) {
+        const candidate = performance.now() + remaining;
+        deadlineMonotonicAtRef.current = Math.min(deadlineMonotonicAtRef.current ?? candidate, candidate);
+        setDeadlineReached((previous) => previous || remaining <= 0 || deadlineMonotonicAtRef.current! <= performance.now());
+      }
+    }
     const { index, question } = getAttemptPosition(test);
     const savedAnswers: typeof answersMap = {};
     for (const q of test.questions) {
@@ -289,6 +339,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
 
   const handleStartTest = async (assignmentId: string) => {
     setErrorMsg(null);
+    setDeadlineReached(false);
     try {
       const data = await requestAttempt(assignmentId, 'start');
       timerExpiryTriggeredRef.current = null;
@@ -386,6 +437,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
     const test = activeTestRef.current || activeTest;
     const qIndex = currentQuestionIndexRef.current ?? currentQuestionIndex;
     if (!test || isSubmittingRef.current || isSavingAnswerRef.current) return;
+    if (deadlineReached) return;
     const currentQ = test.questions[qIndex];
     if (!currentQ) return;
 
@@ -572,7 +624,9 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                 Assessment Completed
               </h2>
               <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
-                Your responses have been successfully recorded and submitted to your institution.
+                 {testResult.autoSubmittedAt
+                   ? 'The deadline was reached. Saved responses were automatically submitted and scored.'
+                   : 'Your responses have been successfully recorded and submitted to your institution.'}
               </p>
             </div>
 
@@ -597,6 +651,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
         {/* 2. ACTIVE TEST ENGINE (FLAME CANVAS + TIMER) */}
         {activeTest && currentQ && (
           <div className="space-y-6">
+            {deadlineReached && <p role="status" className="text-sm font-semibold text-amber-700">Assessment ended. Waiting for automatic submission confirmation…</p>}
             {/* Top Game Bar */}
             <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 rounded-xl">
               <div className="min-w-0 flex-1">
@@ -669,7 +724,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                 setCurrentSelectedAnswer(ans);
               }}
               selectedAnswer={currentSelectedAnswer}
-              disabled={isSavingAnswer || answerSaveFailed}
+              disabled={deadlineReached || isSavingAnswer || answerSaveFailed}
             />
 
             {/* Written Explanation (Optional) - Shown only when enabled */}
@@ -687,7 +742,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                     setCurrentWrittenExplanation(val);
                     currentWrittenExplanationRef.current = val;
                   }}
-                  disabled={isSavingAnswer || answerSaveFailed}
+                   disabled={deadlineReached || isSavingAnswer || answerSaveFailed}
                   placeholder="Write your reason here..."
                   className="w-full px-3.5 py-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 transition-all resize-y min-h-[80px] shadow-xs"
                 />
@@ -703,7 +758,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
               <button
                 type="button"
                 onClick={() => recordAndAdvance(currentSelectedAnswerRef.current)}
-                disabled={isSubmitting || isSavingAnswer}
+                 disabled={deadlineReached || isSubmitting || isSavingAnswer}
                 className="w-full sm:w-auto px-5 py-2.5 rounded-lg font-semibold bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 disabled:opacity-50 text-white shadow-xs flex items-center justify-center gap-2 text-xs sm:text-sm transition-all cursor-pointer next-question-btn shrink-0"
               >
                 <span className="next-question-btn-text text-white">
@@ -779,8 +834,6 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                                   ? 'text-amber-700 dark:text-amber-400'
                                   : isScheduleInvalid
                                   ? 'text-rose-700 dark:text-rose-400'
-                                  : (canStart || card.canResume) && (isUpcoming || isExpired)
-                                  ? 'text-amber-700 dark:text-amber-400'
                                   : isExpired
                                   ? 'text-slate-500 dark:text-slate-500'
                                   : isUpcoming
@@ -796,8 +849,6 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                                 ? 'Paused'
                                 : isScheduleInvalid
                                 ? 'Schedule Unavailable'
-                                : (canStart || card.canResume) && isExpired
-                                ? 'End Grace Available'
                                 : isExpired
                                 ? 'Expired'
                                 : isUpcoming
@@ -862,7 +913,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                             {isExpired && (
                               <div className="px-3 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-rose-800 dark:text-rose-200 text-xs flex items-center gap-1.5">
                                 <AlertOctagon className="w-3.5 h-3.5 shrink-0" />
-                                <span>{canStart ? 'The end grace rule still permits you to start now.' : 'Assessment window has closed.'}</span>
+                                <span>Assessment window has closed.</span>
                               </div>
                             )}
                             <button
@@ -885,9 +936,6 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                         {!isCompleted && !isIncomplete && !card.isPaused && card.status === 'IN_PROGRESS' && (
                           card.canResume ? (
                             <div className="w-full space-y-2">
-                              {isExpired && (
-                                <p className="text-xs text-rose-700 dark:text-rose-400">The end grace rule still permits resuming or submitting this attempt.</p>
-                              )}
                               <button
                                 type="button"
                                 onClick={() => handleStartTest(assignmentId)}
@@ -900,7 +948,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                           ) : (
                             <div className="flex items-center gap-1.5 text-xs text-amber-700 dark:text-amber-400 font-medium">
                               <Clock className="w-3.5 h-3.5 shrink-0" />
-                              <span>{isScheduleInvalid ? 'Schedule unavailable. Contact your administrator.' : 'Assessment currently in progress.'}</span>
+                              <span>{isScheduleInvalid ? 'Schedule unavailable. Contact your administrator.' : isExpired ? 'Assessment ended. Automatic submission is pending.' : 'Assessment currently in progress.'}</span>
                             </div>
                           )
                         )}

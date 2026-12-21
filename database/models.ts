@@ -318,6 +318,7 @@ export interface IPublishedTestDocument extends Document {
   endTime: string;
   startAtUtc?: Date | null;
   endAtUtc?: Date | null;
+  deadlineProcessedAt?: Date | null;
   shuffle: boolean;
   questionIds: string[];
   questionsSnapshot?: QuestionAttemptLog[];
@@ -369,6 +370,7 @@ export const PublishedTestSchema = new Schema<IPublishedTestDocument>(
     endTime: { type: String, required: true },
     startAtUtc: { type: Date, default: null },
     endAtUtc: { type: Date, default: null },
+    deadlineProcessedAt: { type: Date, default: null },
     shuffle: { type: Boolean, default: false },
     questionIds: { type: [String], default: [] },
     questionsSnapshot: [{ type: Schema.Types.Mixed }],
@@ -399,6 +401,9 @@ export const PublishedTestSchema = new Schema<IPublishedTestDocument>(
 );
 
 PublishedTestSchema.index({ idempotencyKey: 1 }, { unique: true, sparse: true });
+PublishedTestSchema.index({ deadlineProcessedAt: 1, endAtUtc: 1 });
+PublishedTestSchema.index({ deadlineProcessedAt: 1, endDate: 1 });
+PublishedTestSchema.index({ deadlineProcessedAt: 1, _id: 1 });
 
 // ==========================================
 // 6. STUDENT TEST ASSIGNMENT SCHEMA & MODEL
@@ -429,6 +434,8 @@ export interface IStudentTestAssignmentDocument extends Document {
   activeQuestionDeadlineAt?: Date | null;
   timerVersion?: number;
   completedAt?: Date;
+  scheduledDeadlineAt?: Date;
+  autoSubmittedAt?: Date;
   lockedAt?: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -471,6 +478,8 @@ export const StudentTestAssignmentSchema = new Schema<IStudentTestAssignmentDocu
     activeQuestionDeadlineAt: { type: Date },
     timerVersion: { type: Number },
     completedAt: { type: Date },
+    scheduledDeadlineAt: { type: Date },
+    autoSubmittedAt: { type: Date },
     lockedAt: { type: Date },
   },
   {
@@ -501,6 +510,7 @@ StudentTestAssignmentSchema.index({ publishedTestId: 1, studentId: 1 }, { unique
 StudentTestAssignmentSchema.index({ studentId: 1, createdAt: -1 });
 StudentTestAssignmentSchema.index({ schoolId: 1, status: 1 });
 StudentTestAssignmentSchema.index({ publishedTestId: 1, schoolId: 1 });
+StudentTestAssignmentSchema.index({ publishedTestId: 1, status: 1, _id: 1 });
 
 // ==========================================
 // 7. PUBLISH HISTORY SCHEMA & MODEL

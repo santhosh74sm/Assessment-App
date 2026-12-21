@@ -192,6 +192,20 @@ test('assessment start updates assignment and child status in the same transacti
   assert.equal('studentsStatus' in harness.state.history!, false);
 });
 
+test('start resets deadline processing in the same transaction', async () => {
+  const harness = createHarness();
+  harness.state.assignment!.status = 'NOT_STARTED';
+  let touched = 0;
+  harness.dependencies.markPublicationForDeadline = async (publishId, session) => {
+    assert.equal(publishId, 'publish-1');
+    assert.ok(session);
+    touched++;
+    return { matchedCount: 1 };
+  };
+  await startCall(harness);
+  assert.equal(touched, 1);
+});
+
 test('missing or duplicate child status rolls back assessment start', async () => {
   for (const statusRows of [0, 2]) {
     const harness = createHarness({ statusRows });
@@ -393,9 +407,9 @@ test('final submission passes the same timestamp to the assignment and history f
   assert.match(submit, /finalizeCompletedAssignmentWithHistory\([\s\S]*?\$set: \{[^}]*\bcompletedAt,[^}]*\}[\s\S]*?status: 'COMPLETED',\s+scoreOutOf100: finalScore,\s+\.\.\.completionHistory,/);
 });
 
-test('expiry, locking, explicit exit, and logout continue to share incomplete finalization with distinct exit types', () => {
+test('deadline completion is separate from explicit incomplete exits and locks', () => {
   const source = readFileSync(new URL('./studentAssessments.ts', import.meta.url), 'utf8');
-  assert.match(source, /markAssignmentIncomplete\(a\._id\.toString\(\), a\.studentId, 'EXIT', 'Assessment testing window has expired'\)/);
+  assert.doesNotMatch(source, /markAssignmentIncomplete\(a\._id\.toString\(\), a\.studentId, 'EXIT', 'Assessment testing window has expired'\)/);
   assert.match(source, /markAssignmentIncomplete\(assignmentId, studentId, requestedExitType, reason\)/);
   assert.match(source, /markAssignmentIncomplete\(assignmentId, studentId, exitType, reason\)/);
   assert.match(source, /'LOGOUT',\s*'Student logged out during active assessment'/);

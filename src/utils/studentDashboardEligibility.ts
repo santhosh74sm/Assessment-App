@@ -15,10 +15,8 @@ export function nextEligibilityRefreshDelay(tests: StudentAssignmentView[]): num
       if (startMinute > serverNow) next = Math.min(next, startMinute);
     }
     if (end.state === 'bounded') {
-      const endMinute = Math.floor(end.instant.getTime() / 60_000) * 60_000;
-      for (const boundary of [endMinute + 60_000, endMinute + 120_000]) {
-        if (boundary > serverNow) next = Math.min(next, boundary);
-      }
+      const boundary = end.instant.getTime();
+      if (boundary > serverNow) next = Math.min(next, boundary);
     }
   }
   return Number.isFinite(next) ? Math.min(2_147_483_647, Math.max(1, next - serverNow)) : null;

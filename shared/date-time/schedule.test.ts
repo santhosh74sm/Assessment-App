@@ -17,14 +17,14 @@ function previousMinuteComparison(now: Date, boundary: Date, relation: 'before' 
   return relation === 'before' ? minuteNow < threshold : minuteNow > threshold;
 }
 
-test('minute-floor comparisons match the previous server minute-string behavior', () => {
+test('start remains exact at the configured minute and end uses strict instants', () => {
   for (const delta of [-180_001, -120_001, -60_001, -1, 0, 1, 59_999, 60_001, 119_999, 120_001]) {
     const now = new Date(startAt.getTime() + delta);
     assert.equal(isScheduledForFuture(now, startAt), previousMinuteComparison(now, startAt, 'before', 0));
   }
   for (const delta of [-60_001, -1, 0, 1, 59_999, 60_001, 119_999, 120_001]) {
     const now = new Date(endAt.getTime() + delta);
-    assert.equal(isAssessmentExpired(now, endAt, 1), previousMinuteComparison(now, endAt, 'after', 1));
+    assert.equal(isAssessmentExpired(now, endAt), delta >= 0);
   }
 });
 
@@ -43,21 +43,21 @@ test('assessment start is blocked before the exact scheduled minute and allowed 
   assert.equal(afterStart.canStart, true);
 });
 
-test('end grace preserves the previous one-minute threshold and minute rounding', () => {
-  assert.equal(isAssessmentExpired(new Date(endAt.getTime() + 60_000), endAt, 1), false);
-  assert.equal(isAssessmentExpired(new Date(endAt.getTime() + 119_999), endAt, 1), false);
-  assert.equal(isAssessmentExpired(new Date(endAt.getTime() + 120_000), endAt, 1), true);
+test('end instant is exclusive with no action grace', () => {
+  assert.equal(isAssessmentExpired(new Date(endAt.getTime() - 1), endAt), false);
+  assert.equal(isAssessmentExpired(endAt, endAt), true);
+  assert.equal(isAssessmentExpired(new Date(endAt.getTime() + 1), endAt), true);
 });
 
-test('student-list upcoming/expired status uses zero grace', () => {
+test('student-list expired status changes at the exact end instant', () => {
   const beforeStart = evaluateAssessmentSchedule(schedule, new Date(startAt.getTime() - 1));
   const atStart = evaluateAssessmentSchedule(schedule, startAt);
   const justAfterEnd = evaluateAssessmentSchedule(schedule, new Date(endAt.getTime() + 1_000));
   const nextMinute = evaluateAssessmentSchedule(schedule, new Date(endAt.getTime() + 60_000));
   assert.equal(beforeStart.isUpcoming, true);
   assert.equal(atStart.isUpcoming, false);
-  assert.equal(justAfterEnd.isExpired, false);
-  assert.equal(nextMinute.isExpired, true); // Zero-grace display uses the old minute-rounded comparison.
+  assert.equal(justAfterEnd.isExpired, true);
+  assert.equal(nextMinute.isExpired, true);
 });
 
 test('student-list canStart policy matches backend exact-start policy', () => {
@@ -69,18 +69,20 @@ test('student-list canStart policy matches backend exact-start policy', () => {
   assert.equal(atStart.canStart, true);
   assert.equal(atStart.isUpcoming, false);
 
-  const endGrace = evaluateAssessmentSchedule(schedule, new Date(endAt.getTime() + 60_000));
-  assert.equal(endGrace.isExpired, true); // Display says expired while action grace remains active.
-  assert.equal(endGrace.canStart, true);
+  const beforeEnd = evaluateAssessmentSchedule(schedule, new Date(endAt.getTime() - 1));
+  assert.equal(beforeEnd.canStart, true);
+  const atEnd = evaluateAssessmentSchedule(schedule, endAt);
+  assert.equal(atEnd.isExpired, true);
+  assert.equal(atEnd.canStart, false);
 });
 
-test('student-list continuation and answer/submit expiry share the same end policy', () => {
-  const withinGrace = evaluateAssessmentSchedule(schedule, new Date(endAt.getTime() + 60_000));
-  const beyondGrace = evaluateAssessmentSchedule(schedule, new Date(endAt.getTime() + 120_000));
-  assert.equal(withinGrace.canContinue, true);
-  assert.equal(withinGrace.expiredForActions, false);
-  assert.equal(beyondGrace.canContinue, false);
-  assert.equal(beyondGrace.expiredForActions, true);
+test('continuation and answer/submit expiry share the exact end instant', () => {
+  const beforeEnd = evaluateAssessmentSchedule(schedule, new Date(endAt.getTime() - 1));
+  const atEnd = evaluateAssessmentSchedule(schedule, endAt);
+  assert.equal(beforeEnd.canContinue, true);
+  assert.equal(beforeEnd.expiredForActions, false);
+  assert.equal(atEnd.canContinue, false);
+  assert.equal(atEnd.expiredForActions, true);
 });
 
 test('Today and Open remain valid unbounded schedule values', () => {
