@@ -50,6 +50,8 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
   const activeTestRef = useRef<StudentAssignmentView | null>(null);
   const currentQuestionIndexRef = useRef<number>(0);
   const isSubmittingRef = useRef<boolean>(false);
+  const startRequestPendingRef = useRef(false);
+  const [pendingStartAssignmentId, setPendingStartAssignmentId] = useState<string | null>(null);
 
   // Per-question timer
   const [timeRemaining, setTimeRemaining] = useState<number>(30);
@@ -338,15 +340,24 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
   };
 
   const handleStartTest = async (assignmentId: string) => {
+    if (startRequestPendingRef.current || activeTestRef.current) return;
+    startRequestPendingRef.current = true;
+    setPendingStartAssignmentId(assignmentId);
     setErrorMsg(null);
     setDeadlineReached(false);
     try {
       const data = await requestAttempt(assignmentId, 'start');
+      if (activeTestRef.current) return;
       timerExpiryTriggeredRef.current = null;
       applyAttempt({ ...data, assignmentId: data.assignmentId || data._id || data.id || assignmentId });
       setTestResult(null);
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to start test. Please try again.');
+      if (!activeTestRef.current) {
+        setErrorMsg(err instanceof Error ? err.message : 'Unable to start test. Please try again.');
+      }
+    } finally {
+      startRequestPendingRef.current = false;
+      setPendingStartAssignmentId(null);
     }
   };
 
@@ -919,7 +930,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                             <button
                               type="button"
                               onClick={() => handleStartTest(assignmentId)}
-                              disabled={!canStart}
+                              disabled={!canStart || pendingStartAssignmentId === assignmentId}
                               className="w-full py-2.5 px-4 rounded-lg font-semibold bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 disabled:bg-slate-100 dark:disabled:bg-slate-800 disabled:text-slate-400 dark:disabled:text-slate-500 text-white text-xs sm:text-sm transition-all shadow-xs cursor-pointer disabled:cursor-not-allowed"
                             >
                               {canStart
@@ -939,6 +950,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                               <button
                                 type="button"
                                 onClick={() => handleStartTest(assignmentId)}
+                              disabled={pendingStartAssignmentId === assignmentId}
                                 className="w-full py-2.5 px-4 rounded-lg font-semibold bg-amber-600 hover:bg-amber-700 text-white text-xs sm:text-sm transition-colors shadow-xs cursor-pointer flex items-center justify-center gap-2"
                               >
                                 <Clock className="w-3.5 h-3.5 shrink-0" />
