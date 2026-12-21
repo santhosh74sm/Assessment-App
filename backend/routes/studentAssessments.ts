@@ -173,9 +173,10 @@ export async function markAssignmentIncomplete(
   dependencies: AssignmentHistoryFinalizationDependencies = defaultFinalizationDependencies,
 ) {
   return withAssignmentHistoryTransaction(async (session) => {
-    const assignment = await dependencies.assignmentModel.findById(assignmentId).session(session);
-    if (!assignment) return { error: 'Assessment not found', code: 404 };
-    if (assignment.studentId !== studentId) return { error: 'Access forbidden', code: 403 };
+    const assignment = await dependencies.assignmentModel.findOne({ _id: assignmentId, studentId }).session(session);
+    if (!assignment || assignment.studentId !== studentId) {
+      return { error: 'Assessment not found', code: 404, errorCode: 'ASSESSMENT_NOT_FOUND' };
+    }
 
     if (assignment.status !== 'IN_PROGRESS') {
       return { error: 'Assessment is not in progress and cannot be exited or locked.', code: 409 };
@@ -357,7 +358,7 @@ const expireActiveTimedQuestion = async (assignment: any, expiredAt: Date) => {
     return { assignment: updated, expiredQuestionId: activeQuestionId };
   }
   return {
-    assignment: await StudentTestAssignmentModel.findById(assignment._id) || assignment,
+    assignment: await StudentTestAssignmentModel.findOne({ _id: assignment._id, studentId: assignment.studentId }) || assignment,
     expiredQuestionId: null as string | null,
   };
 };
@@ -485,9 +486,10 @@ router.post('/student/tests/:assignmentId/start', authenticate, async (req: Requ
     const { assignmentId } = req.params;
     const studentId = req.user!.studentId || req.user!.username;
 
-    let assignment = await StudentTestAssignmentModel.findById(assignmentId);
-    if (!assignment) return res.status(404).json({ error: 'Test not found' });
-    if (assignment.studentId !== studentId) return res.status(403).json({ error: 'Access denied' });
+    let assignment = await StudentTestAssignmentModel.findOne({ _id: assignmentId, studentId });
+    if (!assignment || assignment.studentId !== studentId) {
+      return res.status(404).json({ error: 'Assessment not found', code: 'ASSESSMENT_NOT_FOUND' });
+    }
 
     // Block start if assessment is paused by admin or not found
     const pubTest = await PublishedTestModel.findById(assignment.publishedTestId);
@@ -567,7 +569,7 @@ router.post('/student/tests/:assignmentId/start', authenticate, async (req: Requ
           },
           { new: true }
         );
-        assignment = initialized || await StudentTestAssignmentModel.findById(assignment._id) || assignment;
+        assignment = initialized || await StudentTestAssignmentModel.findOne({ _id: assignment._id, studentId }) || assignment;
       }
 
       let expiredQuestionId: string | null = null;
@@ -798,7 +800,7 @@ router.post('/student/tests/:assignmentId/exit', authenticate, requireStudentRol
 
     const result = await markAssignmentIncomplete(assignmentId, studentId, requestedExitType, reason);
     if ('error' in result) {
-      return res.status(result.code || 400).json({ error: result.error });
+      return res.status(result.code || 400).json({ error: result.error, ...(result.errorCode ? { code: result.errorCode } : {}) });
     }
     return res.json(result);
   } catch (err: any) {
@@ -818,7 +820,7 @@ router.post('/student/tests/:assignmentId/lock', authenticate, requireStudentRol
 
     const result = await markAssignmentIncomplete(assignmentId, studentId, exitType, reason);
     if ('error' in result) {
-      return res.status(result.code || 400).json({ error: result.error });
+      return res.status(result.code || 400).json({ error: result.error, ...(result.errorCode ? { code: result.errorCode } : {}) });
     }
     return res.json(result);
   } catch (err: any) {
@@ -884,9 +886,10 @@ router.post('/student/tests/:assignmentId/answer', authenticate, answerRateLimit
     const { questionId, answer, writtenExplanation } = req.body;
     const studentId = req.user!.studentId || req.user!.username;
 
-    const assignment = await StudentTestAssignmentModel.findById(assignmentId);
-    if (!assignment) return res.status(404).json({ error: 'Test not found' });
-    if (assignment.studentId !== studentId) return res.status(403).json({ error: 'Access denied' });
+    const assignment = await StudentTestAssignmentModel.findOne({ _id: assignmentId, studentId });
+    if (!assignment || assignment.studentId !== studentId) {
+      return res.status(404).json({ error: 'Assessment not found', code: 'ASSESSMENT_NOT_FOUND' });
+    }
 
     // Block answers if assessment is temporarily paused
     const pubTest = await PublishedTestModel.findById(assignment.publishedTestId);
@@ -1026,7 +1029,7 @@ router.post('/student/tests/:assignmentId/answer', authenticate, answerRateLimit
       { new: true }
     );
     if (!updatedAssignment) {
-      const latest = await StudentTestAssignmentModel.findById(assignmentId);
+      const latest = await StudentTestAssignmentModel.findOne({ _id: assignmentId, studentId });
       if (
         latest?.status === 'IN_PROGRESS' &&
         latest.activeQuestionId === activeQuestionId &&
@@ -1069,9 +1072,10 @@ router.post('/student/tests/:assignmentId/submit', authenticate, requireStudentR
     const { assignmentId } = req.params;
     const studentId = req.user!.studentId || req.user!.username;
 
-    const assignment = await StudentTestAssignmentModel.findById(assignmentId);
-    if (!assignment) return res.status(404).json({ error: 'Test not found' });
-    if (assignment.studentId !== studentId) return res.status(403).json({ error: 'Access denied' });
+    const assignment = await StudentTestAssignmentModel.findOne({ _id: assignmentId, studentId });
+    if (!assignment || assignment.studentId !== studentId) {
+      return res.status(404).json({ error: 'Assessment not found', code: 'ASSESSMENT_NOT_FOUND' });
+    }
 
     // Block submit if assessment is temporarily paused
     const pubTest = await PublishedTestModel.findById(assignment.publishedTestId);

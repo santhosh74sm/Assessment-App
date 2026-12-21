@@ -2,8 +2,11 @@ import '../testRuntime.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import mongoose from 'mongoose';
 import type { ClientSession } from 'mongoose';
+import { PublishedTestModel, StudentTestAssignmentModel } from '../../database/models.ts';
 import {
+  createStudentAssessmentsRouter,
   finalizeCompletedAssignmentWithHistory,
   markAssignmentIncomplete,
   startAssignmentWithStudentStatus,
@@ -105,11 +108,12 @@ function createHarness(options: {
       for (const [key, value] of Object.entries(update.$inc || {})) assignment[key] = (assignment[key] || 0) + Number(value);
       return structuredClone(assignment);
     },
-    findById() {
+    findOne(filter: Record<string, any>) {
       return {
         async session(session: ClientSession) {
           const draft = (session as any).state as State;
           if (!draft.assignment) return null;
+          if (draft.assignment._id !== filter._id || draft.assignment.studentId !== filter.studentId) return null;
           return structuredClone(draft.assignment);
         },
       };
@@ -413,4 +417,91 @@ test('deadline completion is separate from explicit incomplete exits and locks',
   assert.match(source, /markAssignmentIncomplete\(assignmentId, studentId, requestedExitType, reason\)/);
   assert.match(source, /markAssignmentIncomplete\(assignmentId, studentId, exitType, reason\)/);
   assert.match(source, /'LOGOUT',\s*'Student logged out during active assessment'/);
+});
+
+test('foreign and missing assignment IDs have identical student route responses', async () => {
+  const restores: Array<() => void> = [];
+  const replace = (target: any, key: string, value: any) => {
+    const previous = Object.getOwnPropertyDescriptor(target, key);
+    Object.defineProperty(target, key, { configurable: true, writable: true, value });
+    restores.push(() => previous ? Object.defineProperty(target, key, previous) : delete target[key]);
+  };
+  const noOp = (_req: any, _res: any, next: () => void) => next();
+  const router = createStudentAssessmentsRouter({
+    parseJson1MiB: noOp, parseJson5MiB: noOp, answerRateLimiter: noOp,
+    requireStudentRole: () => noOp, getServerAuthoritativeNow: () => new Date(), escapeRegExp: value => value,
+  });
+  const invoke = async (action: string, assignmentId: string, role = 'student') => {
+    const route = (router as any).stack.find((layer: any) =>
+      layer.route?.path === `/student/tests/:assignmentId/${action}`).route;
+    let status = 200;
+    let body: any;
+    const req: any = {
+      user: { role, studentId: 'student-A', username: 'student-A' },
+      params: { assignmentId },
+      body: { studentId: 'student-B', schoolId: 'other-school', publishedTestId: 'other-publication', questionId: 'foreign-question' },
+    };
+    const res: any = {
+      status(code: number) { status = code; return this; },
+      json(value: any) { body = value; return this; },
+    };
+    await route.stack.at(-1).handle(req, res, (error: unknown) => { if (error) throw error; });
+    return { status, body };
+  };
+  let assignmentReads = 0;
+  let downstreamReads = 0;
+  let writes = 0;
+  const assignments = new Map<string, any>([
+    ['own', { _id: 'own', studentId: 'student-A', schoolId: 'school-A', publishedTestId: 'publication-A', status: 'COMPLETED' }],
+  ]);
+  for (const scenario of ['start', 'resume', 'answer', 'submit', 'exit', 'lock']) {
+    for (const [school, schoolId] of [['same', 'school-A'], ['other', 'school-B']]) {
+      const id = `foreign-${school}-school-${scenario}`;
+      assignments.set(id, { _id: id, studentId: 'student-B', schoolId, publishedTestId: 'publication-B', status: 'IN_PROGRESS' });
+    }
+  }
+  try {
+    replace(mongoose, 'startSession', async () => ({ withTransaction: (run: () => unknown) => run(), endSession() {} }));
+    replace(StudentTestAssignmentModel, 'findOne', (filter: any) => {
+      assert.deepEqual(filter, { _id: filter._id, studentId: 'student-A' });
+      assignmentReads++;
+      const candidate = assignments.get(filter._id);
+      const value = candidate?.studentId === filter.studentId ? candidate : null;
+      return { session: async () => value, then: (resolve: (value: any) => unknown) => Promise.resolve(value).then(resolve) };
+    });
+    replace(StudentTestAssignmentModel, 'findById', () => { downstreamReads++; throw new Error('Unscoped assignment read'); });
+    replace(StudentTestAssignmentModel, 'findOneAndUpdate', () => { writes++; throw new Error('Unexpected write'); });
+    replace(PublishedTestModel, 'findById', async () => {
+      downstreamReads++;
+      return { startDate: 'Today', endDate: 'Open' };
+    });
+
+    for (const [scenario, action] of [
+      ['start', 'start'], ['resume', 'start'], ['answer', 'answer'],
+      ['submit', 'submit'], ['exit', 'exit'], ['lock', 'lock'],
+    ]) {
+      const sameSchool = await invoke(action, `foreign-same-school-${scenario}`);
+      const otherSchool = await invoke(action, `foreign-other-school-${scenario}`);
+      const missing = await invoke(action, `missing-${scenario}`);
+      assert.deepEqual(sameSchool, missing, scenario);
+      assert.deepEqual(otherSchool, missing, scenario);
+      assert.deepEqual(missing, {
+        status: 404,
+        body: { error: 'Assessment not found', code: 'ASSESSMENT_NOT_FOUND' },
+      });
+    }
+    assert.equal(downstreamReads, 0);
+    assert.equal(writes, 0);
+    assert.equal(assignmentReads, 24);
+    for (const action of ['start', 'answer', 'submit']) {
+      assert.equal((await invoke(action, 'own')).status, 400);
+    }
+    assert.equal(downstreamReads, 3);
+    for (const action of ['exit', 'lock']) {
+      assert.equal((await invoke(action, 'own')).status, 409);
+    }
+    assert.equal((await invoke('start', 'own', 'super_admin')).status, 403);
+  } finally {
+    restores.reverse().forEach(restore => restore());
+  }
 });

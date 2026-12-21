@@ -140,7 +140,7 @@ test('a roster transfer keeps assigned tests visible and startable without delet
   replace(PublishedTestModel, 'updateOne', async () => ({ matchedCount: 1 }), restores);
   replace(QuestionModel, 'find', () => query([{ _id: questionId }]), restores);
   replace(StudentTestAssignmentModel, 'find', () => query([assignment]), restores);
-  replace(StudentTestAssignmentModel, 'findById', async () => assignment, restores);
+  replace(StudentTestAssignmentModel, 'findOne', async () => assignment, restores);
   for (const method of ['deleteOne', 'deleteMany']) {
     replace(StudentTestAssignmentModel, method, () => assert.fail('Unexpected deletion'), restores);
   }
@@ -306,7 +306,7 @@ test('student resume preserves the active deadline and repairs legacy progress p
   };
   let writes = 0;
   replace(PublishedTestModel, 'findById', async () => ({ startDate: 'Today', endDate: 'Open' }), restores);
-  replace(StudentTestAssignmentModel, 'findById', async () => assignment, restores);
+  replace(StudentTestAssignmentModel, 'findOne', async () => assignment, restores);
   replace(PublishHistoryStudentsModel, 'find', () => ({
     exec: async () => [{ _id: 'row', studentId, status: 'IN_PROGRESS' }],
   }), restores);
