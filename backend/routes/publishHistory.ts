@@ -33,6 +33,22 @@ function publicationStatus(source?: { status?: string; isPaused?: boolean } | nu
   return { status: isPaused ? 'PAUSED' as const : 'ACTIVE' as const, isPaused };
 }
 
+function normalizeHistoryImages(images: unknown): unknown {
+  if (!Array.isArray(images)) return images;
+  return images.map((image) => {
+    if (!image || typeof image !== 'object' || Array.isArray(image)) return image;
+    const normalized = { ...image } as Record<string, unknown>;
+    if (normalized.caption === null) delete normalized.caption;
+    if (normalized.optionIndex === null) delete normalized.optionIndex;
+    return normalized;
+  });
+}
+
+function normalizeSnapshotImages(snapshot: any) {
+  if (!Array.isArray(snapshot.images)) return snapshot;
+  return { ...snapshot, images: normalizeHistoryImages(snapshot.images) };
+}
+
 // Get All Publish History
 router.get('/publish-history', authenticate, requireRole('super_admin'), async (_req: Request, res: Response, next: express.NextFunction) => {
   try {
@@ -429,12 +445,12 @@ router.get('/publish-history/:publishId', authenticate, requireRole('super_admin
             ? Boolean(liveQ.defaultInput)
             : (snap.defaultInput !== undefined ? Boolean(snap.defaultInput) : true),
           metadata: (liveQ ? liveQ.metadata : snap.metadata) || {},
-          images:
+          images: normalizeHistoryImages(
             Array.isArray(snap.images) && snap.images.length > 0
               ? snap.images
               : Array.isArray(liveQ?.images) && liveQ.images.length > 0
               ? liveQ.images
-              : [],
+              : []),
           imageLayout:
             snap.imageLayout && snap.imageLayout !== 'auto'
               ? snap.imageLayout
@@ -508,6 +524,7 @@ router.get('/publish-history/:publishId', authenticate, requireRole('super_admin
       studentsStatus,
       completedStudents,
       notCompletedStudents,
+      questionsSnapshot: storedSnapshot.map(normalizeSnapshotImages),
       questions: historicalQuestions,
       questionSummary,
       totalQuestionsCount: historicalQuestions.length,

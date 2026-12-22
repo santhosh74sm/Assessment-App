@@ -239,7 +239,7 @@ function isHistoryQuestion(value: unknown): value is PublishHistoryQuestionSnaps
     (value.images === undefined || (Array.isArray(value.images) && value.images.every(isHistoryImagePreview)));
 }
 
-function isPublishHistoryDetail(value: unknown): value is PublishHistoryDetail {
+export function isPublishHistoryDetail(value: unknown): value is PublishHistoryDetail {
   return isRecord(value) && typeof value.publishId === 'string' && typeof value.publishName === 'string' &&
     (value.studentsStatus === undefined || (Array.isArray(value.studentsStatus) && value.studentsStatus.every(isAssignedStudent))) &&
     (value.completedStudents === undefined || (Array.isArray(value.completedStudents) && value.completedStudents.every(isAssignedStudent))) &&

@@ -4,7 +4,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import mongoose from 'mongoose';
 import type { ClientSession } from 'mongoose';
-import { PublishedTestModel, StudentTestAssignmentModel } from '../../database/models.ts';
+import {
+  AuthSessionModel,
+  PublishHistoryModel,
+  PublishHistoryStudentsModel,
+  PublishedTestModel,
+  StudentTestAssignmentModel,
+} from '../../database/models.ts';
 import {
   createStudentAssessmentsRouter,
   finalizeCompletedAssignmentWithHistory,
@@ -16,6 +22,7 @@ import {
   validateStudentAnswerValue,
   type AssignmentHistoryFinalizationDependencies,
 } from './studentAssessments.ts';
+import { finalizeOverdueAssignment } from '../services/assessmentDeadlineWorker.ts';
 
 test('completion history uses IST date and time independent of server timezone', () => {
   const instant = new Date('2026-12-15T18:45:00Z');
@@ -272,6 +279,120 @@ test('repeated and concurrent completion requests increment the parent counter o
   assert.equal(harness.state.assignment?.status, 'COMPLETED');
   assert.equal(harness.state.history?.completedCount, 1);
   assert.equal(await completionCall(harness), null);
+});
+
+test('SA-03 manual submit and deadline finalization race preserves the single winning completion', async () => {
+  for (const winner of ['deadline', 'manual'] as const) {
+    const harness = createHarness();
+    const question = { questionId: 'question-1', groupName: 'G', difficulty: 'Easy',
+      content: 'Q', options: ['A', 'B'], points: 5, correctAnswer: 'A',
+      studentAnswer: null, writtenExplanation: '', isCorrect: false,
+      earnedPoints: 0, timeTakenSeconds: 0 };
+    Object.assign(harness.state.assignment!, {
+      questions: [question], activeQuestionStartedAt: new Date(Date.now() - 1000),
+      activeQuestionDeadlineAt: null,
+    });
+    const deadlineSnapshot = structuredClone(harness.state.assignment);
+    const restores: Array<() => void> = [];
+    const replace = (target: any, key: string, value: any) => {
+      const prior = Object.getOwnPropertyDescriptor(target, key);
+      Object.defineProperty(target, key, { configurable: true, writable: true, value });
+      restores.push(() => prior ? Object.defineProperty(target, key, prior) : delete target[key]);
+    };
+    const noOp = (_req: any, _res: any, next: () => void) => next();
+    const router = createStudentAssessmentsRouter({
+      parseJson1MiB: noOp, parseJson5MiB: noOp, answerRateLimiter: noOp,
+      requireStudentRole: () => noOp, getServerAuthoritativeNow: () => new Date(), escapeRegExp: value => value,
+    });
+    const submitRoute = (router as any).stack.find((layer: any) =>
+      layer.route?.path === '/student/tests/:assignmentId/submit').route;
+    let submitCalls = 0;
+    const submit = async () => {
+      submitCalls++;
+      let status = 200;
+      let body: any;
+      const req: any = { user: { role: 'student', studentId: 'student-1', username: 'student-1' },
+        params: { assignmentId: 'assignment-1' },
+        body: { answers: [{ questionId: 'question-1', answer: 'A', writtenExplanation: 'Manual answer' }] } };
+      const res: any = { status(code: number) { status = code; return this; },
+        json(value: any) { body = value; return this; } };
+      await submitRoute.stack.at(-1).handle(req, res, (error: unknown) => { if (error) throw error; });
+      return { status, body };
+    };
+    let releaseRead!: () => void;
+    let readStarted!: () => void;
+    const readSignal = new Promise<void>((resolve) => { readStarted = resolve; });
+    const readGate = new Promise<void>((resolve) => { releaseRead = resolve; });
+    let releaseWrite!: () => void;
+    let writeStarted!: () => void;
+    const writeSignal = new Promise<void>((resolve) => { writeStarted = resolve; });
+    const writeGate = new Promise<void>((resolve) => { releaseWrite = resolve; });
+    let statusWrites = 0;
+    try {
+      replace(mongoose, 'startSession', harness.dependencies.startSession);
+      replace(StudentTestAssignmentModel, 'findOne', async () => {
+        const snapshot = structuredClone(harness.state.assignment);
+        if (winner === 'deadline') { readStarted(); await readGate; }
+        return snapshot;
+      });
+      replace(PublishedTestModel, 'findById', async () => ({ startDate: 'Today', endDate: 'Open' }));
+      replace(StudentTestAssignmentModel, 'findOneAndUpdate', async (...args: any[]) => {
+        if (winner === 'manual') { writeStarted(); await writeGate; }
+        return harness.dependencies.assignmentModel.findOneAndUpdate(...args);
+      });
+      replace(PublishHistoryModel, 'updateOne', (...args: any[]) =>
+        harness.dependencies.historyModel.updateOne(...args));
+      replace(PublishHistoryStudentsModel, 'find', () => {
+        let session: any;
+        return { session(value: any) { session = value; return this; },
+          exec: async () => session.state.statuses };
+      });
+      replace(PublishHistoryStudentsModel, 'updateOne', async (filter: any, update: any, options: any) => {
+        const row = options.session.state.statuses.find((status: any) =>
+          status._id === filter._id && status.publishId === filter.publishId && status.studentId === filter.studentId);
+        if (!row) return { matchedCount: 0 };
+        Object.assign(row, update.$set);
+        statusWrites++;
+        return { matchedCount: 1, modifiedCount: 1 };
+      });
+      const auto = () => finalizeOverdueAssignment(
+        deadlineSnapshot, new Date(0), new Date(1),
+        ((...args: any[]) => (finalizeCompletedAssignmentWithHistory as any)(...args, harness.dependencies)) as any,
+      );
+      if (winner === 'deadline') {
+        const pendingSubmit = submit();
+        await readSignal;
+        assert.equal(await auto(), true);
+        releaseRead();
+        const losingSubmit = await pendingSubmit;
+        assert.equal(losingSubmit.status, 409);
+        assert.equal(losingSubmit.body.error, 'The assessment changed in another session. Refresh to see its latest status.');
+      } else {
+        const pendingSubmit = submit();
+        await writeSignal;
+        const pendingAuto = auto();
+        releaseWrite();
+        const winningSubmit = await pendingSubmit;
+        assert.equal(winningSubmit.status, 200);
+        assert.equal(winningSubmit.body.status, 'COMPLETED');
+        assert.equal(winningSubmit.body.scoreOutOf100, 100);
+        assert.equal(await pendingAuto, false);
+      }
+      assert.equal(submitCalls, 1);
+      assert.equal(harness.state.assignment?.status, 'COMPLETED');
+      assert.equal(harness.state.assignment?.scoreOutOf100, winner === 'manual' ? 100 : 0);
+      assert.equal(harness.state.assignment?.questions[0].studentAnswer, winner === 'manual' ? 'A' : null);
+      assert.equal(harness.state.assignment?.questions[0].writtenExplanation, winner === 'manual' ? 'Manual answer' : '');
+      assert.equal(harness.state.statuses[0].status, 'COMPLETED');
+      assert.equal(harness.state.statuses[0].scoreOutOf100, winner === 'manual' ? 100 : 0);
+      assert.equal(harness.state.history?.completedCount, 1);
+      assert.equal(harness.statusWriteCalls + statusWrites, 1);
+    } finally {
+      releaseRead();
+      releaseWrite();
+      restores.reverse().forEach((restore) => restore());
+    }
+  }
 });
 
 test('missing parent Publish History aborts completion', async () => {
@@ -717,6 +838,126 @@ test('foreign and missing assignment IDs have identical student route responses'
       assert.equal((await invoke(action, 'own')).status, 409);
     }
     assert.equal((await invoke('start', 'own', 'super_admin')).status, 403);
+  } finally {
+    restores.reverse().forEach(restore => restore());
+  }
+});
+
+test('SA-05 student logout counts only confirmed INCOMPLETE transitions and revokes session', async () => {
+  const restores: Array<() => void> = [];
+  const replace = (target: any, key: string, value: any) => {
+    const previous = Object.getOwnPropertyDescriptor(target, key);
+    Object.defineProperty(target, key, { configurable: true, writable: true, value });
+    restores.push(() => previous ? Object.defineProperty(target, key, previous) : delete target[key]);
+  };
+  const noOp = (_req: any, _res: any, next: () => void) => next();
+  const router = createStudentAssessmentsRouter({
+    parseJson1MiB: noOp, parseJson5MiB: noOp, answerRateLimiter: noOp,
+    requireStudentRole: () => noOp, getServerAuthoritativeNow: () => new Date('2026-12-01T10:00:00Z'), escapeRegExp: value => value,
+  });
+  const route = (router as any).stack.find((layer: any) => layer.route?.path === '/student/logout').route;
+
+  const assignments = new Map<string, any>([
+    ['a-ok', { _id: 'a-ok', studentId: 'student-1', publishedTestId: 'pub-open', status: 'IN_PROGRESS', exitType: null, questions: [] }],
+    ['a-race-completed', { _id: 'a-race-completed', studentId: 'student-1', publishedTestId: 'pub-open', status: 'IN_PROGRESS', exitType: null, questions: [] }],
+    ['a-already-incomplete', { _id: 'a-already-incomplete', studentId: 'student-1', publishedTestId: 'pub-open', status: 'INCOMPLETE', exitType: 'EXIT', questions: [] }],
+    ['a-expired', { _id: 'a-expired', studentId: 'student-1', publishedTestId: 'pub-expired', status: 'IN_PROGRESS', exitType: null, questions: [] }],
+  ]);
+  const statuses = new Map<string, any>([
+    ['pub-open', { _id: 'st-1', publishId: 'pub-open', studentId: 'student-1', status: 'IN_PROGRESS', exitType: null }],
+    ['pub-expired', { _id: 'st-2', publishId: 'pub-expired', studentId: 'student-1', status: 'IN_PROGRESS', exitType: null }],
+  ]);
+  const history = { publishId: 'pub-open', incompleteCount: 0, completedCount: 0 };
+  let revoked = 0;
+  let clearedCookies = 0;
+  let studentQueryCount = 0;
+
+  try {
+    replace(mongoose.connection, 'readyState', 1);
+    replace(mongoose, 'startSession', async () => ({ withTransaction: async (fn: () => unknown) => fn(), endSession: async () => {} }));
+    replace(AuthSessionModel, 'deleteOne', async () => { revoked++; return { deletedCount: 1 }; });
+    replace(PublishedTestModel, 'findById', (id: string) => {
+      const value = id === 'pub-expired'
+        ? { _id: 'pub-expired', startDate: '2026-11-01', startTime: '12:00 AM', endDate: '2026-11-02', endTime: '11:59 PM' }
+        : { _id: 'pub-open', startDate: 'Today', endDate: 'Open' };
+      return { session: async () => value, then: (resolve: (v: any) => unknown) => Promise.resolve(value).then(resolve) };
+    });
+    replace(StudentTestAssignmentModel, 'find', async () => {
+      studentQueryCount++;
+      // Simulate stale initial query returning active, raced, already-incomplete, and expired assignments.
+      return ['a-ok', 'a-race-completed', 'a-already-incomplete', 'a-expired'].map((id) => assignments.get(id));
+    });
+    replace(StudentTestAssignmentModel, 'findOne', (filter: any) => ({
+      session: async () => {
+        const current = assignments.get(filter._id);
+        return current && current.studentId === filter.studentId ? structuredClone(current) : null;
+      },
+    }));
+    replace(StudentTestAssignmentModel, 'findOneAndUpdate', async (filter: any, update: any) => {
+      const current = assignments.get(filter._id);
+      if (filter._id === 'a-race-completed') {
+        // Simulate concurrent completion finishing between read and atomic update.
+        current.status = 'COMPLETED';
+        return null;
+      }
+      if (!current || current.studentId !== filter.studentId || current.status !== filter.status) return null;
+      Object.assign(current, update.$set);
+      return structuredClone(current);
+    });
+    replace(PublishHistoryStudentsModel, 'find', (filter: any) => {
+      const row = statuses.get(filter.publishId);
+      const rows = row ? [row] : [];
+      return {
+        session: () => ({ exec: async () => rows }),
+        exec: async () => rows,
+      };
+    });
+    replace(PublishHistoryStudentsModel, 'updateOne', async (filter: any, update: any) => {
+      const row = [...statuses.values()].find((r) => r._id === filter._id);
+      if (!row) return { matchedCount: 0 };
+      Object.assign(row, update.$set);
+      return { matchedCount: 1, modifiedCount: 1 };
+    });
+    replace(PublishHistoryModel, 'updateOne', async (filter: any, update: any) => {
+      if (filter.publishId !== history.publishId) return { matchedCount: 0 };
+      history.incompleteCount += update.$inc?.incompleteCount || 0;
+      return { matchedCount: 1 };
+    });
+
+    const invokeLogout = async (role: string) => {
+      let status = 200;
+      let body: any;
+      const req: any = { user: { role, sid: 'sid-1', userId: 'u-1', studentId: 'student-1', username: 'student-1' } };
+      const res: any = {
+        status(code: number) { status = code; return this; },
+        clearCookie() { clearedCookies++; return this; },
+        json(value: any) { body = value; return this; },
+      };
+      await route.stack.at(-1).handle(req, res, (error: unknown) => { if (error) throw error; });
+      return { status, body };
+    };
+
+    const studentRes = await invokeLogout('student');
+    assert.equal(studentRes.status, 200);
+    assert.equal(studentRes.body.success, true);
+    assert.equal(studentRes.body.markedIncompleteCount, 1);
+    assert.equal(assignments.get('a-ok').status, 'INCOMPLETE');
+    assert.equal(assignments.get('a-ok').exitType, 'LOGOUT');
+    assert.equal(assignments.get('a-race-completed').status, 'COMPLETED');
+    assert.equal(assignments.get('a-race-completed').exitType, null);
+    assert.equal(assignments.get('a-already-incomplete').exitType, 'EXIT');
+    assert.equal(assignments.get('a-expired').status, 'IN_PROGRESS');
+    assert.equal(history.incompleteCount, 1);
+    assert.equal(revoked, 1);
+    assert.equal(clearedCookies, 3);
+
+    const beforeAdminQueries = studentQueryCount;
+    const adminRes = await invokeLogout('super_admin');
+    assert.equal(adminRes.status, 200);
+    assert.equal(adminRes.body.success, true);
+    assert.equal(studentQueryCount, beforeAdminQueries);
+    assert.equal(revoked, 2);
+    assert.equal(clearedCookies, 6);
   } finally {
     restores.reverse().forEach(restore => restore());
   }

@@ -430,7 +430,21 @@ function AppContent() {
       let accessToken = initialToken;
       let csrfToken = getCsrfToken();
       let refreshed = false;
-      const postLogout = (path: string) => fetch(path, {
+      const fetchLogoutWithTimeout = async (path: string, init: RequestInit) => {
+        const controller = new AbortController();
+        let rejectDeadline!: (error: Error) => void;
+        const deadline = new Promise<never>((_, reject) => { rejectDeadline = reject; });
+        const timeout = setTimeout(() => {
+          controller.abort();
+          rejectDeadline(new Error('Logout request timed out.'));
+        }, 15000);
+        try {
+          return await Promise.race([deadline, fetch(path, { ...init, signal: controller.signal })]);
+        } finally {
+          clearTimeout(timeout);
+        }
+      };
+      const postLogout = (path: string) => fetchLogoutWithTimeout(path, {
         method: 'POST', credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
@@ -443,10 +457,10 @@ function AppContent() {
         if ((response.status === 401 || response.status === 409) && !refreshed) {
           // Explicit sign-out recovery only. A valid refresh cookie may outlive the access token.
           refreshed = true;
-          const refreshResponse = await fetch('/api/auth/refresh', { method: 'POST', credentials: 'same-origin' });
+          const refreshResponse = await fetchLogoutWithTimeout('/api/auth/refresh', { method: 'POST', credentials: 'same-origin' });
           if (refreshResponse.ok) {
-            const data = await refreshResponse.json();
-            if (typeof data.token === 'string' && typeof data.csrfToken === 'string') {
+            const data = await refreshResponse.json().catch(() => null);
+            if (isRecord(data) && typeof data.token === 'string' && typeof data.csrfToken === 'string') {
               accessToken = data.token;
               csrfToken = data.csrfToken;
               response = await postLogout(path);
@@ -455,7 +469,13 @@ function AppContent() {
         }
         return response;
       };
+      const confirmLogoutResponse = async (response: Response) => {
+        if (!response.ok || response.status !== 200) return false;
+        const body = await response.json().catch(() => null);
+        return isRecord(body) && body.success === true;
+      };
       const completeLogout = () => {
+        setCsrfToken(null);
         clearLogoutPending();
         setLogoutPending(false);
         try {
@@ -471,7 +491,7 @@ function AppContent() {
       };
       if (stage === 'student') {
         const studentResponse = await requestLogout('/api/student/logout');
-        if (studentResponse.ok) {
+        if (await confirmLogoutResponse(studentResponse)) {
           // Student logout also revokes the auth session and clears its cookies.
           completeLogout();
           return;
@@ -480,7 +500,7 @@ function AppContent() {
         setLogoutPendingStage('auth');
       }
       const authResponse = await requestLogout('/api/auth/logout');
-      if (!authResponse.ok || authResponse.status !== 200) throw new Error('Authentication logout was not confirmed.');
+      if (!await confirmLogoutResponse(authResponse)) throw new Error('Authentication logout was not confirmed.');
       completeLogout();
     } catch (e) {
       console.error('Logout error', e);

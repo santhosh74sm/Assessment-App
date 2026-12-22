@@ -36,6 +36,7 @@ export function ProfileMenu({
   const menuRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const modalRef = useRef<HTMLDivElement>(null);
+  const logoutTriggeredRef = useRef(false);
   const [menuCoords, setMenuCoords] = useState<{
     top: number;
     right: number;
@@ -115,6 +116,7 @@ export function ProfileMenu({
   // Lock body scroll when logout confirmation modal is open
   useEffect(() => {
     if (showConfirmModal && typeof document !== 'undefined') {
+      logoutTriggeredRef.current = false;
       const prevOverflow = document.body.style.overflow;
       document.body.style.overflow = 'hidden';
       const previousFocus = buttonRef.current;
@@ -148,6 +150,8 @@ export function ProfileMenu({
   };
 
   const handleConfirmLogout = () => {
+    if (logoutTriggeredRef.current) return;
+    logoutTriggeredRef.current = true;
     setShowConfirmModal(false);
     onLogout();
   };

@@ -6,11 +6,20 @@ import {
   ArrowRight,
   Trophy,
 } from 'lucide-react';
-import { FlameMiniGameCanvas } from './FlameMiniGameCanvas.tsx';
+import { FlameMiniGameCanvas, containDialogFocus, inertOutsideDialog } from './FlameMiniGameCanvas.tsx';
 import { ProfileMenu } from './ProfileMenu.tsx';
 import { StudentDashboardList } from './StudentDashboardList.tsx';
 import confetti from 'canvas-confetti';
-import { getAttemptPosition, saveStudentAnswer, type PendingStudentAnswer } from '../utils/studentAnswerSave.ts';
+import {
+  classifySubmitResponse,
+  fetchJsonWithTimeout,
+  formatIncompleteMessage,
+  getAttemptPosition,
+  reconcileSubmissionStatus,
+  saveStudentAnswer,
+  type PendingStudentAnswer,
+  type SubmissionPhase,
+} from '../utils/studentAnswerSave.ts';
 import { formatClassLabel } from '../utils/formatClassLabel.ts';
 import { scheduleEligibilityRefresh } from '../utils/studentDashboardEligibility.ts';
 import { groupStudentAssessments } from '../utils/studentDashboardPresentation.ts';
@@ -22,7 +31,7 @@ import type { StudentAnswerValue } from '../../shared/types/index.ts';
 interface StudentPortalProps {
   token: string;
   user: AuthenticatedUser;
-  onLogout: () => void;
+  onLogout: () => void | Promise<void>;
 }
 
 function PuzzleMark() {
@@ -67,6 +76,16 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
   const [testResult, setTestResult] = useState<Record<string, unknown> | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submissionPhase, setSubmissionPhase] = useState<SubmissionPhase>('idle');
+  const [submissionNotice, setSubmissionNotice] = useState<string | null>(null);
+  const [submissionNeedsCheck, setSubmissionNeedsCheck] = useState(false);
+  const submissionPhaseRef = useRef<SubmissionPhase>('idle');
+  const submissionNeedsCheckRef = useRef(false);
+  const submissionGenRef = useRef(0);
+  const submissionAbortRef = useRef<AbortController | null>(null);
+  const deadlineReachedRef = useRef(false);
+  const logoutInProgressRef = useRef(false);
+  const unmountedRef = useRef(false);
   const [isSavingAnswer, setIsSavingAnswer] = useState(false);
   const [answerSaveFailed, setAnswerSaveFailed] = useState(false);
   const isSavingAnswerRef = useRef(false);
@@ -74,6 +93,42 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
   const pendingAnswerSavesRef = useRef<Set<Promise<void>>>(new Set());
 
   const answerSaveFailureMessage = "We couldn't save your answer. Your answer is still here. Retry saving before continuing or exiting.";
+
+  const getSubmissionPhase = (): SubmissionPhase => submissionPhaseRef.current;
+
+  const updateSubmissionPhase = (phase: SubmissionPhase) => {
+    submissionPhaseRef.current = phase;
+    setSubmissionPhase(phase);
+    const submitting = phase === 'submitting';
+    isSubmittingRef.current = submitting;
+    setIsSubmitting(submitting);
+  };
+
+  const setSubmissionNeedsCheckState = (value: boolean) => {
+    submissionNeedsCheckRef.current = value;
+    setSubmissionNeedsCheck(value);
+  };
+
+  const isAssessmentDeadlineReached = () =>
+    deadlineReachedRef.current ||
+    (deadlineMonotonicAtRef.current != null && performance.now() >= deadlineMonotonicAtRef.current);
+
+  const stopAssessmentTimers = () => {
+    if (timerIntervalRef.current) {
+      clearInterval(timerIntervalRef.current);
+      timerIntervalRef.current = null;
+    }
+  };
+
+  const cancelSubmissionRecovery = (resetPhase = true) => {
+    submissionGenRef.current++;
+    submissionAbortRef.current?.abort();
+    submissionAbortRef.current = null;
+    pendingExpiryRef.current = null;
+    if (resetPhase) {
+      updateSubmissionPhase('idle');
+    }
+  };
 
   const waitForPendingAnswerSaves = async () => {
     const pendingSaves = Array.from(pendingAnswerSavesRef.current);
@@ -109,6 +164,10 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
   useEffect(() => {
     isSubmittingRef.current = isSubmitting;
   }, [isSubmitting]);
+
+  useEffect(() => {
+    deadlineReachedRef.current = deadlineReached;
+  }, [deadlineReached]);
 
   const getHeaders = () => getAuthHeaders(token);
   const headers = getHeaders();
@@ -181,9 +240,15 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
   };
 
   useEffect(() => {
+    unmountedRef.current = false;
     loadStudentTests();
     refreshProfile();
-    return cancelAssessmentListRequest;
+    return () => {
+      unmountedRef.current = true;
+      cancelAssessmentListRequest();
+      cancelSubmissionRecovery(false);
+      stopAssessmentTimers();
+    };
   }, []);
 
   useEffect(() => {
@@ -193,6 +258,122 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
     });
   }, [assessmentList, activeTest]);
 
+  const fetchBoundedStatus = (testId: string, signal?: AbortSignal) =>
+    fetchJsonWithTimeout(
+      authenticatedFetch,
+      `/api/student/tests/${testId}/status`,
+      { headers: getClientHeaders(), cache: 'no-store' },
+      5000,
+      signal,
+    );
+
+  const applyCompletedSubmission = (testId: string, result: Record<string, unknown>, celebrate: boolean) => {
+    if (unmountedRef.current || logoutInProgressRef.current) return;
+    const current = activeTestRef.current;
+    if (!current || (current.assignmentId || current._id || current.id) !== testId) return;
+    cancelSubmissionRecovery(true);
+    stopAssessmentTimers();
+    setSubmissionNeedsCheckState(false);
+    setSubmissionNotice(null);
+    setErrorMsg(null);
+    pendingAnswerRef.current = null;
+    setAnswerSaveFailed(false);
+    activeTestRef.current = null;
+    setTestResult(result);
+    setActiveTest(null);
+    if (celebrate && !result.autoSubmittedAt) {
+      const prefersReducedMotion =
+        typeof window !== 'undefined' && window.matchMedia
+          ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+          : false;
+      if (!prefersReducedMotion) {
+        confetti({ particleCount: 80, spread: 70, origin: { y: 0.6 } });
+      }
+    }
+    loadStudentTests();
+  };
+
+  const applyTerminalIncomplete = (testId: string, message: string) => {
+    if (unmountedRef.current || logoutInProgressRef.current) return;
+    const current = activeTestRef.current;
+    if (!current || (current.assignmentId || current._id || current.id) !== testId) return;
+    cancelSubmissionRecovery(true);
+    stopAssessmentTimers();
+    setSubmissionNeedsCheckState(false);
+    setSubmissionNotice(null);
+    activeTestRef.current = null;
+    setActiveTest(null);
+    setErrorMsg(message);
+    loadStudentTests();
+  };
+
+  const runSubmissionStatusCheck = async (testId: string, celebrateOnComplete: boolean) => {
+    if (unmountedRef.current || logoutInProgressRef.current) return null;
+    const current = activeTestRef.current;
+    if (!current || (current.assignmentId || current._id || current.id) !== testId) return null;
+
+    const generation = ++submissionGenRef.current;
+    submissionAbortRef.current?.abort();
+    const controller = new AbortController();
+    submissionAbortRef.current = controller;
+    updateSubmissionPhase('checking');
+    setSubmissionNotice('Checking your submission status...');
+    setErrorMsg(null);
+
+    const isStale = () =>
+      unmountedRef.current ||
+      logoutInProgressRef.current ||
+      submissionGenRef.current !== generation ||
+      (activeTestRef.current?.assignmentId || activeTestRef.current?._id || activeTestRef.current?.id) !== testId;
+
+    const outcome = await reconcileSubmissionStatus({
+      fetchStatus: (signal) => fetchBoundedStatus(testId, signal),
+      signal: controller.signal,
+      isCancelled: isStale,
+    });
+    if (submissionAbortRef.current === controller) submissionAbortRef.current = null;
+    if (!outcome || isStale()) return null;
+
+    if (outcome.kind === 'completed') {
+      applyCompletedSubmission(testId, outcome.result, celebrateOnComplete);
+    } else if (outcome.kind === 'incomplete') {
+      applyTerminalIncomplete(testId, outcome.message);
+    } else if (outcome.kind === 'not_started') {
+      cancelSubmissionRecovery(true);
+      stopAssessmentTimers();
+      setSubmissionNeedsCheckState(false);
+      setSubmissionNotice(null);
+      activeTestRef.current = null;
+      setActiveTest(null);
+      setErrorMsg(outcome.message);
+      loadStudentTests();
+    } else if (outcome.kind === 'auth_error') {
+      updateSubmissionPhase('idle');
+      setSubmissionNotice(null);
+      setErrorMsg(outcome.message);
+    } else if (outcome.kind === 'active') {
+      updateSubmissionPhase('idle');
+    } else {
+      updateSubmissionPhase('unconfirmed');
+      setSubmissionNotice(outcome.message);
+    }
+    return outcome;
+  };
+
+  const handleRetrySubmissionStatus = async () => {
+    const test = activeTestRef.current;
+    if (!test || logoutInProgressRef.current || isSubmittingRef.current || submissionPhaseRef.current === 'checking') return;
+    const testId = test.assignmentId || test._id || test.id;
+    const outcome = await runSubmissionStatusCheck(testId, true);
+    if (outcome?.kind === 'active' && activeTestRef.current === test && !unmountedRef.current && !logoutInProgressRef.current) {
+      if (isAssessmentDeadlineReached()) {
+        setSubmissionNotice(null);
+        return;
+      }
+      setSubmissionNotice('Your assessment is still active and your previous submission could not be confirmed. Your answer and explanation are preserved. You may try submitting again.');
+    }
+  };
+
   useEffect(() => {
     if (!activeTest?.assessmentEndAtUtc || !activeTest.serverNow) return;
     const remaining = deadlineMonotonicAtRef.current != null
@@ -201,30 +382,58 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
     if (!Number.isFinite(remaining)) return;
     let cancelled = false;
     let pollTimer: ReturnType<typeof setTimeout> | undefined;
+    let activeController: AbortController | null = null;
+    const testId = activeTest.assignmentId || activeTest._id || activeTest.id;
     const checkFinalization = async () => {
-      if (cancelled) return;
+      if (cancelled || activeTestRef.current !== activeTest || logoutInProgressRef.current) return;
+      if (submissionPhaseRef.current === 'submitting' || submissionPhaseRef.current === 'checking') {
+        pollTimer = setTimeout(checkFinalization, 3000);
+        return;
+      }
+      const controller = new AbortController();
+      activeController = controller;
       try {
-        const testId = activeTest.assignmentId || activeTest.id;
-        const response = await authenticatedFetch(`/api/student/tests/${testId}/status`, { headers: getClientHeaders() });
-        if (response.ok) {
-          const result = await response.json();
-          if (result.status === 'COMPLETED') {
-            if (cancelled) return;
-            activeTestRef.current = null;
-            setActiveTest(null);
-            setTestResult(result);
-            loadStudentTests();
+        const outcome = await fetchBoundedStatus(testId, controller.signal);
+        if (cancelled || activeTestRef.current !== activeTest || logoutInProgressRef.current) return;
+        if (outcome.ok && !outcome.parseFailed && outcome.body && typeof outcome.body === 'object' && !Array.isArray(outcome.body)) {
+          const body = outcome.body as Record<string, unknown>;
+          if (body.status === 'COMPLETED') {
+            applyCompletedSubmission(testId, body, false);
+            return;
+          }
+          if (body.status === 'INCOMPLETE' || body.status === 'LOCKED_INCOMPLETE') {
+            applyTerminalIncomplete(testId, formatIncompleteMessage(typeof body.exitType === 'string' ? body.exitType : null));
             return;
           }
         }
+        if (!outcome.ok && (outcome.status === 401 || outcome.status === 403 || outcome.status === 404)) {
+          setErrorMsg(
+            outcome.status === 401
+              ? 'Your session has expired. Please sign in again to check your assessment status.'
+              : outcome.status === 403
+              ? 'You are not authorized to check this assessment status.'
+              : 'Assessment not found.',
+          );
+          return;
+        }
       } catch { /* Recovery continues while the connection is unavailable. */ }
+      finally {
+        if (activeController === controller) activeController = null;
+      }
       if (!cancelled) pollTimer = setTimeout(checkFinalization, 3000);
     };
     const deadlineTimer = setTimeout(() => {
+      if (cancelled) return;
+      deadlineReachedRef.current = true;
       setDeadlineReached(true);
       void checkFinalization();
     }, Math.max(0, remaining));
-    return () => { cancelled = true; clearTimeout(deadlineTimer); if (pollTimer) clearTimeout(pollTimer); };
+    return () => {
+      cancelled = true;
+      clearTimeout(deadlineTimer);
+      if (pollTimer) clearTimeout(pollTimer);
+      activeController?.abort();
+    };
   }, [activeTest]);
 
   useEffect(() => {
@@ -288,7 +497,13 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
               if (activeTestRef.current !== activeTest) return;
               // A manual submit may still be in flight when the deadline passes.
               if (isSubmittingRef.current) pendingExpiryRef.current = activeTest;
-              else handleAutoAdvanceOnTimerExpireRef.current();
+              else if (
+                submissionPhaseRef.current === 'idle' &&
+                !submissionNeedsCheckRef.current &&
+                !logoutInProgressRef.current
+              ) {
+                handleAutoAdvanceOnTimerExpireRef.current();
+              }
             }, 0);
           }
         }
@@ -330,13 +545,20 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
     if (deadlineAssignmentRef.current !== assignmentKey) {
       deadlineAssignmentRef.current = assignmentKey;
       deadlineMonotonicAtRef.current = null;
+      deadlineReachedRef.current = false;
+      setDeadlineReached(false);
+      cancelSubmissionRecovery(true);
+      setSubmissionNeedsCheckState(false);
+      setSubmissionNotice(null);
     }
     if (test.assessmentEndAtUtc && test.serverNow) {
       const remaining = Date.parse(test.assessmentEndAtUtc) - Date.parse(test.serverNow);
       if (Number.isFinite(remaining)) {
         const candidate = performance.now() + remaining;
         deadlineMonotonicAtRef.current = Math.min(deadlineMonotonicAtRef.current ?? candidate, candidate);
-        setDeadlineReached((previous) => previous || remaining <= 0 || deadlineMonotonicAtRef.current! <= performance.now());
+        const reached = deadlineReachedRef.current || remaining <= 0 || deadlineMonotonicAtRef.current! <= performance.now();
+        deadlineReachedRef.current = reached;
+        setDeadlineReached(reached);
       }
     }
     const { index, question } = getAttemptPosition(test);
@@ -395,11 +617,37 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
   const exitPendingRef = useRef(false);
   const [exitPending, setExitPending] = useState(false);
   const [exitError, setExitError] = useState<string | null>(null);
+  const exitDialogRef = useRef<HTMLDivElement | null>(null);
+  const exitCancelRef = useRef<HTMLButtonElement | null>(null);
+  const exitTriggerRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!showExitConfirmModal) return;
+    const dialog = exitDialogRef.current;
+    if (!dialog) return;
+    const restoreBackground = inertOutsideDialog(dialog);
+    exitCancelRef.current?.focus();
+    const handleDialogKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!exitPendingRef.current && !exitCancelRef.current?.disabled) setShowExitConfirmModal(false);
+      } else {
+        containDialogFocus(dialog, event);
+      }
+    };
+    document.addEventListener('keydown', handleDialogKeyDown, true);
+    return () => {
+      document.removeEventListener('keydown', handleDialogKeyDown, true);
+      restoreBackground();
+      if (exitTriggerRef.current?.isConnected) exitTriggerRef.current.focus();
+    };
+  }, [showExitConfirmModal]);
 
   // Exit / Abandon Test -> Transitions to INCOMPLETE with Exit Type: EXIT
   const executeAbandonTest = async () => {
     const attempt = activeTestRef.current;
-    if (!attempt || exitPendingRef.current) return;
+    if (!attempt || exitPendingRef.current || isSubmittingRef.current || submissionPhaseRef.current !== 'idle' || logoutInProgressRef.current) return;
     const testId = attempt.assignmentId || attempt.id;
     const url = `/api/student/tests/${testId}`;
     exitPendingRef.current = true;
@@ -446,30 +694,43 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
     }
   };
 
-  const handleAbandonTest = () => {
+  const handleAbandonTest = (event: React.MouseEvent<HTMLButtonElement>) => {
+    exitTriggerRef.current = event.currentTarget;
     setExitError(null);
     setShowExitConfirmModal(true);
   };
 
   const performLogout = async () => {
+    if (logoutInProgressRef.current) return;
+    if (isSubmittingRef.current || submissionPhaseRef.current === 'submitting') {
+      setErrorMsg('Your assessment is currently being submitted. Please wait for confirmation before logging out.');
+      return;
+    }
+    if (submissionPhaseRef.current === 'checking') {
+      setErrorMsg('Checking your submission status. Please wait a moment before logging out.');
+      return;
+    }
+    logoutInProgressRef.current = true;
     try {
-      await waitForPendingAnswerSaves();
-      if (activeTest) {
-        const testId = activeTest.assignmentId || activeTest.id;
-        await authenticatedFetch(`/api/student/tests/${testId}/exit`, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({ exitType: 'LOGOUT', reason: 'Student logged out during active assessment' }),
-        }).catch(console.error);
+      try {
+        await waitForPendingAnswerSaves();
+      } catch (e) {
+        console.error(e);
+        setErrorMsg(answerSaveFailureMessage);
+        return;
       }
-      await fetch('/api/student/logout', {
-        method: 'POST',
-        headers,
-      }).catch(console.error);
-      onLogout();
-    } catch (e) {
-      console.error(e);
-      setErrorMsg(answerSaveFailureMessage);
+      const phaseAfterWait = getSubmissionPhase();
+      if (isSubmittingRef.current || phaseAfterWait === 'submitting' || phaseAfterWait === 'checking') {
+        setErrorMsg('Your assessment submission is being checked. Please wait a moment before logging out.');
+        return;
+      }
+      cancelSubmissionRecovery(false);
+      stopAssessmentTimers();
+      await onLogout();
+    } finally {
+      if (!unmountedRef.current) {
+        logoutInProgressRef.current = false;
+      }
     }
   };
 
@@ -477,8 +738,14 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
   const recordAndAdvance = async (answer?: StudentAnswerValue) => {
     const test = activeTestRef.current || activeTest;
     const qIndex = currentQuestionIndexRef.current ?? currentQuestionIndex;
-    if (!test || isSubmittingRef.current || isSavingAnswerRef.current) return;
-    if (deadlineReached) return;
+    if (
+      !test ||
+      isSubmittingRef.current ||
+      isSavingAnswerRef.current ||
+      submissionPhaseRef.current !== 'idle' ||
+      logoutInProgressRef.current
+    ) return;
+    if (isAssessmentDeadlineReached()) return;
     const currentQ = test.questions[0];
     if (!currentQ) return;
 
@@ -523,7 +790,12 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
   };
 
   const handleAutoAdvanceOnTimerExpire = () => {
-    if (pendingAnswerRef.current) return;
+    if (
+      pendingAnswerRef.current ||
+      submissionNeedsCheckRef.current ||
+      submissionPhaseRef.current !== 'idle' ||
+      logoutInProgressRef.current
+    ) return;
     recordAndAdvance(currentSelectedAnswerRef.current);
   };
   const handleAutoAdvanceOnTimerExpireRef = useRef(handleAutoAdvanceOnTimerExpire);
@@ -531,13 +803,43 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
 
   const submitFullTest = async (finalAnswers: Record<string, { answer: StudentAnswerValue; writtenExplanation?: string; timeTaken: number }>) => {
     const test = activeTestRef.current || activeTest;
-    if (!test || isSubmittingRef.current) return;
-    // Keep the original countdown running until the server confirms completion.
-    setIsSubmitting(true);
-    isSubmittingRef.current = true;
-    setErrorMsg(null);
+    if (
+      !test ||
+      isSubmittingRef.current ||
+      submissionPhaseRef.current !== 'idle' ||
+      logoutInProgressRef.current ||
+      unmountedRef.current ||
+      isAssessmentDeadlineReached()
+    ) return;
 
     const testId = test.assignmentId || test._id || test.id;
+
+    // Check authoritative status before retrying an uncertain submission.
+    if (submissionNeedsCheckRef.current) {
+      const checkOutcome = await runSubmissionStatusCheck(testId, true);
+      if (
+        !checkOutcome ||
+        checkOutcome.kind !== 'active' ||
+        activeTestRef.current !== test ||
+        unmountedRef.current ||
+        logoutInProgressRef.current
+      ) {
+        return;
+      }
+      if (isAssessmentDeadlineReached()) {
+        setSubmissionNotice(null);
+        return;
+      }
+    }
+
+    // Keep the original countdown running until the server confirms completion.
+    const generation = ++submissionGenRef.current;
+    const controller = new AbortController();
+    submissionAbortRef.current = controller;
+    updateSubmissionPhase('submitting');
+    setSubmissionNotice(null);
+    setErrorMsg(null);
+
     const answersPayload = (test.questions || []).map((q) => {
       const entry = finalAnswers[q.questionId];
       return {
@@ -547,41 +849,72 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
       };
     });
 
+    const isStale = () =>
+      unmountedRef.current ||
+      logoutInProgressRef.current ||
+      submissionGenRef.current !== generation ||
+      activeTestRef.current !== test;
+
+    let shouldReconcile = false;
     try {
-      const res = await authenticatedFetch(`/api/student/tests/${testId}/submit`, {
-        method: 'POST',
-        headers: getClientHeaders(),
-        body: JSON.stringify({ answers: answersPayload }),
-      });
-      const data = await res.json();
-      if (res.ok) {
-        if (timerIntervalRef.current) clearInterval(timerIntervalRef.current);
-        timerIntervalRef.current = null;
-        activeTestRef.current = null;
-        setTestResult(data);
-        setActiveTest(null);
-        const prefersReducedMotion =
-          typeof window !== 'undefined' && window.matchMedia
-            ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
-            : false;
-        if (!prefersReducedMotion) {
-          confetti({ particleCount: 80, spread: 70, origin: { y: 0.6 } });
-        }
-        loadStudentTests();
-      } else {
-        const errorDetail = data.error || 'Unable to submit test. Please try again.';
-        setErrorMsg(errorDetail);
+      const response = await fetchJsonWithTimeout(
+        authenticatedFetch,
+        `/api/student/tests/${testId}/submit`,
+        {
+          method: 'POST',
+          headers: getClientHeaders(),
+          body: JSON.stringify({ answers: answersPayload }),
+        },
+        15000,
+        controller.signal,
+      );
+      if (isStale()) return;
+
+      const classification = classifySubmitResponse(response);
+      if (classification.kind === 'completed') {
+        applyCompletedSubmission(testId, classification.result, true);
+        return;
       }
+      if (classification.kind === 'definitive_error') {
+        pendingExpiryRef.current = null;
+        setErrorMsg(classification.message);
+        return;
+      }
+      shouldReconcile = true;
     } catch (e: unknown) {
+      if (isStale()) return;
       console.error(e);
-      setErrorMsg('Unable to submit test. Please check your connection and try again.');
+      shouldReconcile = true;
     } finally {
-      setIsSubmitting(false);
-      isSubmittingRef.current = false;
-      const expired = pendingExpiryRef.current;
+      if (submissionAbortRef.current === controller) submissionAbortRef.current = null;
+      if (submissionGenRef.current === generation) {
+        if (!shouldReconcile) {
+          if (getSubmissionPhase() === 'submitting') updateSubmissionPhase('idle');
+          const expired = pendingExpiryRef.current;
+          pendingExpiryRef.current = null;
+          if (
+            expired === test &&
+            activeTestRef.current === test &&
+            !unmountedRef.current &&
+            !logoutInProgressRef.current &&
+            !submissionNeedsCheckRef.current
+          ) {
+            handleAutoAdvanceOnTimerExpireRef.current();
+          }
+        }
+      }
+    }
+
+    if (shouldReconcile && !isStale()) {
       pendingExpiryRef.current = null;
-      if (expired === test && activeTestRef.current === test) {
-        handleAutoAdvanceOnTimerExpireRef.current();
+      setSubmissionNeedsCheckState(true);
+      const outcome = await runSubmissionStatusCheck(testId, true);
+      if (outcome?.kind === 'active' && !unmountedRef.current && !logoutInProgressRef.current && activeTestRef.current === test) {
+        if (isAssessmentDeadlineReached()) {
+          setSubmissionNotice(null);
+          return;
+        }
+        setSubmissionNotice('Your assessment is still active, and we could not confirm your previous submission. Your answer and explanation are preserved. You may try submitting again.');
       }
     }
   };
@@ -622,7 +955,12 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
           <ProfileMenu 
             user={studentProfile || user} 
             onLogout={performLogout} 
-            isAssessmentActive={!!activeTest} 
+            isAssessmentActive={!!activeTest}
+            confirmMessage={
+              submissionPhase === 'unconfirmed'
+                ? "We couldn't confirm whether your final submission finished. If you log out now, any active attempt that has not been completed will end immediately."
+                : undefined
+            }
             studentDashboard={isDashboard}
           />
         </div>
@@ -693,6 +1031,41 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
         {activeTest && currentQ && (
           <div className="space-y-6">
             {deadlineReached && <p role="status" className="text-sm font-semibold text-amber-700">Assessment ended. Waiting for automatic submission confirmation…</p>}
+            {submissionPhase === 'checking' && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="p-4 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800/60 text-indigo-800 dark:text-indigo-200 text-sm font-medium flex items-center gap-2.5"
+              >
+                <Clock className="w-4 h-4 shrink-0 animate-spin" />
+                <span>{submissionNotice || 'Checking your submission status...'}</span>
+              </div>
+            )}
+            {submissionPhase === 'unconfirmed' && (
+              <div
+                role="alert"
+                aria-live="assertive"
+                className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800/60 text-amber-900 dark:text-amber-200 text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <span>{submissionNotice}</span>
+                <button
+                  type="button"
+                  onClick={() => void handleRetrySubmissionStatus()}
+                  className="px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold shrink-0 cursor-pointer transition-colors"
+                >
+                  Check Submission Status
+                </button>
+              </div>
+            )}
+            {submissionPhase === 'idle' && submissionNotice && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800/60 text-amber-900 dark:text-amber-200 text-sm"
+              >
+                {submissionNotice}
+              </div>
+            )}
             {/* Top Game Bar */}
             <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 rounded-xl">
               <div className="min-w-0 flex-1">
@@ -723,7 +1096,8 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                 <button
                   type="button"
                   onClick={handleAbandonTest}
-                  className="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/60 dark:hover:bg-rose-900/80 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60 text-xs font-semibold transition-colors cursor-pointer shrink-0"
+                  disabled={isSubmitting || submissionPhase !== 'idle' || exitPending}
+                  className="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/60 dark:hover:bg-rose-900/80 disabled:opacity-50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60 text-xs font-semibold transition-colors cursor-pointer shrink-0"
                   title="Abandon attempt"
                 >
                   Exit Test
@@ -763,7 +1137,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                 setCurrentSelectedAnswer(ans);
               }}
               selectedAnswer={currentSelectedAnswer}
-              disabled={deadlineReached || isSavingAnswer || answerSaveFailed}
+              disabled={deadlineReached || isSavingAnswer || answerSaveFailed || isSubmitting || submissionPhase !== 'idle'}
             />
 
             {/* Written Explanation (Optional) - Shown only when enabled */}
@@ -781,7 +1155,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                     setCurrentWrittenExplanation(val);
                     currentWrittenExplanationRef.current = val;
                   }}
-                   disabled={deadlineReached || isSavingAnswer || answerSaveFailed}
+                  disabled={deadlineReached || isSavingAnswer || answerSaveFailed || isSubmitting || submissionPhase !== 'idle'}
                   placeholder="Write your reason here..."
                   className="w-full px-3.5 py-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 transition-all resize-y min-h-[80px] shadow-xs"
                 />
@@ -797,16 +1171,22 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
               <button
                 type="button"
                 onClick={() => recordAndAdvance(currentSelectedAnswerRef.current)}
-                 disabled={deadlineReached || isSubmitting || isSavingAnswer}
+                disabled={deadlineReached || isSubmitting || isSavingAnswer || submissionPhase === 'checking' || submissionPhase === 'unconfirmed'}
                 className="w-full sm:w-auto px-5 py-2.5 rounded-lg font-semibold bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 disabled:opacity-50 text-white shadow-xs flex items-center justify-center gap-2 text-xs sm:text-sm transition-all cursor-pointer next-question-btn shrink-0"
               >
                 <span className="next-question-btn-text text-white">
                   {isSubmitting
                     ? 'Submitting Test...'
+                    : submissionPhase === 'checking'
+                    ? 'Checking Status...'
+                    : submissionPhase === 'unconfirmed'
+                    ? 'Submission Status Unconfirmed'
                     : isSavingAnswer
                     ? 'Saving Answer...'
                     : answerSaveFailed
                     ? 'Retry Save & Continue'
+                    : submissionNeedsCheck && currentQuestionIndex >= (activeTest.totalQuestions ?? 0) - 1
+                    ? 'Retry Submission'
                     : currentQuestionIndex < (activeTest.totalQuestions ?? 0) - 1
                     ? 'Next Question'
                     : 'Submit Test'}
@@ -824,24 +1204,25 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
 
         {/* In-app Exit / Abandon Confirmation Modal */}
         {showExitConfirmModal && activeTest && (
-          <div role="dialog" aria-modal="true" aria-labelledby="exit-test-title" className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 dark:bg-black/80 backdrop-blur-xs p-4">
+          <div ref={exitDialogRef} role="dialog" aria-modal="true" aria-labelledby="exit-test-title" aria-describedby="exit-test-description" tabIndex={-1} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 dark:bg-black/80 backdrop-blur-xs p-4">
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 max-w-md w-full shadow-xl space-y-4">
               <div className="w-11 h-11 rounded-xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 flex items-center justify-center mx-auto border border-rose-200 dark:border-rose-800/60 shadow-2xs">
                 <AlertOctagon className="w-5 h-5" />
               </div>
               <div className="text-center space-y-1.5">
                 <h3 id="exit-test-title" className="text-base font-bold text-slate-900 dark:text-white">Exit Test?</h3>
-                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                <p id="exit-test-description" className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
                   You can only take this test once. If you exit now, your test will end immediately and be marked as <strong className="text-rose-600 dark:text-rose-400">Incomplete</strong>. You will not be able to restart it.
                 </p>
               </div>
               {exitError && <p role="alert" className="text-xs text-rose-700 dark:text-rose-300">{exitError}</p>}
               <div className="flex items-center gap-2.5 pt-2">
                 <button
+                  ref={exitCancelRef}
                   type="button"
                   onClick={() => setShowExitConfirmModal(false)}
                   disabled={exitPending}
-                  className="flex-1 py-2 px-3 rounded-lg bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 font-medium text-xs transition-colors cursor-pointer shadow-xs"
+                  className="flex-1 min-h-11 py-2 px-3 rounded-lg bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 font-medium text-xs focus-visible:ring-2 focus-visible:ring-indigo-500 transition-colors cursor-pointer shadow-xs"
                 >
                   Continue Test
                 </button>
@@ -849,7 +1230,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                   type="button"
                   onClick={executeAbandonTest}
                   disabled={exitPending}
-                  className="flex-1 py-2 px-3 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold text-xs transition-colors shadow-xs cursor-pointer"
+                  className="flex-1 min-h-11 py-2 px-3 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold text-xs focus-visible:ring-2 focus-visible:ring-rose-500 transition-colors shadow-xs cursor-pointer"
                 >
                   {exitPending ? 'Checking exit…' : 'Yes, Exit Test'}
                 </button>

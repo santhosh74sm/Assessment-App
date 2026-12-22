@@ -933,13 +933,15 @@ router.post('/student/logout', authenticate, async (req: Request, res: Response,
     let markedIncompleteCount = 0;
     for (const assignment of inProgressList) {
       if (await deadlineHasPassed(assignment)) continue;
-      await markAssignmentIncomplete(
+      const result = await markAssignmentIncomplete(
         assignment._id.toString(),
         studentId,
         'LOGOUT',
         'Student logged out during active assessment'
       );
-      markedIncompleteCount++;
+      if (result && !('error' in result) && result.status === 'INCOMPLETE') {
+        markedIncompleteCount++;
+      }
     }
 
     // The session ID is shared by the access/refresh pair, so this revokes any

@@ -14,6 +14,7 @@ import {
 } from '../../database/models.ts';
 import { readFileSync } from 'node:fs';
 import { createPublishHistoryRouter } from './publishHistory.ts';
+import { isPublishHistoryDetail } from '../../src/components/PublishHistorySection.tsx';
 import { createStudentAssessmentsRouter } from './studentAssessments.ts';
 import { errorHandler } from '../middleware/errorHandler.ts';
 
@@ -284,6 +285,123 @@ test('Publish History detail preserves API status lists while sourcing them from
     restores.reverse().forEach((restore) => restore());
   }
 });
+
+test('Publish History detail normalizes nullable historical images without changing stored snapshots', async () => {
+  const images = [
+    { id: 'caption-null', url: '/a', label: 'Picture A', caption: null, order: 0, role: 'question', optionIndex: 2 },
+    { id: 'index-null', url: '/b', caption: 'Picture B', order: 1, role: 'question', optionIndex: null },
+    { id: 'both-null', url: '/c', caption: null, order: 2, role: 'question', optionIndex: null, extra: 'kept' },
+    { id: 'absent', url: '/d', order: 3, role: 'question' },
+    { id: 'zero', url: '/e', caption: 'Choice A', order: 4, role: 'option', optionIndex: 0 },
+    { id: 'nonzero', url: '/f', caption: 'Choice B', order: 5, role: 'option', optionIndex: 3 },
+  ];
+  const snapshots = Array.from({ length: 8 }, (_, index) => ({
+    id: `q${index + 1}`, questionId: `q${index + 1}`, groupName: 'General',
+    difficulty: 'Medium', content: `Question ${index + 1}`, points: 2,
+    timeAllowedSeconds: 30, correctAnswer: 'A', images: index === 6 ? images : [],
+  }));
+  const original = structuredClone(snapshots);
+  const liveQuestions = snapshots.map((snapshot) => ({
+    _id: snapshot.id, groupName: snapshot.groupName, difficulty: snapshot.difficulty,
+    content: snapshot.content, points: snapshot.points, timeSeconds: 30,
+    correctAnswer: 'A', answerType: 'single', images: [],
+  }));
+  const response = await invokeImageDetail({ historySnapshots: snapshots, liveQuestions });
+  assert.equal(response.status, 200);
+  assert.equal(response.body.questions.length, 8);
+  assert.equal(response.body.questionsSnapshot.length, 8);
+  assert.equal(isPublishHistoryDetail(response.body), true);
+  for (const field of ['questions', 'questionsSnapshot']) {
+    const actual = response.body[field][6].images;
+    assert.deepEqual(actual.map((image: any) => image.id), images.map((image) => image.id));
+    assert.deepEqual(actual.map((image: any) => image.order), [0, 1, 2, 3, 4, 5]);
+    assert.equal('caption' in actual[0], false);
+    assert.equal(actual[0].optionIndex, 2);
+    assert.equal(actual[1].caption, 'Picture B');
+    assert.equal('optionIndex' in actual[1], false);
+    assert.equal('caption' in actual[2], false);
+    assert.equal('optionIndex' in actual[2], false);
+    assert.equal(actual[2].extra, 'kept');
+    assert.deepEqual(actual[3], images[3]);
+    assert.deepEqual(actual[4], images[4]);
+    assert.deepEqual(actual[5], images[5]);
+  }
+  assert.deepEqual(snapshots, original);
+  assert.equal(response.body.status, 'ACTIVE');
+  assert.equal(response.body.studentsStatus.length, 0);
+  assert.equal(response.body.totalQuestionsCount, 8);
+  assert.equal(response.body.questions[6].points, 2);
+  assert.equal(response.body.questions[6].timeAllowedSeconds, 30);
+  assert.equal(response.body.questions[6].correctAnswer, 'A');
+});
+
+test('Publish History detail normalizes published, live, and legacy assignment image fallbacks', async () => {
+  for (const source of ['published', 'live', 'assignment'] as const) {
+    const image = { id: source, url: `/${source}`, label: 'Picture A', caption: null,
+      order: 0, role: 'question', optionIndex: null };
+    const question = { id: 'q1', questionId: 'q1', groupName: 'General',
+      difficulty: 'Medium', content: 'Question', images: [image] };
+    const liveQuestion = { _id: 'q1', groupName: 'General', difficulty: 'Medium',
+      content: 'Question', answerType: 'single', images: source === 'live' ? [image] : [] };
+    const response = await invokeImageDetail({
+      historyQuestionIds: source === 'live' ? ['q1'] : [],
+      publishedSnapshots: source === 'published' ? [question] : [],
+      assignmentQuestions: source === 'assignment' ? [question] : [],
+      liveQuestions: [liveQuestion],
+    });
+    assert.equal(response.status, 200, source);
+    assert.equal(isPublishHistoryDetail(response.body), true, source);
+    assert.deepEqual(response.body.questions[0].images, [{ id: source, url: `/${source}`,
+      label: 'Picture A', order: 0, role: 'question' }]);
+    if (source === 'published') {
+      assert.deepEqual(response.body.questionsSnapshot[0].images, response.body.questions[0].images);
+    }
+    assert.equal(image.caption, null);
+    assert.equal(image.optionIndex, null);
+  }
+});
+
+test('Publish History detail leaves malformed non-null image metadata for strict validation', async () => {
+  for (const invalid of [{ caption: 4 }, { optionIndex: '0' }]) {
+    const image = { id: 'bad', url: '/bad', order: 0, ...invalid };
+    const question = { id: 'q1', questionId: 'q1', groupName: 'General',
+      difficulty: 'Medium', content: 'Question', images: [image] };
+    const response = await invokeImageDetail({ historySnapshots: [question], liveQuestions: [{
+      _id: 'q1', groupName: 'General', difficulty: 'Medium', content: 'Question', answerType: 'single',
+    }] });
+    assert.equal(response.status, 200);
+    assert.deepEqual(response.body.questions[0].images[0], image);
+    assert.equal(isPublishHistoryDetail(response.body), false);
+  }
+});
+
+async function invokeImageDetail({ historySnapshots = [], publishedSnapshots = [], historyQuestionIds = [],
+  assignmentQuestions = [], liveQuestions = [] }: {
+  historySnapshots?: any[]; publishedSnapshots?: any[]; historyQuestionIds?: string[];
+  assignmentQuestions?: any[]; liveQuestions?: any[];
+}) {
+  const restores: Array<() => void> = [];
+  const history = { publishId: 'publish-1', publishName: 'Assessment 4', schoolName: 'School',
+    status: 'ACTIVE', totalRecipients: assignmentQuestions.length ? 1 : 0,
+    questionsSnapshot: historySnapshots, questionIds: historyQuestionIds, targets: [] };
+  const assignments = assignmentQuestions.length ? [{ studentId: 'student-1',
+    schoolName: 'School', questions: assignmentQuestions }] : [];
+  const statuses = assignmentQuestions.length ? [{ publishId: 'publish-1',
+    studentId: 'student-1', status: 'NOT_STARTED' }] : [];
+  replace(PublishHistoryModel, 'findOne', () => Promise.resolve(history), restores);
+  replace(PublishedTestModel, 'findById', () => query({ status: 'ACTIVE', questionsSnapshot: publishedSnapshots }), restores);
+  replace(StudentTestAssignmentModel, 'find', async () => assignments, restores);
+  replace(PublishHistoryStudentsModel, 'find', () => query(statuses), restores);
+  replace(UserModel, 'find', () => query([]), restores);
+  replace(SchoolModel, 'find', async () => [], restores);
+  replace(QuestionModel, 'find', () => query(liveQuestions), restores);
+  replace(QuestionGroupModel, 'find', () => query([]), restores);
+  try {
+    return await invoke(getHandler(makeRouter(), '/publish-history/:publishId', 'get'));
+  } finally {
+    restores.reverse().forEach((restore) => restore());
+  }
+}
 
 test('student resume preserves the active deadline and repairs legacy progress past timed-out questions', async () => {
   const restores: Array<() => void> = [];

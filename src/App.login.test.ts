@@ -229,3 +229,157 @@ test('component cleanup invalidates a pending login without persistent storage',
   assert.equal(h.storage.size, 0);
   assert.equal(h.timers.size, 0);
 });
+
+const logoutCode = transformSync(
+  `${extract(/  const handleLogout = async \(\) => \{[\s\S]*?\n  \};/)}\nreturn handleLogout;`,
+  { loader: 'ts', target: 'es2022' },
+).code;
+
+function logoutHarness(role: 'student' | 'super_admin', fetcher: (url: string, init?: RequestInit) => Promise<Response>) {
+  const logoutBusyRef = { current: false };
+  let stage: 'student' | 'auth' | null = null;
+  let clearedPending = 0;
+  let clearedCsrf = 0;
+  const authenticatedSessions: unknown[] = [];
+  const tokens: unknown[] = [];
+  const users: unknown[] = [];
+  const removedStorageKeys: string[] = [];
+  const pendingStates: boolean[] = [];
+  const busyStates: boolean[] = [];
+  const timers = new Map<number, () => void>();
+  let timerId = 0;
+  const factory = new Function(
+    'logoutBusyRef', 'setLogoutBusy', 'setLogoutPending', 'getLogoutPendingStage', 'setLogoutPendingStage',
+    'currentUser', 'token', 'setAuthenticatedSession', 'setToken', 'setCurrentUser', 'authClient',
+    'getCsrfToken', 'setCsrfToken', 'fetch', 'AbortController', 'setTimeout', 'clearTimeout', 'isRecord',
+    'clearLogoutPending', 'localStorage', 'setUsername', 'setPassword', 'setShowPassword', 'setError',
+    'setLoginAccountMismatch', 'setLoginFormKey', 'console',
+    logoutCode,
+  ) as (...args: unknown[]) => () => Promise<void>;
+  const run = factory(
+    logoutBusyRef, (v: boolean) => busyStates.push(v), (v: boolean) => pendingStates.push(v),
+    () => stage, (next: 'student' | 'auth') => { stage = next; },
+    { id: 'u1', username: role, role, mustChangePassword: false }, 'access-token',
+    (value: unknown) => authenticatedSessions.push(value), (value: unknown) => tokens.push(value),
+    (value: unknown) => users.push(value), { beginTransition: async () => {} },
+    () => 'csrf-token', (value: string | null) => { if (value === null) clearedCsrf++; },
+    fetcher, AbortController,
+    (cb: () => void, ms: number) => { assert.equal(ms, 15000); timers.set(++timerId, cb); return timerId; },
+    (id: number) => timers.delete(id),
+    (value: unknown) => Boolean(value && typeof value === 'object' && !Array.isArray(value)),
+    () => { clearedPending++; stage = null; },
+    { removeItem(key: string) { removedStorageKeys.push(key); } },
+    () => {}, () => {}, () => {}, () => {}, () => {}, () => {}, { error() {} },
+  );
+  return {
+    run,
+    logoutBusyRef,
+    pendingStates,
+    busyStates,
+    timers,
+    authenticatedSessions, tokens, users, removedStorageKeys,
+    get stage() { return stage; },
+    get clearedPending() { return clearedPending; },
+    get clearedCsrf() { return clearedCsrf; },
+  };
+}
+
+test('SA-05 normal student logout calls /api/student/logout once and ignores duplicate clicks', async () => {
+  const calls: string[] = [];
+  const pending = deferred<Response>();
+  const h = logoutHarness('student', (url) => {
+    calls.push(url);
+    return pending.promise;
+  });
+  const first = h.run();
+  await h.run();
+  await Promise.resolve();
+  assert.deepEqual(calls, ['/api/student/logout']);
+  pending.resolve(response(true, 200, { success: true, markedIncompleteCount: 0 }));
+  await first;
+  assert.deepEqual(calls, ['/api/student/logout']);
+  assert.equal(h.clearedPending, 1);
+  assert.equal(h.clearedCsrf, 1);
+  assert.equal(h.pendingStates.at(-1), false);
+  assert.equal(h.timers.size, 0);
+});
+
+test('SA-05 Retry Sign Out succeeds after a failed student logout without automatic replay', async () => {
+  const calls: string[] = [];
+  let online = false;
+  const h = logoutHarness('student', async (url) => {
+    calls.push(url);
+    return online
+      ? response(true, 200, { success: true, markedIncompleteCount: 0 })
+      : response(false, 503, { error: 'unavailable' });
+  });
+  await h.run();
+  assert.deepEqual(calls, ['/api/student/logout']);
+  assert.equal(h.stage, 'student');
+  assert.equal(h.pendingStates.at(-1), true);
+  assert.equal(h.clearedPending, 0);
+  assert.equal(h.clearedCsrf, 0);
+  assert.deepEqual(h.authenticatedSessions, [null]);
+  assert.deepEqual(h.tokens, [null]);
+  assert.deepEqual(h.users, [null]);
+  await Promise.resolve();
+  assert.equal(calls.length, 1, 'failure must not trigger an automatic retry');
+
+  online = true;
+  await h.run();
+  assert.deepEqual(calls, ['/api/student/logout', '/api/student/logout']);
+  assert.equal(h.stage, null);
+  assert.equal(h.pendingStates.at(-1), false);
+  assert.equal(h.clearedPending, 1);
+  assert.equal(h.clearedCsrf, 1);
+  assert.deepEqual(h.removedStorageKeys, ['puzzles_token', 'puzzles_user']);
+  assert.equal(h.logoutBusyRef.current, false);
+  assert.equal(h.timers.size, 0);
+});
+
+test('SA-05 uncertain, failing, malformed, or timed-out student logout does not claim revocation succeeded', async () => {
+  for (const mode of ['network', '503', 'bad_json', 'timeout'] as const) {
+    const h = logoutHarness('student', () => {
+      if (mode === 'network') return Promise.reject(new Error('offline'));
+      if (mode === '503') return Promise.resolve(response(false, 503, { error: 'unavailable' }));
+      if (mode === 'bad_json') return Promise.resolve({ ok: true, status: 200, json: async () => { throw new SyntaxError('cut'); } } as unknown as Response);
+      return new Promise<Response>(() => {});
+    });
+    const run = h.run();
+    if (mode === 'timeout') {
+      await Promise.resolve();
+      assert.equal(h.timers.size, 1);
+      [...h.timers.values()][0]();
+    }
+    await run;
+    assert.equal(h.clearedPending, 0, mode);
+    assert.equal(h.pendingStates.at(-1), true, mode);
+    assert.equal(h.logoutBusyRef.current, false, mode);
+    assert.equal(h.timers.size, 0, mode);
+  }
+});
+
+test('SA-05 student logout 401 refreshes once and falls back to /api/auth/logout if still unauthorized', async () => {
+  const calls: string[] = [];
+  const h = logoutHarness('student', async (url) => {
+    calls.push(url);
+    if (url === '/api/student/logout') return response(false, 401, { error: 'expired' });
+    if (url === '/api/auth/refresh') return response(true, 200, { token: 'new', csrfToken: 'new-csrf' });
+    return response(true, 200, { success: true });
+  });
+  await h.run();
+  assert.deepEqual(calls, ['/api/student/logout', '/api/auth/refresh', '/api/student/logout', '/api/auth/logout']);
+  assert.equal(h.clearedPending, 1);
+});
+
+test('SA-05 super_admin logout calls /api/auth/logout once without student logout', async () => {
+  const calls: string[] = [];
+  const h = logoutHarness('super_admin', async (url) => {
+    calls.push(url);
+    return response(true, 200, { success: true });
+  });
+  await h.run();
+  assert.deepEqual(calls, ['/api/auth/logout']);
+  assert.equal(h.clearedPending, 1);
+  assert.equal(h.clearedCsrf, 1);
+});

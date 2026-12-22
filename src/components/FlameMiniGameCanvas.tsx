@@ -2,6 +2,43 @@ import { useEffect, useRef, useState, useCallback } from 'react';
 import { Check, ArrowUp, ArrowDown, GripVertical, Maximize2, X, Image as ImageIcon } from 'lucide-react';
 import { useTheme } from '../context/ThemeContext';
 
+export function containDialogFocus(dialog: HTMLElement, event: KeyboardEvent) {
+  if (event.key !== 'Tab') return;
+  const focusable = Array.from(dialog.querySelectorAll<HTMLElement>(
+    'button:not([disabled]), a[href], input:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+  ));
+  if (focusable.length === 0) {
+    event.preventDefault();
+    dialog.focus();
+    return;
+  }
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if (!focusable.includes(document.activeElement as HTMLElement)) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
+  } else if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
+export function inertOutsideDialog(dialog: HTMLElement) {
+  const changed: Array<{ element: HTMLElement; wasInert: boolean }> = [];
+  for (let node: HTMLElement | null = dialog; node?.parentElement; node = node.parentElement) {
+    for (const sibling of Array.from(node.parentElement.children)) {
+      if (sibling !== node && sibling instanceof HTMLElement) {
+        changed.push({ element: sibling, wasInert: sibling.inert });
+        sibling.inert = true;
+      }
+    }
+  }
+  return () => changed.forEach(({ element, wasInert }) => { element.inert = wasInert; });
+}
+
 interface RankingStatementItem {
   id: string;
   text: string;
@@ -58,14 +95,35 @@ export function FlameMiniGameCanvas({
 
   // Zoom / Lightbox modal state for pictorial questions
   const [activeZoomImage, setActiveZoomImage] = useState<QuestionImage | null>(null);
+  const zoomDialogRef = useRef<HTMLDivElement | null>(null);
+  const zoomCloseRef = useRef<HTMLButtonElement | null>(null);
+  const zoomTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const openZoomImage = (image: QuestionImage, trigger: HTMLButtonElement) => {
+    zoomTriggerRef.current = trigger;
+    setActiveZoomImage(image);
+  };
 
   useEffect(() => {
     if (!activeZoomImage) return;
+    const dialog = zoomDialogRef.current;
+    if (!dialog) return;
+    const restoreBackground = inertOutsideDialog(dialog);
+    zoomCloseRef.current?.focus();
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setActiveZoomImage(null);
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setActiveZoomImage(null);
+      } else {
+        containDialogFocus(dialog, e);
+      }
     };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    document.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown, true);
+      restoreBackground();
+      if (zoomTriggerRef.current?.isConnected) zoomTriggerRef.current.focus();
+    };
   }, [activeZoomImage]);
 
   // Ranking question statements state
@@ -152,20 +210,15 @@ export function FlameMiniGameCanvas({
     setDraggedIndex(null);
   };
 
-  // Number grid mini-game state (for Number/3x3 puzzle)
-  const [gridCells, setGridCells] = useState<(string | number | null)[]>([
-    2, 7, 6,
-    9, typeof selectedAnswer === 'string' || typeof selectedAnswer === 'number' ? selectedAnswer : '?', 1,
-    4, 3, 8,
-  ]);
-
-  // Particle animation loop simulation inside Flame canvas
-  // When prefers-reduced-motion: reduce is enabled, display only a static, subtle background grid and stop the particle animation
+  // Cache the decorative grid; only particles need drawing on animation frames.
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+    const gridCanvas = document.createElement('canvas');
+    const gridCtx = gridCanvas.getContext('2d');
+    if (!gridCtx) return;
 
     const mediaQuery =
       typeof window !== 'undefined' && window.matchMedia
@@ -174,32 +227,34 @@ export function FlameMiniGameCanvas({
 
     let isReduced = mediaQuery ? mediaQuery.matches : false;
     let animationFrameId: number | null = null;
+    let animationGeneration = 0;
+    let pixelRatio = 1;
     let particles: { x: number; y: number; size: number; speedX: number; speedY: number; opacity: number }[] = [];
 
     const drawGrid = () => {
-      // Subtle game grid backdrop
-      ctx.strokeStyle = document.documentElement.classList.contains('light')
+      gridCtx.clearRect(0, 0, gridCanvas.width, gridCanvas.height);
+      gridCtx.strokeStyle = document.documentElement.classList.contains('light')
         ? 'rgba(99, 102, 241, 0.04)'
         : 'rgba(255, 255, 255, 0.03)';
-      ctx.lineWidth = 1;
-      const step = 40;
+      gridCtx.lineWidth = pixelRatio;
+      const step = 40 * pixelRatio;
       for (let x = 0; x < canvas.width; x += step) {
-        ctx.beginPath();
-        ctx.moveTo(x, 0);
-        ctx.lineTo(x, canvas.height);
-        ctx.stroke();
+        gridCtx.beginPath();
+        gridCtx.moveTo(x, 0);
+        gridCtx.lineTo(x, canvas.height);
+        gridCtx.stroke();
       }
       for (let y = 0; y < canvas.height; y += step) {
-        ctx.beginPath();
-        ctx.moveTo(0, y);
-        ctx.lineTo(canvas.width, y);
-        ctx.stroke();
+        gridCtx.beginPath();
+        gridCtx.moveTo(0, y);
+        gridCtx.lineTo(canvas.width, y);
+        gridCtx.stroke();
       }
     };
 
     const renderStaticGrid = () => {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      drawGrid();
+      ctx.drawImage(gridCanvas, 0, 0);
     };
 
     const initParticles = () => {
@@ -208,17 +263,18 @@ export function FlameMiniGameCanvas({
         particles.push({
           x: Math.random() * canvas.width,
           y: Math.random() * canvas.height,
-          size: Math.random() * 2 + 1,
-          speedX: (Math.random() - 0.5) * 0.4,
-          speedY: (Math.random() - 0.5) * 0.4,
+          size: (Math.random() * 2 + 1) * pixelRatio,
+          speedX: (Math.random() - 0.5) * 0.4 * pixelRatio,
+          speedY: (Math.random() - 0.5) * 0.4 * pixelRatio,
           opacity: Math.random() * 0.25 + 0.1,
         });
       }
     };
 
     const renderAnimated = () => {
+      if (isReduced || document.hidden) return;
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      drawGrid();
+      ctx.drawImage(gridCanvas, 0, 0);
 
       // Draw subtle focus particles
       particles.forEach((p) => {
@@ -236,32 +292,62 @@ export function FlameMiniGameCanvas({
         ctx.fill();
       });
 
-      animationFrameId = requestAnimationFrame(renderAnimated);
+      const generation = animationGeneration;
+      animationFrameId = requestAnimationFrame(() => {
+        if (generation !== animationGeneration) return;
+        animationFrameId = null;
+        renderAnimated();
+      });
     };
 
-    const updateRenderMode = () => {
-      if (animationFrameId) {
+    const stopAnimation = () => {
+      animationGeneration++;
+      if (animationFrameId !== null) {
         cancelAnimationFrame(animationFrameId);
         animationFrameId = null;
       }
+    };
 
+    const updateRenderMode = () => {
+      stopAnimation();
+      if (document.hidden) return;
       if (isReduced) {
-        // When reduced motion is preferred, render static subtle grid and stop particle animation
         renderStaticGrid();
       } else {
-        if (particles.length === 0) {
-          initParticles();
-        }
+        if (particles.length === 0) initParticles();
         renderAnimated();
       }
     };
 
+    const resizeCanvas = () => {
+      const bounds = canvas.getBoundingClientRect();
+      pixelRatio = Math.max(1, window.devicePixelRatio || 1);
+      const width = Math.max(1, Math.round((bounds.width || canvas.clientWidth || 800) * pixelRatio));
+      const height = Math.max(1, Math.round((bounds.height || canvas.clientHeight || 320) * pixelRatio));
+      if (canvas.width === width && canvas.height === height && gridCanvas.width === width && gridCanvas.height === height) return;
+      canvas.width = gridCanvas.width = width;
+      canvas.height = gridCanvas.height = height;
+      drawGrid();
+      particles = [];
+    };
+
+    resizeCanvas();
     updateRenderMode();
 
     const handleMotionPreferenceChange = (e: MediaQueryListEvent) => {
       isReduced = e.matches;
       updateRenderMode();
     };
+    const handleVisibilityChange = () => updateRenderMode();
+    const handleResize = () => {
+      resizeCanvas();
+      updateRenderMode();
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('resize', handleResize);
+    const resizeObserver = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(handleResize) : null;
+    resizeObserver?.observe(canvas);
 
     if (mediaQuery) {
       if (mediaQuery.addEventListener) {
@@ -272,9 +358,10 @@ export function FlameMiniGameCanvas({
     }
 
     return () => {
-      if (animationFrameId) {
-        cancelAnimationFrame(animationFrameId);
-      }
+      stopAnimation();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('resize', handleResize);
+      resizeObserver?.disconnect();
       if (mediaQuery) {
         if (mediaQuery.removeEventListener) {
           mediaQuery.removeEventListener('change', handleMotionPreferenceChange);
@@ -353,16 +440,19 @@ export function FlameMiniGameCanvas({
                     </span>
                     <button
                       type="button"
-                      onClick={() => setActiveZoomImage(img)}
-                      className="p-1 rounded text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                      onClick={(e) => openZoomImage(img, e.currentTarget)}
+                      aria-label={`Enlarge ${displayLabel}`}
+                      className="min-w-11 min-h-11 inline-flex items-center justify-center rounded text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-slate-700 focus-visible:ring-2 focus-visible:ring-indigo-500 transition-colors cursor-pointer"
                       title="Click to enlarge"
                     >
                       <Maximize2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                  <div
-                    onClick={() => setActiveZoomImage(img)}
-                    className="flex-1 p-3 bg-slate-100/60 dark:bg-slate-950/40 flex items-center justify-center cursor-pointer min-h-[180px] max-h-[300px] overflow-hidden group"
+                  <button
+                    type="button"
+                    aria-label={`Enlarge ${displayLabel}`}
+                    onClick={(e) => openZoomImage(img, e.currentTarget)}
+                    className="flex-1 w-full p-3 bg-slate-100/60 dark:bg-slate-950/40 flex items-center justify-center cursor-pointer min-h-[180px] max-h-[300px] overflow-hidden group focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500"
                   >
                     <img
                       src={img.url}
@@ -370,7 +460,7 @@ export function FlameMiniGameCanvas({
                       className="max-h-[260px] w-auto max-w-full object-contain rounded-md transition-transform duration-200 group-hover:scale-[1.02]"
                       loading="lazy"
                     />
-                  </div>
+                  </button>
                   {img.caption && (
                     <div className="px-3.5 py-2 text-xs text-slate-600 dark:text-slate-400 bg-white dark:bg-slate-900 border-t border-slate-100 dark:border-slate-800">
                       {img.caption}
@@ -391,8 +481,9 @@ export function FlameMiniGameCanvas({
                 </span>
                 <button
                   type="button"
-                  onClick={() => setActiveZoomImage(promptImages[0])}
-                  className="p-1 rounded text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                  onClick={(e) => openZoomImage(promptImages[0], e.currentTarget)}
+                  aria-label={`Enlarge ${promptImages[0].label}`}
+                  className="min-w-11 min-h-11 inline-flex items-center justify-center rounded text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-slate-700 focus-visible:ring-2 focus-visible:ring-indigo-500 transition-colors cursor-pointer"
                   title="Click to enlarge"
                 >
                   <Maximize2 className="w-3.5 h-3.5" />
@@ -402,8 +493,8 @@ export function FlameMiniGameCanvas({
             <button
               type="button"
               aria-label={`Enlarge ${promptImages[0].label || 'illustration'}`}
-              onClick={() => setActiveZoomImage(promptImages[0])}
-              className="w-full p-4 bg-slate-100/60 dark:bg-slate-950/40 flex items-center justify-center cursor-pointer min-h-[200px] max-h-[360px] overflow-hidden group relative"
+              onClick={(e) => openZoomImage(promptImages[0], e.currentTarget)}
+              className="w-full p-4 bg-slate-100/60 dark:bg-slate-950/40 flex items-center justify-center cursor-pointer min-h-[200px] max-h-[360px] overflow-hidden group relative focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500"
             >
               <img
                 src={promptImages[0].url}
@@ -440,9 +531,9 @@ export function FlameMiniGameCanvas({
                     </span>
                     <button
                       type="button"
-                      onClick={() => setActiveZoomImage(img)}
+                      onClick={(e) => openZoomImage(img, e.currentTarget)}
                       aria-label={`Enlarge ${displayLabel}`}
-                      className="p-1 rounded text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                      className="min-w-11 min-h-11 inline-flex items-center justify-center rounded text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-slate-700 focus-visible:ring-2 focus-visible:ring-indigo-500 transition-colors cursor-pointer"
                       title="Click to enlarge"
                     >
                       <Maximize2 className="w-3.5 h-3.5" />
@@ -451,8 +542,8 @@ export function FlameMiniGameCanvas({
                   <button
                     type="button"
                     aria-label={`Enlarge ${displayLabel}`}
-                    onClick={() => setActiveZoomImage(img)}
-                    className={`w-full flex-1 ${isRankingMode ? 'p-3 min-h-[160px] sm:min-h-[180px] max-h-[240px]' : 'p-2 min-h-[140px] max-h-[200px]'} bg-slate-100/60 dark:bg-slate-950/40 flex items-center justify-center cursor-pointer overflow-hidden group`}
+                    onClick={(e) => openZoomImage(img, e.currentTarget)}
+                    className={`w-full flex-1 ${isRankingMode ? 'p-3 min-h-[160px] sm:min-h-[180px] max-h-[240px]' : 'p-2 min-h-[140px] max-h-[200px]'} bg-slate-100/60 dark:bg-slate-950/40 flex items-center justify-center cursor-pointer overflow-hidden group focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500`}
                   >
                     <img
                       src={img.url}
@@ -515,7 +606,7 @@ export function FlameMiniGameCanvas({
                 {content}
               </h3>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1.5">
-                Use drag-and-drop or the accessible Up/Down arrow buttons to adjust the order.
+                Use drag-and-drop or the Up/Down buttons to adjust the order. Use Tab, then Enter or Space to move a statement.
               </p>
             </div>
 
@@ -541,7 +632,7 @@ export function FlameMiniGameCanvas({
                     onDragStart={(e) => handleDragStart(e, idx)}
                     onDragOver={handleDragOver}
                     onDrop={(e) => handleDrop(e, idx)}
-                    className={`flex flex-wrap sm:flex-nowrap items-center gap-2.5 sm:gap-3.5 p-3 sm:p-3.5 rounded-xl border transition-colors ${
+                    className={`flex flex-wrap sm:flex-nowrap items-center gap-2.5 sm:gap-3.5 p-3 sm:p-3.5 rounded-xl border transition-colors min-w-0 ${
                       isDragged
                         ? 'opacity-40 border-dashed border-indigo-400 bg-indigo-50/50 dark:bg-indigo-950/30'
                         : 'bg-white dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 hover:border-indigo-300 dark:hover:border-indigo-600/60 shadow-2xs'
@@ -576,14 +667,14 @@ export function FlameMiniGameCanvas({
                     </span>
 
                     {/* Up / Down Controls (Accessible & Mobile Friendly) */}
-                    <div className="flex items-center justify-end gap-1 w-full sm:w-auto shrink-0">
+                    <div className="flex items-center justify-end gap-2 w-full sm:w-auto shrink-0">
                       <button
                         type="button"
                         onClick={() => moveRankingItem(idx, idx - 1)}
                         disabled={disabled || isFirst}
-                        aria-label={`Move statement ${rankNum} up`}
+                        aria-label={`Move ${item.text} up from rank ${rankNum}`}
                         title="Move up"
-                        className="min-w-10 min-h-10 p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                        className="min-w-11 min-h-11 p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 disabled:opacity-30 disabled:cursor-not-allowed focus-visible:ring-2 focus-visible:ring-indigo-500 transition-colors cursor-pointer"
                       >
                         <ArrowUp className="w-3.5 h-3.5" />
                       </button>
@@ -591,9 +682,9 @@ export function FlameMiniGameCanvas({
                         type="button"
                         onClick={() => moveRankingItem(idx, idx + 1)}
                         disabled={disabled || isLast}
-                        aria-label={`Move statement ${rankNum} down`}
+                        aria-label={`Move ${item.text} down from rank ${rankNum}`}
                         title="Move down"
-                        className="min-w-10 min-h-10 p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                        className="min-w-11 min-h-11 p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 disabled:opacity-30 disabled:cursor-not-allowed focus-visible:ring-2 focus-visible:ring-indigo-500 transition-colors cursor-pointer"
                       >
                         <ArrowDown className="w-3.5 h-3.5" />
                       </button>
@@ -648,19 +739,19 @@ export function FlameMiniGameCanvas({
                     );
 
                     return (
-                      <button
-                        key={idx}
-                        type="button"
-                        role={isMultiple ? 'checkbox' : 'radio'}
-                        aria-checked={isSelected}
-                        onClick={() => (isMultiple ? handleMultipleOptionToggle(opt) : handleOptionClick(opt))}
-                        disabled={disabled}
-                        className={`relative flex flex-col items-start gap-2.5 p-3.5 sm:p-4 rounded-xl border text-left font-medium transition-all cursor-pointer shadow-xs min-w-0 ${
+                      <div key={idx} className="relative min-w-0">
+                        <button
+                          type="button"
+                          role={isMultiple ? 'checkbox' : 'radio'}
+                          aria-checked={isSelected}
+                          onClick={() => (isMultiple ? handleMultipleOptionToggle(opt) : handleOptionClick(opt))}
+                          disabled={disabled}
+                          className={`relative w-full h-full flex flex-col items-start gap-2.5 p-3.5 sm:p-4 rounded-xl border text-left font-medium transition-all cursor-pointer shadow-xs min-w-0 focus-visible:ring-2 focus-visible:ring-indigo-500 ${
                           isSelected
                             ? 'bg-indigo-600 dark:bg-indigo-600 border-indigo-600 text-white selected-answer-option ring-2 ring-indigo-500/20'
                             : 'bg-white hover:bg-slate-50 dark:bg-slate-800/80 dark:hover:bg-slate-800 border-slate-200 dark:border-slate-700 hover:border-indigo-400 text-slate-900 dark:text-slate-100 unselected-answer-option'
                         }`}
-                      >
+                        >
                         {/* Option Picture if present */}
                         {optImg && (
                           <div className="w-full h-32 rounded-lg bg-slate-100 dark:bg-slate-900/60 p-1.5 flex items-center justify-center overflow-hidden border border-slate-200/60 dark:border-slate-700/60 relative group">
@@ -670,16 +761,6 @@ export function FlameMiniGameCanvas({
                               className="max-h-full max-w-full object-contain rounded"
                               loading="lazy"
                             />
-                            <div
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setActiveZoomImage(optImg);
-                              }}
-                              className="absolute top-1.5 right-1.5 p-1 rounded bg-black/60 text-white hover:bg-black/80 transition-colors cursor-pointer"
-                              title="Enlarge option image"
-                            >
-                              <Maximize2 className="w-3 h-3" />
-                            </div>
                           </div>
                         )}
 
@@ -716,14 +797,29 @@ export function FlameMiniGameCanvas({
                             {opt}
                           </span>
                         </div>
-                      </button>
+                        </button>
+                        {optImg && (
+                          <button
+                            type="button"
+                            onClick={(e) => openZoomImage(optImg, e.currentTarget)}
+                            aria-label={`Enlarge option ${optLetter} image`}
+                            className="absolute top-5 right-5 min-w-11 min-h-11 flex items-center justify-center rounded bg-black/60 text-white hover:bg-black/80 focus-visible:ring-2 focus-visible:ring-indigo-500 transition-colors cursor-pointer"
+                          >
+                            <Maximize2 className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
                     );
                   })}
                 </div>
               </div>
             ) : defaultInput !== false ? (
               <div className="max-w-md mx-auto">
+                <label htmlFor="student-text-answer" className="block text-sm font-semibold text-slate-700 dark:text-slate-300 mb-2">
+                  Your Answer
+                </label>
                 <input
+                  id="student-text-answer"
                   type="text"
                   placeholder="Type your answer here..."
                   value={typeof selectedAnswer === 'string' || typeof selectedAnswer === 'number' ? selectedAnswer : ''}
@@ -739,9 +835,11 @@ export function FlameMiniGameCanvas({
         {/* Lightbox Modal for Enlargeable Images */}
         {activeZoomImage && (
           <div
+            ref={zoomDialogRef}
             role="dialog"
             aria-modal="true"
-            aria-label="Image preview"
+            aria-label={`Image preview: ${activeZoomImage.label || 'Illustration'}`}
+            tabIndex={-1}
             className="fixed inset-0 z-50 bg-black/85 backdrop-blur-xs flex items-center justify-center p-4"
             onClick={() => setActiveZoomImage(null)}
           >
@@ -755,9 +853,11 @@ export function FlameMiniGameCanvas({
                   {activeZoomImage.label || 'Illustration View'}
                 </span>
                 <button
+                  ref={zoomCloseRef}
                   type="button"
                   onClick={() => setActiveZoomImage(null)}
-                  className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors cursor-pointer"
+                  aria-label="Close image preview"
+                  className="min-w-11 min-h-11 flex items-center justify-center rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 focus-visible:ring-2 focus-visible:ring-indigo-500 transition-colors cursor-pointer"
                   title="Close (Esc)"
                 >
                   <X className="w-5 h-5" />
