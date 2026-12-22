@@ -17,7 +17,6 @@ interface FlameMiniGameProps {
   isRanking?: boolean;
   isRankingQuestion?: boolean;
   questionType?: string;
-  pairs?: { left: string; right: string }[];
   images?: QuestionImage[];
   imageLayout?: 'single_top' | 'comparison' | 'options_grid' | 'auto';
   defaultInput?: boolean;
@@ -34,7 +33,6 @@ export function FlameMiniGameCanvas({
   isRanking = false,
   isRankingQuestion = false,
   questionType,
-  pairs = [],
   images = [],
   imageLayout = 'auto',
   defaultInput = true,
@@ -69,12 +67,6 @@ export function FlameMiniGameCanvas({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [activeZoomImage]);
-
-  // The parent restores each question's answer, including after navigation.
-  const matchState = typeof selectedAnswer === 'object' && selectedAnswer !== null && !Array.isArray(selectedAnswer)
-    ? Object.fromEntries(Object.entries(selectedAnswer).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
-    : {};
-  const [selectedLeft, setSelectedLeft] = useState<string | null>(null);
 
   // Ranking question statements state
   const getInitialRankingItems = useCallback((): RankingStatementItem[] => {
@@ -293,12 +285,6 @@ export function FlameMiniGameCanvas({
     };
   }, [isDark]);
 
-  const handlePairClick = (left: string, right: string) => {
-    if (disabled) return;
-    const updated = { ...matchState, [left]: right };
-    onAnswerSubmit(updated);
-  };
-
   const handleOptionClick = (opt: string) => {
     if (disabled) return;
     onAnswerSubmit(opt);
@@ -509,8 +495,6 @@ export function FlameMiniGameCanvas({
               ? 'Ranking Challenge (Order by Priority)'
               : answerType === 'multiple'
               ? 'Multiple Selection'
-              : pairs && pairs.length > 0
-              ? 'Match Pairs'
               : 'Single Choice'}
           </span>
         </div>
@@ -523,79 +507,7 @@ export function FlameMiniGameCanvas({
 
       {/* Main Interactive Gameplay Area */}
       <div className="relative z-10 min-h-[220px] flex flex-col justify-center">
-        {/* Match Puzzle if pairs configured */}
-        {pairs && pairs.length > 0 ? (
-          <div className="space-y-4">
-            <div className="text-center py-1">
-              <h3 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white mb-2 text-balance leading-relaxed">
-                {content}
-              </h3>
-              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 font-medium">
-                Select an item on the left, then pick its corresponding match on the right:
-              </p>
-            </div>
-            <div className="grid grid-cols-2 gap-2 sm:gap-6 max-w-xl mx-auto w-full min-w-0">
-              <div className="space-y-2.5 min-w-0">
-                <span className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">Items</span>
-                {pairs.map((p, idx) => (
-                  <button
-                    key={idx}
-                    type="button"
-                    onClick={() => setSelectedLeft(p.left)}
-                    disabled={disabled}
-                    className={`w-full text-left px-2.5 sm:px-3.5 py-2 sm:py-2.5 rounded-xl border text-xs sm:text-sm font-medium transition-colors cursor-pointer min-w-0 break-words ${
-                      selectedLeft === p.left
-                        ? 'bg-indigo-600 border-indigo-600 text-white shadow-xs ring-2 ring-indigo-500/30'
-                        : matchState[p.left]
-                        ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-300 font-semibold'
-                        : 'bg-white dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 hover:border-slate-400 text-slate-800 dark:text-slate-200 shadow-xs'
-                    }`}
-                  >
-                    <div className="flex flex-wrap sm:flex-nowrap justify-between items-center gap-1.5 min-w-0">
-                      <span className="min-w-0 break-words flex-1">{p.left}</span>
-                      {matchState[p.left] && (
-                        <span className="shrink-0 text-[10px] sm:text-[11px] px-1.5 sm:px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 font-mono font-semibold">Matched</span>
-                      )}
-                    </div>
-                  </button>
-                ))}
-              </div>
-
-              <div className="space-y-2.5 min-w-0">
-                <span className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">Matches</span>
-                {pairs.map((p, idx) => (
-                  <button
-                    key={idx}
-                    type="button"
-                    onClick={() => {
-                      if (selectedLeft) {
-                        handlePairClick(selectedLeft, p.right);
-                        setSelectedLeft(null);
-                      }
-                    }}
-                    disabled={disabled || !selectedLeft}
-                    className={`w-full text-left px-2.5 sm:px-3.5 py-2 sm:py-2.5 rounded-xl border text-xs sm:text-sm font-medium transition-colors min-w-0 break-words ${
-                      selectedLeft
-                        ? 'bg-indigo-50 dark:bg-indigo-950/40 border-indigo-300 dark:border-indigo-600 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 cursor-pointer text-slate-900 dark:text-slate-100'
-                        : 'bg-slate-50 dark:bg-slate-850 border-slate-200 dark:border-slate-800 text-slate-400 cursor-not-allowed'
-                    }`}
-                  >
-                    <span className="min-w-0 break-words block">{p.right}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Currently mapped status */}
-            <div className="flex flex-wrap gap-1.5 sm:gap-2 justify-center mt-3 max-w-full px-1">
-              {Object.entries(matchState).map(([k, v]) => (
-                <span key={k} className="text-xs px-2 sm:px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-mono max-w-full break-words min-w-0">
-                  <span className="break-words">{k}</span> &rarr; <strong className="text-indigo-600 dark:text-indigo-400 font-semibold break-words">{v}</strong>
-                </span>
-              ))}
-            </div>
-          </div>
-        ) : isRankingMode ? (
+        {isRankingMode ? (
           /* Ranking / Priority Ordering Question */
           <div className="space-y-5">
             <div className="text-center py-1">

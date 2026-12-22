@@ -5,7 +5,32 @@ import type { ClientSession } from 'mongoose';
 import mongoose from 'mongoose';
 import { StudentTestAssignmentModel } from '../../database/models.ts';
 import type { QuestionAttemptLog } from '../types.ts';
-import { calculateReviewedTotals, createReportsRouter, persistAssignmentScoreAndStatus } from './reports.ts';
+import { calculateReviewedTotals, createReportsRouter, normalizeReportImages, persistAssignmentScoreAndStatus } from './reports.ts';
+import { isStudentReportResponse } from '../../src/components/StudentReportDetailView.tsx';
+
+test('historical report images omit nullable optional metadata without changing valid values', () => {
+  const images = [
+    { id: 'question', url: '/question', role: 'question', order: 0, caption: null, optionIndex: null },
+    { id: 'option', url: '/option', role: 'option', order: 1, caption: 'Choice', optionIndex: 0 },
+    { id: 'missing', url: '/missing', role: 'question', order: 2 },
+    { id: 'invalid', url: '/invalid', role: 'question', order: 3, caption: 4 },
+  ];
+  assert.deepEqual(normalizeReportImages(images), [
+    { id: 'question', url: '/question', role: 'question', order: 0 },
+    images[1], images[2], images[3],
+  ]);
+  assert.equal(images[0].caption, null, 'historical source data is not mutated');
+  const response = { student: null, timeline: [{ assignmentId: 'assignment', status: 'COMPLETED',
+    questions: [{ studentAnswer: ['A'], points: null, timeAllowedSeconds: null,
+      images: normalizeReportImages(images.slice(0, 3)) }] }] };
+  assert.equal(isStudentReportResponse(response), true);
+  assert.equal(isStudentReportResponse({ ...response, timeline: [{ ...response.timeline[0],
+    questions: [{ ...response.timeline[0].questions[0], studentAnswer: { L: 'R' } }] }] }), false);
+  assert.equal(isStudentReportResponse({ ...response, timeline: [{ ...response.timeline[0],
+    questions: [{ ...response.timeline[0].questions[0], images: images.slice(0, 1) }] }] }), false);
+  assert.equal(isStudentReportResponse({ ...response, timeline: [{ ...response.timeline[0],
+    questions: [{ ...response.timeline[0].questions[0], images: normalizeReportImages(images.slice(3)) }] }] }), false);
+});
 
 function item(fields: Partial<QuestionAttemptLog>): QuestionAttemptLog {
   return { questionId: 'q', groupName: 'A', difficulty: 'Easy', content: 'Q',

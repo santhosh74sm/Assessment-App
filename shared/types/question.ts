@@ -7,11 +7,6 @@ export interface QuestionGroup {
   createdAt: string;
 }
 
-export interface MatchPair {
-  left: string;
-  right: string;
-}
-
 export type AnswerType = 'single' | 'multiple';
 
 export interface QuestionImage {
@@ -31,7 +26,6 @@ export type StudentAnswerValue =
   | string
   | number
   | boolean
-  | Record<string, unknown>
   | Array<string | Record<string, unknown>>
   | null
   | undefined;
@@ -49,7 +43,7 @@ export interface Question {
   timeSeconds?: number | null;
   points?: number | null;
   options?: string[];
-  correctAnswer?: unknown; // string, number, or record of match pairs
+  correctAnswer?: unknown;
   correctAnswers?: string[];
   enableWrittenExplanation?: boolean;
   defaultInput?: boolean;

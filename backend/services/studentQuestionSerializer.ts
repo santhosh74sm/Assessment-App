@@ -1,5 +1,3 @@
-import { randomInt } from 'node:crypto';
-
 import type { QuestionAttemptLog, ScorableQuestionLike, StudentAnswerValue } from '../types.ts';
 
 export interface SerializedStudentQuestion {
@@ -32,8 +30,19 @@ export interface SerializedStudentQuestion {
     role: 'option' | 'question';
     optionIndex?: number;
   }>;
-  pairs?: Array<{ left?: string; right?: string }>;
   [key: string]: unknown;
+}
+
+/** Reject discontinued matching configurations for new or changed questions. */
+export function isMatchingPairsConfiguration(value: Record<string, unknown>): boolean {
+  const metadata = value.metadata;
+  const normalizedType = typeof value.questionType === 'string'
+    ? value.questionType.toLowerCase().replace(/[\s_-]/g, '') : '';
+  return normalizedType.startsWith('matching') || normalizedType.startsWith('matchpair') ||
+    Object.prototype.hasOwnProperty.call(value, 'pairs') ||
+    (metadata !== null && typeof metadata === 'object' && !Array.isArray(metadata) &&
+      Object.prototype.hasOwnProperty.call(metadata, 'pairs')) ||
+    (value.correctAnswer !== null && typeof value.correctAnswer === 'object' && !Array.isArray(value.correctAnswer));
 }
 
 /**
@@ -111,20 +120,6 @@ export function serializeStudentQuestion(
   );
   safe.isRanking = isRanking;
   safe.isRankingQuestion = isRanking;
-
-  const metadata = source.metadata as Record<string, unknown> | undefined;
-  const pairs = (source.pairs ?? metadata?.pairs) as Array<{ left?: string; right?: string }> | undefined;
-  if (Array.isArray(pairs) && pairs.length >= 2 && pairs.every((pair) =>
-    pair && typeof pair.left === 'string' && typeof pair.right === 'string'
-  )) {
-    // Keep the existing matching UI, but break the source left/right mapping.
-    // A non-zero cyclic offset is a derangement, so the original key is never sent.
-    const offset = randomInt(1, pairs.length);
-    safe.pairs = pairs.map((pair, index) => ({
-      left: pair.left,
-      right: pairs[(index + offset) % pairs.length]?.right,
-    }));
-  }
 
   return safe;
 }

@@ -1,7 +1,7 @@
 export type * from '../shared/types/index.ts';
 
 import type { UserRole } from '../shared/types/identity.ts';
-import type { MatchPair, QuestionAttemptLog, StudentTestAssignment } from '../shared/types/index.ts';
+import type { QuestionAttemptLog, StudentTestAssignment } from '../shared/types/index.ts';
 export type { ApiErrorResponse } from '../shared/types/api.ts';
 
 /** User fields returned by the authenticated profile and login endpoints. */
@@ -26,7 +26,6 @@ export interface AuthenticatedUser {
 export type ValidatedAuthenticatedUser = AuthenticatedUser & { id: string };
 
 export interface StudentAssessmentQuestion extends QuestionAttemptLog {
-  pairs?: MatchPair[];
   timeAllowedSeconds?: number | null;
 }
 

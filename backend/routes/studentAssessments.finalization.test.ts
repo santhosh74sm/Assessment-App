@@ -411,18 +411,16 @@ test('SA-02 validates supported intermediate answer shapes against stored questi
   const single = { ...base, options: ['A', 'B'], answerType: 'single' };
   const multiple = { ...base, options: ['A', 'B'], answerType: 'multiple' };
   const ranking = { ...base, options: ['First', 'Second'], isRanking: true };
-  const matching = { ...base, metadata: { pairs: [{ left: 'L1', right: 'R1' }, { left: 'L2', right: 'R2' }] }, correctAnswer: { L1: 'R1', L2: 'R2' } };
   const text = { ...base, options: [], defaultInput: true };
   for (const [question, answer] of [
     [single, 'B'], [multiple, ['A']], [ranking, [{ id: 'stmt-0', text: 'First', rank: 1 }, { id: 'stmt-1', text: 'Second', rank: 2 }]],
-    [matching, { L1: 'R2' }], [text, 'typed answer'], [single, null], [multiple, []], [matching, {}],
+    [text, 'typed answer'], [single, null], [multiple, []],
   ] as const) assert.equal(validateStudentAnswerValue(question, answer, 'answer'), null);
   for (const [question, answer] of [
     [single, 'unknown'], [single, ['A']], [single, { key: 'A' }], [single, 1], [single, []],
     [multiple, ['unknown']], [multiple, ['A', 1]], [multiple, 'A'],
     [ranking, [{ id: 'stmt-1', text: 'First', rank: 1 }, { id: 'stmt-0', text: 'Second', rank: 2 }]],
     [ranking, [{ id: 'stmt-0', text: 'First', rank: 2 }, { id: 'stmt-1', text: 'Second', rank: 1 }]],
-    [matching, { unknown: 'R1' }], [matching, { L1: 'unknown' }], [matching, { L1: 1 }],
     [text, { nested: 'answer' }], [text, 'x'.repeat(20_001)],
   ] as const) assert.notEqual(validateStudentAnswerValue(question, answer, 'answer'), null);
   assert.equal(validateStudentAnswerValue(single, 'B', 'answer'), null, 'a valid incorrect selection remains acceptable');
@@ -544,6 +542,81 @@ test('SA-02 valid incorrect intermediate answer saves and advances without leaki
     assert.equal(payload.questions[0].correctAnswer, undefined);
     assert.equal(payload.isCorrect, undefined);
     assert.equal(payload.earnedPoints, undefined);
+  } finally { for (const undo of restore.reverse()) undo(); }
+});
+
+test('SA-04 final submission keeps closed question logs and explanations authoritative', async () => {
+  const restore: Array<() => void> = [];
+  const replace = (target: any, key: string, value: any) => {
+    const previous = Object.getOwnPropertyDescriptor(target, key);
+    Object.defineProperty(target, key, { configurable: true, writable: true, value });
+    restore.push(() => previous ? Object.defineProperty(target, key, previous) : delete target[key]);
+  };
+  const noOp = (_req: any, _res: any, next: () => void) => next();
+  const router = createStudentAssessmentsRouter({
+    parseJson1MiB: noOp, parseJson5MiB: noOp, answerRateLimiter: noOp,
+    requireStudentRole: () => noOp, getServerAuthoritativeNow: () => new Date(), escapeRegExp: value => value,
+  });
+  const route = (router as any).stack.find((layer: any) => layer.route?.path === '/student/tests/:assignmentId/submit').route;
+  const closed = [
+    { questionId: 'q1', options: ['A', 'B'], correctAnswer: 'A', studentAnswer: 'A', writtenExplanation: 'Committed', isCorrect: true, earnedPoints: 5, timeTakenSeconds: 3, points: 5 },
+    { questionId: 'q2', options: ['A', 'B'], correctAnswer: 'A', studentAnswer: null, writtenExplanation: '', isCorrect: false, earnedPoints: 0, timeTakenSeconds: 4, points: 5 },
+    { questionId: 'q3', options: ['A', 'B'], correctAnswer: 'A', studentAnswer: null, timeTakenSeconds: 5, points: 5 },
+  ];
+  const assignment = {
+    _id: 'own', studentId: 'student-A', publishedTestId: 'publication-A', status: 'IN_PROGRESS',
+    activeQuestionId: 'q4', activeQuestionStartedAt: new Date(), activeQuestionDeadlineAt: null,
+    timerVersion: 4, questions: [...closed, { questionId: 'q4', options: ['A', 'B'], correctAnswer: 'A', studentAnswer: null, timeTakenSeconds: 0, points: 5 }],
+  };
+  const originalClosed = structuredClone(closed);
+  const stopBeforeWrite = new Error('captured finalization update');
+  let captured: any;
+  try {
+    replace(StudentTestAssignmentModel, 'findOne', async () => structuredClone(assignment));
+    replace(PublishedTestModel, 'findById', async () => ({ startDate: 'Today', endDate: 'Open' }));
+    replace(mongoose, 'startSession', async () => ({ withTransaction: async (run: () => unknown) => run(), endSession() {} }));
+    replace(StudentTestAssignmentModel, 'findOneAndUpdate', async (_filter: any, update: any) => {
+      captured = update;
+      throw stopBeforeWrite;
+    });
+    for (const answers of [
+      [{ questionId: 'q4', answer: 'B', writtenExplanation: 'Final' }],
+      [{ questionId: 'q1', answer: 'B', writtenExplanation: 'Changed' }, { questionId: 'q2', answer: null, writtenExplanation: 'Added' }, { questionId: 'q3', answer: null, writtenExplanation: 'Added' }, { questionId: 'q4', answer: 'B', writtenExplanation: '' }],
+      [{ questionId: 'q1', answer: 'B', writtenExplanation: '' }, { questionId: 'q4', answer: 'B' }],
+    ]) {
+      captured = null;
+      const req: any = { user: { role: 'student', studentId: 'student-A', username: 'student-A' }, params: { assignmentId: 'own' }, body: { answers } };
+      const res: any = { status() { return this; }, json() { return this; } };
+      await route.stack.at(-1).handle(req, res, (error: unknown) => {
+        assert.ok(error, 'the mocked transaction should stop before writing');
+      });
+      assert.ok(captured);
+      assert.deepEqual(captured.$set.questions.slice(0, 3), originalClosed);
+      assert.equal(captured.$set.questions[3].studentAnswer, 'B');
+      assert.equal(captured.$set.questions[3].writtenExplanation, answers.at(-1)?.writtenExplanation ?? (answers.length === 1 ? 'Final' : undefined));
+      assert.deepEqual(assignment.questions.slice(0, 3), originalClosed);
+    }
+    for (const explanation of [{ unexpected: true }, 'x'.repeat(20_001)]) {
+      captured = null;
+      let status = 200;
+      const req: any = { user: { role: 'student', studentId: 'student-A', username: 'student-A' },
+        params: { assignmentId: 'own' }, body: { answers: [{ questionId: 'q4', answer: 'B', writtenExplanation: explanation }] } };
+      const res: any = { status(code: number) { status = code; return this; }, json() { return this; } };
+      await route.stack.at(-1).handle(req, res, (error: unknown) => { if (error) throw error; });
+      assert.equal(status, 400);
+      assert.equal(captured, null);
+    }
+    assignment.activeQuestionDeadlineAt = new Date(Date.now() - 1000) as any;
+    (assignment.questions[3] as any).timeAllowedSeconds = 1;
+    (assignment.questions[3] as any).writtenExplanation = 'Before expiry';
+    captured = null;
+    const expiredReq: any = { user: { role: 'student', studentId: 'student-A', username: 'student-A' },
+      params: { assignmentId: 'own' }, body: { answers: [{ questionId: 'q4', answer: 'B', writtenExplanation: 'Late edit' }] } };
+    await route.stack.at(-1).handle(expiredReq, { status() { return this; }, json() { return this; } } as any,
+      (error: unknown) => { assert.ok(error); });
+    assert.ok(captured);
+    assert.equal(captured.$set.questions[3].writtenExplanation, 'Before expiry');
+    assert.deepEqual(captured.$set.questions.slice(0, 3), originalClosed);
   } finally { for (const undo of restore.reverse()) undo(); }
 });
 

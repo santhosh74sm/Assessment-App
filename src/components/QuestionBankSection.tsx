@@ -29,7 +29,6 @@ import type { Question, QuestionGroup, QuestionImage, School } from '../../share
 interface QuestionBankItem extends Question {
   _id?: string;
   rankingQuestion?: boolean;
-  pairs?: { left: string; right: string }[];
   multipleSelection?: boolean;
   timeAllowedSeconds?: number;
 }

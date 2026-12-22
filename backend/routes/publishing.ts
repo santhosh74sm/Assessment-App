@@ -21,6 +21,7 @@ import {
 import { to12Hour } from '../../shared/date-time/format.ts';
 import { getAssessmentScheduleBounds, type AssessmentScheduleLike } from '../../shared/date-time/schedule.ts';
 import type { Question, QuestionAttemptLog } from '../types.ts';
+import { isMatchingPairsConfiguration } from '../services/studentQuestionSerializer.ts';
 import { createStudentStatus, deleteStudentStatus, findStudentStatus, updateStudentStatus } from '../services/publishHistoryStudents.ts';
 import type { CreatePublishHistoryStudentStatusInput } from '../services/publishHistoryStudents.ts';
 
@@ -128,7 +129,6 @@ function buildQuestionSnapshot(q: Question) {
     scoringGuide: q.scoringGuide || q.metadata?.scoringGuide,
     expectedResponse: q.expectedResponse || q.metadata?.expectedResponse,
     metadata: q.metadata || {},
-    pairs: q.metadata?.pairs || [],
     images: q.images || [],
     imageLayout: q.imageLayout || 'auto',
   };
@@ -863,6 +863,9 @@ router.post('/publish', authenticate, requireRole('super_admin'), parseJson5MiB,
     const allQuestions: Question[] = formatDocs(allQuestionsDocs);
     const questionMap = new Map(allQuestions.map(q => [q.id, q]));
     const orderedQuestions = selectedQuestionIds.map(id => questionMap.get(id)).filter((q): q is Question => !!q);
+    if (orderedQuestions.some(q => isMatchingPairsConfiguration(q as unknown as Record<string, unknown>))) {
+      return res.status(400).json({ error: 'Matching Pairs questions cannot be published.' });
+    }
     const expectedCount = publishMode === 'Selected Questions' ? selectedQuestionIds.length : Number(randomCount);
     const eligibleQuestionsSnapshot = orderedQuestions.map(buildQuestionSnapshot);
 
@@ -1411,6 +1414,9 @@ const handleUpdatePublishedAssessment = async (req: Request, res: Response, next
     const allQuestions: Question[] = formatDocs(allQuestionsDocs);
     const questionMap = new Map(allQuestions.map(q => [q.id, q]));
     const selectedQuestionsDocs = selectedQuestionIds.map(id => questionMap.get(id)).filter((q): q is Question => !!q);
+    if (selectedQuestionsDocs.some(q => isMatchingPairsConfiguration(q as unknown as Record<string, unknown>))) {
+      return res.status(400).json({ error: 'Matching Pairs questions cannot be published.' });
+    }
     const expectedCount = publishMode === 'Selected Questions' ? selectedQuestionIds.length : Number(randomCount);
     if (selectedQuestionsDocs.length < expectedCount || !Number.isSafeInteger(expectedCount)) {
       return res.status(400).json({ error: 'Cannot assign the requested number of unique questions from this selection.' });

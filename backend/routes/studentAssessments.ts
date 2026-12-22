@@ -276,11 +276,6 @@ export function validateStudentAnswerValue(
   const options = Array.isArray(question.options) ? question.options.filter((option): option is string => typeof option === 'string') : [];
   const isRanking = Boolean(question.isRanking || question.isRankingQuestion || String(question.questionType || '').toLowerCase() === 'ranking');
   const isMultiple = question.answerType === 'multiple';
-  const rawPairs = (question as QuestionAttemptLog & { pairs?: unknown }).pairs ?? question.metadata?.pairs;
-  const pairs = Array.isArray(rawPairs) ? rawPairs.filter((pair): pair is { left: string; right: string } =>
-    isPlainAnswerObject(pair) && typeof pair.left === 'string' && typeof pair.right === 'string') : [];
-  const matchingKey = isPlainAnswerObject(question.correctAnswer) ? question.correctAnswer : null;
-  const isMatching = !isRanking && !isMultiple && (pairs.length > 0 || matchingKey !== null);
   if (answer === null) return null;
   if (Array.isArray(answer) && answer.length === 0) {
     return mode === 'submit' || isMultiple || isRanking ? null : 'Answer has an unsupported format for this question.';
@@ -314,22 +309,11 @@ export function validateStudentAnswerValue(
     return null;
   }
 
-  if (isPlainAnswerObject(answer)) {
-    const entries = Object.entries(answer);
-    if (entries.length > 100 || entries.some(([key, value]) => key.length > MAX_STUDENT_ANSWER_TEXT || typeof value !== 'string' || value.length > MAX_STUDENT_ANSWER_TEXT)) return 'Answer has an invalid structured answer.';
-    if (mode === 'submit') return !isRanking && !isMultiple ? null : 'Answer has an unsupported format for this question.';
-    if (!isMatching) return 'Answer has an unsupported format for this question.';
-    const allowedLeft = new Set(pairs.length ? pairs.map((pair) => pair.left) : Object.keys(matchingKey || {}));
-    const allowedRight = new Set(pairs.length ? pairs.map((pair) => pair.right) : Object.values(matchingKey || {}).filter((value): value is string => typeof value === 'string'));
-    if (entries.some(([left, right]) => left.length > MAX_STUDENT_ANSWER_TEXT ||
-        typeof right !== 'string' || right.length > MAX_STUDENT_ANSWER_TEXT ||
-        !allowedLeft.has(left) || !allowedRight.has(right))) return 'Answer contains an invalid matching pair.';
-    return null;
-  }
+  if (isPlainAnswerObject(answer)) return 'Answer has an unsupported format for this question.';
 
   if (typeof answer === 'string') {
     if (answer.length > MAX_STUDENT_ANSWER_TEXT) return 'Answer exceeds the maximum length.';
-    if (mode === 'answer' && (isRanking || isMultiple || isMatching)) return 'Answer has an unsupported format for this question.';
+    if (mode === 'answer' && (isRanking || isMultiple)) return 'Answer has an unsupported format for this question.';
     if (isRanking && options.length > 0) {
       const rankedOptions = answer.split(',').map((value) => value.trim()).filter(Boolean);
       return rankedOptions.length > options.length || rankedOptions.some((value) => !options.includes(value)) ? 'Answer contains an invalid ranking.' : null;
@@ -729,7 +713,6 @@ router.post('/student/tests/:assignmentId/start', authenticate, async (req: Requ
           defaultInput: q.defaultInput !== undefined ? q.defaultInput : (fullQ?.defaultInput !== undefined ? fullQ.defaultInput : true),
           writtenExplanation: q.writtenExplanation !== undefined ? q.writtenExplanation : '',
           metadata: q.metadata || fullQ?.metadata || {},
-          pairs: q.pairs || fullQ?.pairs || fullQ?.metadata?.pairs || q.metadata?.pairs || [],
           images: q.images || fullQ?.images || [],
           imageLayout: q.imageLayout || fullQ?.imageLayout || 'auto',
           timeTakenSeconds: q.timeTakenSeconds || 0,
@@ -849,7 +832,6 @@ router.post('/student/tests/:assignmentId/start', authenticate, async (req: Requ
         defaultInput: q.defaultInput !== undefined ? q.defaultInput : (fullQ?.defaultInput !== undefined ? fullQ.defaultInput : true),
         writtenExplanation: q.writtenExplanation !== undefined ? q.writtenExplanation : '',
         metadata: q.metadata || fullQ?.metadata || {},
-        pairs: q.pairs || fullQ?.pairs || fullQ?.metadata?.pairs || q.metadata?.pairs || [],
         images: q.images || fullQ?.images || [],
         imageLayout: q.imageLayout || fullQ?.imageLayout || 'auto',
         timeTakenSeconds: q.timeTakenSeconds || 0,
@@ -1335,8 +1317,10 @@ router.post('/student/tests/:assignmentId/submit', authenticate, requireStudentR
       const qIdx = assignment.questions.findIndex((q: QuestionAttemptLog) => q.questionId === ansItem.questionId);
       if (qIdx !== -1) {
         const qItem: QuestionAttemptLog = assignment.questions[qIdx];
-        const alreadyAnswered = qItem.studentAnswer !== undefined && qItem.studentAnswer !== null;
         const isActiveFinalQuestion = qItem.questionId === activeQuestionId;
+        // Closed question logs are authoritative, including unanswered and empty explanations.
+        if (!isActiveFinalQuestion) continue;
+        const alreadyAnswered = qItem.studentAnswer !== undefined && qItem.studentAnswer !== null;
         const answerToUse = alreadyAnswered
           ? qItem.studentAnswer
           : isActiveFinalQuestion
@@ -1359,14 +1343,12 @@ router.post('/student/tests/:assignmentId/submit', authenticate, requireStudentR
         const isCorrect = evaluateQuestionCorrectness(qItem, answerToUse);
         const hasPoints = qItem.points != null && !isNaN(Number(qItem.points)) && Number(qItem.points) > 0;
         const pointsEarned = (hasCorrectAnswer && isCorrect && hasPoints) ? Number(qItem.points) : 0;
-        const explanationToUse = isActiveFinalQuestion && finalQuestionExpired
-          ? (qItem.writtenExplanation || '')
-          : (ansItem.writtenExplanation !== undefined && ansItem.writtenExplanation !== null)
-            ? String(ansItem.writtenExplanation)
-            : (qItem.writtenExplanation || '');
+        const explanationToUse = !finalQuestionExpired && ansItem.writtenExplanation !== undefined
+          ? ansItem.writtenExplanation
+          : qItem.writtenExplanation;
 
         assignment.questions[qIdx].studentAnswer = answerToUse;
-        assignment.questions[qIdx].writtenExplanation = explanationToUse;
+        if (explanationToUse !== undefined) assignment.questions[qIdx].writtenExplanation = explanationToUse;
         assignment.questions[qIdx].isCorrect = hasCorrectAnswer ? (isCorrect ?? false) : false;
         assignment.questions[qIdx].timeTakenSeconds = timeToUse;
         assignment.questions[qIdx].earnedPoints = pointsEarned;

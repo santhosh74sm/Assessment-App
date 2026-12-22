@@ -16,7 +16,7 @@ import { HttpError, internalHttpError } from '../errors/httpError.ts';
 import { authenticate, requireRole } from '../middleware/auth.ts';
 import { s3Service } from '../services/s3Service.ts';
 import { hasAutomaticallyScorableAnswer, isRankingQuestion, resolveRankingExpectedOrder } from '../services/questionScoring.ts';
-import { serializeQuestionForRole } from '../services/studentQuestionSerializer.ts';
+import { isMatchingPairsConfiguration, serializeQuestionForRole } from '../services/studentQuestionSerializer.ts';
 import type { Question, QuestionAttemptLog, ScorableQuestionLike, StudentAnswerValue } from '../types.ts';
 
 function isExpectedImageValidationError(error: unknown): error is Error {
@@ -676,6 +676,8 @@ router.post('/questions', authenticate, requireRole('super_admin'), parseJson1Mi
       metadata,
     } = req.body;
 
+    if (isMatchingPairsConfiguration(req.body)) return res.status(400).json({ error: 'Matching Pairs questions are not supported.' });
+
     if (!groupId || !difficulty || !content) {
       return res.status(400).json({ error: 'Question Group, Difficulty, and Content are required' });
     }
@@ -803,6 +805,13 @@ router.put('/questions/:id', authenticate, requireRole('super_admin'), parseJson
     }
     if (!question) {
       return res.status(404).json({ error: 'Question not found' });
+    }
+    if (Object.prototype.hasOwnProperty.call(req.body, 'pairs') || isMatchingPairsConfiguration({
+      questionType: questionType === undefined ? question.questionType : questionType,
+      metadata: metadata === undefined ? question.metadata : metadata,
+      correctAnswer: correctAnswer === undefined ? question.correctAnswer : correctAnswer,
+    })) {
+      return res.status(400).json({ error: 'Matching Pairs questions are not supported.' });
     }
 
     const normalizedAnswerType = answerType ? (answerType === 'multiple' ? 'multiple' : 'single') : (question.answerType || 'single');

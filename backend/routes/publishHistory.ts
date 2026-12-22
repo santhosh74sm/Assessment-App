@@ -429,7 +429,6 @@ router.get('/publish-history/:publishId', authenticate, requireRole('super_admin
             ? Boolean(liveQ.defaultInput)
             : (snap.defaultInput !== undefined ? Boolean(snap.defaultInput) : true),
           metadata: (liveQ ? liveQ.metadata : snap.metadata) || {},
-          pairs: (liveQ ? liveQ.metadata?.pairs : (snap.pairs || snap.metadata?.pairs)) || [],
           images:
             Array.isArray(snap.images) && snap.images.length > 0
               ? snap.images

@@ -27,6 +27,18 @@ interface ReportsRouteHelpers {
   formatDocs: <T = any>(docs: unknown) => T[];
 }
 
+/** Keep historical image metadata while omitting optional fields stored as null. */
+export function normalizeReportImages(images: unknown): unknown {
+  if (!Array.isArray(images)) return images;
+  return images.map((image) => {
+    if (!image || typeof image !== 'object' || Array.isArray(image)) return image;
+    const normalized = { ...image } as Record<string, unknown>;
+    if (normalized.caption === null) delete normalized.caption;
+    if (normalized.optionIndex === null) delete normalized.optionIndex;
+    return normalized;
+  });
+}
+
 // Preserve decimal strings accepted by the API without coercing blanks, booleans or arrays.
 function scoringNumber(value: unknown): number | null {
   if (typeof value === 'string' && /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim())) {
@@ -362,7 +374,7 @@ router.get('/reports/students/:studentId', authenticate, async (req: Request, re
               scoringGuide: q.scoringGuide || q.metadata?.scoringGuide,
               expectedResponse: q.expectedResponse || q.metadata?.expectedResponse,
               metadata: q.metadata || {},
-              images: (Array.isArray(q.images) && q.images.length > 0) ? q.images : (q.questionId ? qMap.get(String(q.questionId))?.images : []) || [],
+              images: normalizeReportImages((Array.isArray(q.images) && q.images.length > 0) ? q.images : (q.questionId ? qMap.get(String(q.questionId))?.images : []) || []),
               imageLayout: q.imageLayout || (q.questionId ? qMap.get(String(q.questionId))?.imageLayout : 'auto') || 'auto',
               writtenExplanation: q.writtenExplanation !== undefined && q.writtenExplanation !== null ? String(q.writtenExplanation) : '',
               enableWrittenExplanation: q.enableWrittenExplanation !== undefined ? Boolean(q.enableWrittenExplanation) : Boolean(qMap.get(String(q.questionId))?.enableWrittenExplanation),
@@ -402,7 +414,7 @@ router.get('/reports/students/:studentId', authenticate, async (req: Request, re
             timeAllowedSeconds: q.timeAllowedSeconds != null ? q.timeAllowedSeconds : (fullQ?.timeSeconds != null ? fullQ.timeSeconds : null),
             timeSeconds: q.timeAllowedSeconds != null ? q.timeAllowedSeconds : (fullQ?.timeSeconds != null ? fullQ.timeSeconds : null),
             options: q.options || fullQ?.options || [],
-            images: (Array.isArray(q.images) && q.images.length > 0) ? q.images : (fullQ?.images || []),
+            images: normalizeReportImages((Array.isArray(q.images) && q.images.length > 0) ? q.images : (fullQ?.images || [])),
             imageLayout: q.imageLayout || fullQ?.imageLayout || 'auto',
             studentAnswer: q.studentAnswer !== undefined ? q.studentAnswer : null,
             isCorrect: false,

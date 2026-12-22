@@ -29,7 +29,6 @@ export interface AssessmentPreviewQuestion {
   enableWrittenExplanation?: boolean;
   defaultInput?: boolean;
   metadata?: Record<string, unknown>;
-  pairs?: { left: string; right: string }[];
   images?: QuestionImage[];
   imageLayout?: 'single_top' | 'comparison' | 'options_grid' | 'auto';
   isQuestionDeleted?: boolean;
@@ -40,15 +39,6 @@ export interface StudentAssessmentPreviewModalProps {
   subtitle?: string;
   questions: AssessmentPreviewQuestion[];
   onClose: () => void;
-}
-
-function readMatchPairs(value: unknown): { left: string; right: string }[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  return value.filter((item): item is { left: string; right: string } =>
-    typeof item === 'object' && item !== null &&
-    'left' in item && typeof item.left === 'string' &&
-    'right' in item && typeof item.right === 'string'
-  );
 }
 
 function readImages(value: unknown): QuestionImage[] | undefined {
@@ -100,7 +90,6 @@ export function StudentAssessmentPreviewModal({
 
   // Per-question timer state (simulated locally)
   const currentQ = activeQuestions[currentIndex];
-  const matchPairs = readMatchPairs(currentQ?.metadata?.pairs) || currentQ?.pairs || [];
   const initialTime =
     currentQ?.timeAllowedSeconds != null && currentQ.timeAllowedSeconds > 0
       ? currentQ.timeAllowedSeconds
@@ -365,7 +354,6 @@ export function StudentAssessmentPreviewModal({
 
               {/* Flame Puzzle Canvas Mini-Game */}
               <FlameMiniGameCanvas
-                key={matchPairs.length ? currentIndex : undefined}
                 content={currentQ.content}
                 points={currentQ.points}
                 timeRemaining={timeRemaining > 0 ? timeRemaining : undefined}
@@ -375,15 +363,13 @@ export function StudentAssessmentPreviewModal({
                 isRankingQuestion={Boolean(currentQ.isRanking || currentQ.isRankingQuestion || currentQ.rankingQuestion || String(currentQ.questionType || '').toLowerCase() === 'ranking')}
                 questionType={currentQ.questionType || (Boolean(currentQ.isRanking || currentQ.isRankingQuestion || currentQ.rankingQuestion || String(currentQ.questionType || '').toLowerCase() === 'ranking') ? 'Ranking' : undefined)}
                 defaultInput={currentQ.defaultInput !== undefined ? Boolean(currentQ.defaultInput) : true}
-                pairs={matchPairs}
                 images={currentQ.images?.length ? currentQ.images : (readImages(currentQ.metadata?.images) || [])}
                 imageLayout={currentQ.imageLayout || (currentQ.metadata?.imageLayout === 'single_top' || currentQ.metadata?.imageLayout === 'comparison' || currentQ.metadata?.imageLayout === 'options_grid' || currentQ.metadata?.imageLayout === 'auto' ? currentQ.metadata.imageLayout : 'auto')}
                 onAnswerSubmit={(ans) => {
                   currentSelectedAnswerRef.current = ans;
-                  if (matchPairs.length) setPreviewAnswers(prev => ({ ...prev, [currentIndex]: ans }));
                   setCurrentSelectedAnswer(ans);
                 }}
-                selectedAnswer={matchPairs.length ? previewAnswers[currentIndex] ?? null : currentSelectedAnswer}
+                selectedAnswer={currentSelectedAnswer}
                 disabled={false}
               />
 

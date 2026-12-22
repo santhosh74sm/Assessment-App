@@ -6,6 +6,35 @@ import { authenticate } from '../middleware/auth.ts';
 import { createQuestionsRouter, evaluateQuestionCorrectness } from './questions.ts';
 import { errorHandler } from '../middleware/errorHandler.ts';
 import { hasAutomaticallyScorableAnswer } from '../services/questionScoring.ts';
+import { isMatchingPairsConfiguration, serializeStudentQuestion } from '../services/studentQuestionSerializer.ts';
+
+test('new matching configurations are identified without rejecting supported question modes', () => {
+  for (const question of [
+    { questionType: 'Matching Pairs' },
+    { questionType: 'MatchingPairs' },
+    { metadata: { pairs: [{ left: 'L', right: 'R' }] } },
+    { pairs: [] },
+    { correctAnswer: { L: 'R' } },
+  ]) assert.equal(isMatchingPairsConfiguration(question), true);
+  for (const question of [
+    { questionType: 'Single Selection', correctAnswer: 'A' },
+    { questionType: 'Multiple Selection', correctAnswer: 'A, B' },
+    { questionType: 'Ranking', correctAnswer: ['A', 'B'] },
+    { defaultInput: true, correctAnswer: null },
+  ]) assert.equal(isMatchingPairsConfiguration(question), false);
+});
+
+test('student serialization omits unsupported pair metadata and answer keys', () => {
+  const serialized = serializeStudentQuestion({
+    questionId: 'q', content: 'Prompt', options: ['A', 'B'],
+    pairs: [{ left: 'L', right: 'R' }], metadata: { pairs: [{ left: 'L', right: 'R' }] },
+    correctAnswer: { L: 'R' },
+  });
+  assert.equal('pairs' in serialized, false);
+  assert.equal('metadata' in serialized, false);
+  assert.equal('correctAnswer' in serialized, false);
+  assert.deepEqual(serialized.options, ['A', 'B']);
+});
 
 test('an array-only ranking key is eligible and grades in order', () => {
   const question = { questionType: 'Ranking', correctAnswers: ['B', 'A'] };
@@ -71,12 +100,10 @@ test('ranking without a valid explicit order remains assessor-only', () => {
   }
 });
 
-test('non-ranking single and structured answers retain their grading', () => {
+test('non-ranking single answers retain their grading', () => {
   assert.equal(evaluateQuestionCorrectness({ correctAnswer: 'Red' }, 'Red'), true);
   assert.equal(evaluateQuestionCorrectness({ correctAnswer: 'Red' }, 'Blue'), false);
   assert.equal(evaluateQuestionCorrectness({ correctAnswer: 2 }, '2'), true);
-  assert.equal(evaluateQuestionCorrectness({ correctAnswer: { A: 'B' } }, { A: 'B' }), true);
-  assert.equal(evaluateQuestionCorrectness({ correctAnswer: { A: 'B' } }, { A: 'C' }), false);
   assert.equal(evaluateQuestionCorrectness({}, 'Red'), undefined);
 });
 
@@ -93,6 +120,27 @@ function createRouter() {
     handleExcelUpload: pass as any,
   });
 }
+
+test('question create and edit reject new matching configuration before persistence', async t => {
+  const router = createRouter() as any;
+  const create = router.stack.find((layer: any) => layer.route?.path === '/questions' && layer.route.methods.post).route.stack.at(-1).handle;
+  const edit = router.stack.find((layer: any) => layer.route?.path === '/questions/:id' && layer.route.methods.put).route.stack.at(-1).handle;
+  let writes = 0;
+  t.mock.method(QuestionModel, 'create', async () => { writes++; throw new Error('unexpected create'); });
+  t.mock.method(QuestionModel, 'findById', async () => ({ questionType: 'Single Selection', metadata: {}, correctAnswer: 'A' }));
+  const invoke = async (handler: any, body: any) => {
+    let status = 200;
+    await handler({ body, params: { id: 'existing' } }, {
+      status(code: number) { status = code; return this; }, json() { return this; },
+    }, (error: unknown) => { if (error) throw error; });
+    assert.equal(status, 400);
+  };
+  for (const body of [{ questionType: 'Matching Pairs' }, { metadata: { pairs: [] } }, { correctAnswer: { A: 'B' } }]) {
+    await invoke(create, body);
+    await invoke(edit, body);
+  }
+  assert.equal(writes, 0);
+});
 
 test('multiple-choice creation requires a valid answer before persistence', async t => {
   const create = (createRouter() as any).stack.find((layer: any) =>

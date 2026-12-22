@@ -47,7 +47,6 @@ import type { Question, School } from '../../shared/types/index.ts';
 interface PublishQuestion extends Question {
   _id?: string;
   rankingQuestion?: boolean;
-  pairs?: { left: string; right: string }[];
 }
 
 interface TemplateTarget {
@@ -90,15 +89,6 @@ interface QuestionGroupHierarchy {
   groupId: string;
   difficulties: GroupDifficulty[];
   allGroupQuestions: Question[];
-}
-
-function readMatchPairs(value: unknown): { left: string; right: string }[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  return value.filter((item): item is { left: string; right: string } =>
-    typeof item === 'object' && item !== null &&
-    'left' in item && typeof item.left === 'string' &&
-    'right' in item && typeof item.right === 'string'
-  );
 }
 
 export interface TargetItem {
@@ -2066,7 +2056,6 @@ export function PublishAssessmentSection({
               ),
               defaultInput: liveQ.defaultInput !== undefined ? Boolean(liveQ.defaultInput) : (liveQ.metadata?.defaultInput !== undefined ? Boolean(liveQ.metadata.defaultInput) : true),
               metadata: liveQ.metadata || {},
-              pairs: liveQ.pairs || readMatchPairs(liveQ.metadata?.pairs) || [],
               images: liveQ.images || [],
               imageLayout: liveQ.imageLayout || 'auto',
               isQuestionDeleted: false,
@@ -2129,7 +2118,6 @@ export function PublishAssessmentSection({
           ),
           defaultInput: q.defaultInput !== undefined ? Boolean(q.defaultInput) : (q.metadata?.defaultInput !== undefined ? Boolean(q.metadata.defaultInput) : true),
           metadata: q.metadata || {},
-          pairs: q.pairs || readMatchPairs(q.metadata?.pairs) || [],
           images: q.images || [],
           imageLayout: q.imageLayout || 'auto',
           isQuestionDeleted: false,

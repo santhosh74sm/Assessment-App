@@ -87,7 +87,6 @@ export interface PublishHistoryQuestionSnapshot {
   enableWrittenExplanation?: boolean;
   defaultInput?: boolean;
   metadata?: Record<string, unknown>;
-  pairs?: { left: string; right: string }[];
   images?: HistoryImagePreview[];
   imageLayout?: 'single_top' | 'comparison' | 'options_grid' | 'auto';
 }
@@ -165,19 +164,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function readMatchPairs(value: unknown): Array<{ left: string; right: string }> | undefined {
-  if (!Array.isArray(value)) return undefined;
-  return value.filter((pair): pair is { left: string; right: string } =>
-    isRecord(pair) && typeof pair.left === 'string' && typeof pair.right === 'string'
-  );
-}
-
-function isMatchPairList(value: unknown): boolean {
-  return Array.isArray(value) && value.every((pair) =>
-    isRecord(pair) && typeof pair.left === 'string' && typeof pair.right === 'string'
-  );
-}
-
 function readQuestionImages(value: unknown): QuestionImage[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const images: QuestionImage[] = [];
@@ -250,7 +236,6 @@ function isHistoryQuestion(value: unknown): value is PublishHistoryQuestionSnaps
     (value.isRanking === undefined || typeof value.isRanking === 'boolean') &&
     (value.isRankingQuestion === undefined || typeof value.isRankingQuestion === 'boolean') &&
     (value.metadata === undefined || isRecord(value.metadata)) &&
-    (value.pairs === undefined || isMatchPairList(value.pairs)) &&
     (value.images === undefined || (Array.isArray(value.images) && value.images.every(isHistoryImagePreview)));
 }
 
@@ -1461,7 +1446,6 @@ function HistoricalAuditDrillDown({
           ),
           defaultInput: q.defaultInput !== undefined ? Boolean(q.defaultInput) : (q.metadata?.defaultInput !== undefined ? Boolean(q.metadata.defaultInput) : true),
           metadata: q.metadata || {},
-          pairs: q.pairs || readMatchPairs(q.metadata?.pairs) || [],
           images: q.images?.length ? (readQuestionImages(q.images) || []) : (readQuestionImages(q.metadata?.images) || []),
           imageLayout: q.imageLayout || (q.metadata?.imageLayout === 'single_top' || q.metadata?.imageLayout === 'comparison' || q.metadata?.imageLayout === 'options_grid' || q.metadata?.imageLayout === 'auto' ? q.metadata.imageLayout : 'auto'),
           isQuestionDeleted: false,

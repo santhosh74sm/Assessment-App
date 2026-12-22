@@ -29,7 +29,6 @@ export interface ScorableQuestionLike {
   metadata?: {
     expectedOrder?: unknown;
     expectedResponse?: unknown;
-    pairs?: unknown;
     [key: string]: unknown;
   };
 }

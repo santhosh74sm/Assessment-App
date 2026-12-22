@@ -164,7 +164,7 @@ function isReportTimelineEntry(value: unknown): value is StudentReportTimelineEn
     Array.isArray(value.questions) && value.questions.every(isReportQuestion);
 }
 
-function isStudentReportResponse(value: unknown): value is StudentReportResponse {
+export function isStudentReportResponse(value: unknown): value is StudentReportResponse {
   return isRecord(value) && isStudentReportStudent(value.student) &&
     Array.isArray(value.timeline) && value.timeline.every(isReportTimelineEntry);
 }
@@ -607,8 +607,6 @@ export function StudentReportDetailView({
                                         <strong className="text-slate-900 dark:text-white">
                                           {Array.isArray(q.studentAnswer)
                                             ? (q.studentAnswer.length > 0 ? q.studentAnswer.join(', ') : 'None')
-                                            : typeof q.studentAnswer === 'object' && q.studentAnswer !== null
-                                            ? JSON.stringify(q.studentAnswer)
                                             : String(q.studentAnswer || 'None')}
                                         </strong>
                                       </span>
