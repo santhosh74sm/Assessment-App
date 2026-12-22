@@ -6,7 +6,7 @@ import { authenticate } from '../middleware/auth.ts';
 import { createQuestionsRouter, evaluateQuestionCorrectness } from './questions.ts';
 import { errorHandler } from '../middleware/errorHandler.ts';
 import { hasAutomaticallyScorableAnswer } from '../services/questionScoring.ts';
-import { isMatchingPairsConfiguration, serializeStudentQuestion } from '../services/studentQuestionSerializer.ts';
+import { isMatchingPairsConfiguration, serializeQuestionForRole, serializeStudentQuestion } from '../services/studentQuestionSerializer.ts';
 
 test('new matching configurations are identified without rejecting supported question modes', () => {
   for (const question of [
@@ -34,6 +34,18 @@ test('student serialization omits unsupported pair metadata and answer keys', ()
   assert.equal('metadata' in serialized, false);
   assert.equal('correctAnswer' in serialized, false);
   assert.deepEqual(serialized.options, ['A', 'B']);
+});
+
+test('P5-02 student question serialization excludes points without changing stored or admin questions', () => {
+  const stored = { questionId: 'q1', content: 'Prompt', options: ['A', 'B'],
+    points: 7, correctAnswer: 'A', images: [{ id: 'image', url: '/image', order: 0, role: 'question' }] };
+  const before = structuredClone(stored);
+  const student = serializeStudentQuestion(stored);
+  assert.equal('points' in student, false);
+  assert.equal('correctAnswer' in student, false);
+  assert.deepEqual(student.options, ['A', 'B']);
+  assert.deepEqual(serializeQuestionForRole(stored, 'admin'), before);
+  assert.deepEqual(stored, before);
 });
 
 test('an array-only ranking key is eligible and grades in order', () => {

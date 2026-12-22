@@ -530,16 +530,19 @@ test('SA-02 validates supported intermediate answer shapes against stored questi
   const base = { questionId: 'q', content: 'Prompt', groupName: 'Group', difficulty: 'Easy',
     studentAnswer: null, timeTakenSeconds: 0 } as any;
   const single = { ...base, options: ['A', 'B'], answerType: 'single' };
-  const multiple = { ...base, options: ['A', 'B'], answerType: 'multiple' };
+  const multiple = { ...base, options: ['A', 'B', 'C'], answerType: 'multiple' };
   const ranking = { ...base, options: ['First', 'Second'], isRanking: true };
   const text = { ...base, options: [], defaultInput: true };
   for (const [question, answer] of [
-    [single, 'B'], [multiple, ['A']], [ranking, [{ id: 'stmt-0', text: 'First', rank: 1 }, { id: 'stmt-1', text: 'Second', rank: 2 }]],
+    [single, 'B'], [multiple, ['A']], [multiple, ['A', 'B']], [multiple, ['B', 'A']],
+    [ranking, [{ id: 'stmt-0', text: 'First', rank: 1 }, { id: 'stmt-1', text: 'Second', rank: 2 }]],
     [text, 'typed answer'], [single, null], [multiple, []],
   ] as const) assert.equal(validateStudentAnswerValue(question, answer, 'answer'), null);
   for (const [question, answer] of [
     [single, 'unknown'], [single, ['A']], [single, { key: 'A' }], [single, 1], [single, []],
     [multiple, ['unknown']], [multiple, ['A', 1]], [multiple, 'A'],
+    [multiple, ['A', 'A']], [multiple, ['A', 'B', 'A']],
+    [{ ...multiple, options: ['A', 'a', 'B'] }, ['A', 'a']],
     [ranking, [{ id: 'stmt-1', text: 'First', rank: 1 }, { id: 'stmt-0', text: 'Second', rank: 2 }]],
     [ranking, [{ id: 'stmt-0', text: 'First', rank: 2 }, { id: 'stmt-1', text: 'Second', rank: 1 }]],
     [text, { nested: 'answer' }], [text, 'x'.repeat(20_001)],
@@ -549,9 +552,16 @@ test('SA-02 validates supported intermediate answer shapes against stored questi
 });
 
 test('SA-02 shares final-submit value checks while preserving legacy final formats', () => {
-  const q = { options: ['A', 'B'], answerType: 'multiple' } as any;
+  const q = { options: ['A', 'B', 'C'], answerType: 'multiple' } as any;
   assert.equal(validateStudentAnswerValue(q, ['A'], 'submit'), null);
+  assert.equal(validateStudentAnswerValue(q, ['A', 'B'], 'submit'), null);
+  assert.equal(validateStudentAnswerValue(q, ['B', 'A'], 'submit'), null);
+  assert.equal(validateStudentAnswerValue(q, 'A,B', 'submit'), null);
+  assert.equal(validateStudentAnswerValue(q, [], 'submit'), null);
   assert.equal(validateStudentAnswerValue(q, 'A', 'submit'), null);
+  assert.notEqual(validateStudentAnswerValue(q, ['A', 'A'], 'submit'), null);
+  assert.notEqual(validateStudentAnswerValue(q, 'A,A', 'submit'), null);
+  assert.notEqual(validateStudentAnswerValue({ ...q, options: ['A', 'a', 'B'] }, 'A,a', 'submit'), null);
   assert.notEqual(validateStudentAnswerValue(q, ['unknown'], 'submit'), null);
   const source = readFileSync(new URL('./studentAssessments.ts', import.meta.url), 'utf8');
   const answerHandler = source.slice(source.indexOf("router.post('/student/tests/:assignmentId/answer'"), source.indexOf('// Final Test Submission'));
@@ -578,7 +588,7 @@ test('SA-02 invalid intermediate answers leave attempt and history state unchang
     _id: 'own', studentId: 'student-A', publishedTestId: 'publication-A', status: 'IN_PROGRESS',
     activeQuestionId: 'q1', activeQuestionStartedAt: new Date(), activeQuestionDeadlineAt: null,
     timerVersion: 3, scoreOutOf100: 0, questions: [
-      { questionId: 'q1', content: 'Question', options: ['A', 'B'], answerType: 'single', correctAnswer: 'A', studentAnswer: null, timeTakenSeconds: 0 },
+      { questionId: 'q1', content: 'Question', options: ['A', 'B', 'C'], answerType: 'multiple', correctAnswer: 'A, C', points: 5, studentAnswer: null, timeTakenSeconds: 0 },
       { questionId: 'q2', content: 'Next', options: ['A'], answerType: 'single', studentAnswer: null, timeTakenSeconds: 0 },
     ],
   };
@@ -589,9 +599,11 @@ test('SA-02 invalid intermediate answers leave attempt and history state unchang
     replace(StudentTestAssignmentModel, 'findOneAndUpdate', () => { writes++; throw new Error('Invalid answer must not write'); });
     replace(PublishedTestModel, 'findById', async () => ({ startDate: 'Today', endDate: 'Open' }));
     for (const body of [
-      { questionId: 'q1', answer: 'unknown' }, { questionId: 'q1', answer: ['A'] },
+      { questionId: 'q1', answer: 'unknown' }, { questionId: 'q1', answer: ['unknown'] },
       { questionId: 'q1', answer: 'A', writtenExplanation: { bad: true } },
       { questionId: 'q1', answer: 'A', writtenExplanation: 'x'.repeat(20_001) },
+      { questionId: 'q1', answer: ['A', 'A'] },
+      { questionId: 'q1', answer: ['A', 'B', 'A'] },
     ]) {
       let status = 200;
       let payload: any;
@@ -625,7 +637,7 @@ test('SA-02 valid incorrect intermediate answer saves and advances without leaki
     activeQuestionId: 'q1', activeQuestionStartedAt: new Date(), activeQuestionDeadlineAt: null,
     timerVersion: 3, questions: [
       { questionId: 'q1', content: 'Question', options: ['A', 'B'], answerType: 'single', correctAnswer: 'A', points: 5, studentAnswer: null, timeTakenSeconds: 0 },
-      { questionId: 'q2', content: 'Next', options: ['A'], answerType: 'single', studentAnswer: null, timeTakenSeconds: 0 },
+      { questionId: 'q2', content: 'Next', options: ['A'], answerType: 'single', correctAnswer: 'A', points: 9, studentAnswer: null, timeTakenSeconds: 0 },
     ],
   };
   let writes = 0;
@@ -661,8 +673,100 @@ test('SA-02 valid incorrect intermediate answer saves and advances without leaki
     assert.equal(payload.questions.length, 1);
     assert.equal(payload.questions[0].questionId, 'q2');
     assert.equal(payload.questions[0].correctAnswer, undefined);
+    assert.equal(payload.questions[0].points, undefined);
     assert.equal(payload.isCorrect, undefined);
     assert.equal(payload.earnedPoints, undefined);
+  } finally { for (const undo of restore.reverse()) undo(); }
+});
+
+test('P5-01 duplicate final selections stop before transaction and history updates', async () => {
+  const restore: Array<() => void> = [];
+  const replace = (target: any, key: string, value: any) => {
+    const previous = Object.getOwnPropertyDescriptor(target, key);
+    Object.defineProperty(target, key, { configurable: true, writable: true, value });
+    restore.push(() => previous ? Object.defineProperty(target, key, previous) : delete target[key]);
+  };
+  const noOp = (_req: any, _res: any, next: () => void) => next();
+  const router = createStudentAssessmentsRouter({
+    parseJson1MiB: noOp, parseJson5MiB: noOp, answerRateLimiter: noOp,
+    requireStudentRole: () => noOp, getServerAuthoritativeNow: () => new Date(), escapeRegExp: value => value,
+  });
+  const route = (router as any).stack.find((layer: any) => layer.route?.path === '/student/tests/:assignmentId/submit').route;
+  const assignment = {
+    _id: 'own', studentId: 'student-A', publishedTestId: 'publication-A', status: 'IN_PROGRESS',
+    activeQuestionId: 'q1', activeQuestionStartedAt: new Date(), activeQuestionDeadlineAt: null,
+    timerVersion: 4, questions: [{ questionId: 'q1', options: ['A', 'B', 'C'], answerType: 'multiple',
+      correctAnswer: 'A, B', points: 5, studentAnswer: null, timeTakenSeconds: 0 }],
+  };
+  const before = structuredClone(assignment);
+  let transactions = 0;
+  try {
+    replace(StudentTestAssignmentModel, 'findOne', async () => assignment);
+    replace(PublishedTestModel, 'findById', async () => ({ startDate: 'Today', endDate: 'Open' }));
+    replace(mongoose, 'startSession', async () => { transactions++; throw new Error('Invalid submission reached transaction'); });
+    replace(StudentTestAssignmentModel, 'findOneAndUpdate', () => assert.fail('Invalid submission reached persistence'));
+    replace(PublishHistoryModel, 'updateOne', () => assert.fail('Invalid submission changed history'));
+    for (const answer of [['A', 'A'], 'A,A', ['A', 'B', 'A']]) {
+      let status = 200;
+      let payload: any;
+      const req: any = { user: { role: 'student', studentId: 'student-A', username: 'student-A' },
+        params: { assignmentId: 'own' }, body: { answers: [{ questionId: 'q1', answer }] } };
+      const res: any = { status(code: number) { status = code; return this; }, json(value: any) { payload = value; return this; } };
+      await route.stack.at(-1).handle(req, res, (error: unknown) => { if (error) throw error; });
+      assert.equal(status, 400);
+      assert.match(payload.error, /duplicate multiple-choice selections/);
+      assert.equal(transactions, 0);
+      assert.deepEqual(assignment, before);
+    }
+  } finally { for (const undo of restore.reverse()) undo(); }
+});
+
+test('P5-02 question expiry advances without exposing next-question points or answer', async () => {
+  const restore: Array<() => void> = [];
+  const replace = (target: any, key: string, value: any) => {
+    const previous = Object.getOwnPropertyDescriptor(target, key);
+    Object.defineProperty(target, key, { configurable: true, writable: true, value });
+    restore.push(() => previous ? Object.defineProperty(target, key, previous) : delete target[key]);
+  };
+  const noOp = (_req: any, _res: any, next: () => void) => next();
+  const router = createStudentAssessmentsRouter({
+    parseJson1MiB: noOp, parseJson5MiB: noOp, answerRateLimiter: noOp,
+    requireStudentRole: () => noOp, getServerAuthoritativeNow: () => new Date(), escapeRegExp: value => value,
+  });
+  const route = (router as any).stack.find((layer: any) => layer.route?.path === '/student/tests/:assignmentId/answer').route;
+  const assignment = {
+    _id: 'own', studentId: 'student-A', publishedTestId: 'publication-A', status: 'IN_PROGRESS',
+    activeQuestionId: 'q1', activeQuestionStartedAt: new Date(Date.now() - 2000),
+    activeQuestionDeadlineAt: new Date(Date.now() - 1000), timerVersion: 3,
+    questions: [
+      { questionId: 'q1', timeAllowedSeconds: 1, studentAnswer: null, points: 5 },
+      { questionId: 'q2', content: 'Next', options: ['A'], correctAnswer: 'A', points: 9, studentAnswer: null },
+      { questionId: 'q3', content: 'Future', options: ['B'], correctAnswer: 'B', points: 11, studentAnswer: null },
+    ],
+  };
+  let writes = 0;
+  try {
+    replace(StudentTestAssignmentModel, 'findOne', async () => assignment);
+    replace(PublishedTestModel, 'findById', async () => ({ startDate: 'Today', endDate: 'Open' }));
+    replace(StudentTestAssignmentModel, 'findOneAndUpdate', async (_filter: any, update: any) => {
+      writes++;
+      assert.equal(update.$set['questions.0.studentAnswer'], undefined);
+      assert.equal(update.$set['questions.0.timeTakenSeconds'], 1);
+      return { ...assignment, ...update.$set, activeQuestionId: 'q2', timerVersion: 4 };
+    });
+    let payload: any;
+    const req: any = { user: { role: 'student', studentId: 'student-A', username: 'student-A' },
+      params: { assignmentId: 'own' }, body: { questionId: 'q1', answer: 'A' } };
+    const res: any = { set() { return this; }, json(value: any) { payload = value; return this; } };
+    await route.stack.at(-1).handle(req, res, (error: unknown) => { if (error) throw error; });
+    assert.equal(writes, 1);
+    assert.equal(payload.expired, true);
+    assert.equal(payload.answerAccepted, false);
+    assert.equal(payload.activeQuestionId, 'q2');
+    assert.deepEqual(payload.questions.map((q: any) => q.questionId), ['q2']);
+    assert.equal(payload.questions[0].points, undefined);
+    assert.equal(payload.questions[0].correctAnswer, undefined);
+    assert.equal(assignment.questions[1].points, 9);
   } finally { for (const undo of restore.reverse()) undo(); }
 });
 

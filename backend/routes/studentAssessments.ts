@@ -25,7 +25,7 @@ import {
 import { AuthSessionStoreUnavailableError, revokeAuthSession } from '../services/authSessions.ts';
 import { internalHttpError } from '../errors/httpError.ts';
 import { aggregateAssessmentScore, hasAutomaticallyScorableAnswer } from '../services/questionScoring.ts';
-import { evaluateQuestionCorrectness } from './questions.ts';
+import { evaluateQuestionCorrectness, normalizeToOptionValue } from './questions.ts';
 import { serializeStudentQuestion } from '../services/studentQuestionSerializer.ts';
 import { to12Hour } from '../../shared/date-time/format.ts';
 import { evaluateAssessmentSchedule, type AssessmentScheduleLike } from '../../shared/date-time/schedule.ts';
@@ -306,6 +306,7 @@ export function validateStudentAnswerValue(
       return null;
     }
     if (answer.some((value) => typeof value !== 'string' || value.length > MAX_STUDENT_ANSWER_TEXT || (options.length > 0 && !options.includes(value)))) return 'Answer contains an invalid multiple-choice selection.';
+    if (new Set(answer.map((value) => normalizeToOptionValue(value, options))).size !== answer.length) return 'Answer contains duplicate multiple-choice selections.';
     return null;
   }
 
@@ -314,6 +315,10 @@ export function validateStudentAnswerValue(
   if (typeof answer === 'string') {
     if (answer.length > MAX_STUDENT_ANSWER_TEXT) return 'Answer exceeds the maximum length.';
     if (mode === 'answer' && (isRanking || isMultiple)) return 'Answer has an unsupported format for this question.';
+    if (isMultiple) {
+      const selectedOptions = answer.split(',').map((value) => value.trim()).filter(Boolean);
+      if (new Set(selectedOptions.map((value) => normalizeToOptionValue(value, options))).size !== selectedOptions.length) return 'Answer contains duplicate multiple-choice selections.';
+    }
     if (isRanking && options.length > 0) {
       const rankedOptions = answer.split(',').map((value) => value.trim()).filter(Boolean);
       return rankedOptions.length > options.length || rankedOptions.some((value) => !options.includes(value)) ? 'Answer contains an invalid ranking.' : null;
@@ -702,7 +707,6 @@ router.post('/student/tests/:assignmentId/start', authenticate, async (req: Requ
           groupName: q.groupName || fullQ?.groupName || 'General',
           difficulty: q.difficulty || fullQ?.difficulty || 'Medium',
           content: q.content || fullQ?.content || 'Question',
-          points: q.points != null ? Number(q.points) : (fullQ?.points != null ? Number(fullQ.points) : null),
           timeAllowedSeconds: getQuestionTimeLimitSeconds(q),
           options: (q.options && q.options.length > 0) ? q.options : (fullQ?.options || []),
           answerType: q.answerType || fullQ?.answerType || 'single',
@@ -821,7 +825,6 @@ router.post('/student/tests/:assignmentId/start', authenticate, async (req: Requ
         groupName: q.groupName || fullQ?.groupName || 'General',
         difficulty: q.difficulty || fullQ?.difficulty || 'Medium',
         content: q.content || fullQ?.content || 'Question',
-        points: q.points != null ? Number(q.points) : (fullQ?.points != null ? Number(fullQ.points) : null),
         timeAllowedSeconds: getQuestionTimeLimitSeconds(q),
         options: (q.options && q.options.length > 0) ? q.options : (fullQ?.options || []),
         answerType: q.answerType || fullQ?.answerType || 'single',

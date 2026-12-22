@@ -56,7 +56,7 @@ function parseMultipleCorrectAnswers(raw: unknown, options?: string[] | string):
   return [str];
 }
 
-function normalizeToOptionValue(val: string, options?: string[]): string {
+export function normalizeToOptionValue(val: string, options?: string[]): string {
   const trimmed = val.trim();
   const optsArray = Array.isArray(options)
     ? options

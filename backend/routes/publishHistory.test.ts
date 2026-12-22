@@ -131,7 +131,7 @@ test('a roster transfer keeps assigned tests visible and startable without delet
   const pub = { _id: 'pub', startDate: 'Today', endDate: 'Open',
     targets: [{ schoolIds: ['school'], classes: ['Grade 5'], sections: ['A'] }] };
   const assignment = { _id: 'assignment', publishedTestId: 'pub', studentId, status: 'NOT_STARTED',
-    questions: [{ questionId, content: 'Q', timeAllowedSeconds: 60 }] };
+    questions: [{ questionId, content: 'Q', timeAllowedSeconds: 60, points: 7, correctAnswer: 'A' }] };
   const status = { _id: 'row', studentId, status: 'NOT_STARTED' };
   const session = { withTransaction: (run: () => unknown) => run(), endSession() {} };
   replace(mongoose, 'startSession', async () => session, restores);
@@ -164,6 +164,10 @@ test('a roster transfer keeps assigned tests visible and startable without delet
     assert.equal(status.status, 'NOT_STARTED');
     const started = await call('/student/tests/:assignmentId/start');
     assert.equal(started.status, 'IN_PROGRESS');
+    assert.deepEqual(started.questions.map((q: any) => q.questionId), [questionId]);
+    assert.equal(started.questions[0].points, undefined);
+    assert.equal(started.questions[0].correctAnswer, undefined);
+    assert.equal(assignment.questions[0].points, 7);
     assert.equal(status.status, 'IN_PROGRESS');
   } finally { restores.reverse().forEach(restore => restore()); }
 });
@@ -414,7 +418,7 @@ test('student resume preserves the active deadline and repairs legacy progress p
   const questions = [
     { questionId: 'q1', studentAnswer: 'B', writtenExplanation: 'Reason', timeTakenSeconds: 5 },
     { questionId: 'q2', studentAnswer: null, timeTakenSeconds: 30, timeAllowedSeconds: 30 },
-    { questionId: 'q3', studentAnswer: null, timeAllowedSeconds: 60 },
+    { questionId: 'q3', studentAnswer: null, timeAllowedSeconds: 60, points: 9, correctAnswer: 'A' },
   ];
   const deadline = new Date(Date.now() + 60_000);
   const assignment = {
@@ -444,6 +448,9 @@ test('student resume preserves the active deadline and repairs legacy progress p
     assert.equal(resumed.activeQuestionDeadlineAt, deadline.toISOString());
     assert.equal(resumed.timerVersion, 3);
     assert.deepEqual(resumed.questions.map((q: any) => q.questionId), ['q3']);
+    assert.equal(resumed.questions[0].points, undefined);
+    assert.equal(resumed.questions[0].correctAnswer, undefined);
+    assert.equal(assignment.questions[2].points, 9);
     assert.equal(assignment.questions[0].studentAnswer, 'B');
     assert.equal(assignment.questions[0].writtenExplanation, 'Reason');
     assert.equal(assignment.questions[1].timeTakenSeconds, 30);

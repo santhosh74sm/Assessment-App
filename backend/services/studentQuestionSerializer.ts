@@ -11,7 +11,6 @@ export interface SerializedStudentQuestion {
   content?: string;
   timeSeconds?: number | null;
   timeAllowedSeconds?: number | null;
-  points?: number | null;
   options?: string[];
   studentAnswer?: StudentAnswerValue;
   writtenExplanation?: string;
@@ -68,7 +67,6 @@ export function serializeStudentQuestion(
     'content',
     'timeSeconds',
     'timeAllowedSeconds',
-    'points',
     'options',
     'studentAnswer',
     'writtenExplanation',

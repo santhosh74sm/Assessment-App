@@ -961,7 +961,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                 ? "We couldn't confirm whether your final submission finished. If you log out now, any active attempt that has not been completed will end immediately."
                 : undefined
             }
-            studentDashboard={isDashboard}
+            studentDashboard
           />
         </div>
       </header>
