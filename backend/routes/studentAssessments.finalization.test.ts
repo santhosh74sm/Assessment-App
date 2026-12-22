@@ -13,6 +13,7 @@ import {
   validateResumedStudentStatus,
   AssessmentStatusConflictError,
   formatCompletionHistory,
+  validateStudentAnswerValue,
   type AssignmentHistoryFinalizationDependencies,
 } from './studentAssessments.ts';
 
@@ -402,6 +403,148 @@ test('answer submission remains an assignment-only write path with rate limiting
   assert.match(answerHandler, /answerRateLimiter/);
   assert.match(answerHandler, /StudentTestAssignmentModel\.findOneAndUpdate/);
   assert.doesNotMatch(answerHandler, /updateStudentStatus|PublishHistoryStudentsModel/);
+});
+
+test('SA-02 validates supported intermediate answer shapes against stored question data', () => {
+  const base = { questionId: 'q', content: 'Prompt', groupName: 'Group', difficulty: 'Easy',
+    studentAnswer: null, timeTakenSeconds: 0 } as any;
+  const single = { ...base, options: ['A', 'B'], answerType: 'single' };
+  const multiple = { ...base, options: ['A', 'B'], answerType: 'multiple' };
+  const ranking = { ...base, options: ['First', 'Second'], isRanking: true };
+  const matching = { ...base, metadata: { pairs: [{ left: 'L1', right: 'R1' }, { left: 'L2', right: 'R2' }] }, correctAnswer: { L1: 'R1', L2: 'R2' } };
+  const text = { ...base, options: [], defaultInput: true };
+  for (const [question, answer] of [
+    [single, 'B'], [multiple, ['A']], [ranking, [{ id: 'stmt-0', text: 'First', rank: 1 }, { id: 'stmt-1', text: 'Second', rank: 2 }]],
+    [matching, { L1: 'R2' }], [text, 'typed answer'], [single, null], [multiple, []], [matching, {}],
+  ] as const) assert.equal(validateStudentAnswerValue(question, answer, 'answer'), null);
+  for (const [question, answer] of [
+    [single, 'unknown'], [single, ['A']], [single, { key: 'A' }], [single, 1], [single, []],
+    [multiple, ['unknown']], [multiple, ['A', 1]], [multiple, 'A'],
+    [ranking, [{ id: 'stmt-1', text: 'First', rank: 1 }, { id: 'stmt-0', text: 'Second', rank: 2 }]],
+    [ranking, [{ id: 'stmt-0', text: 'First', rank: 2 }, { id: 'stmt-1', text: 'Second', rank: 1 }]],
+    [matching, { unknown: 'R1' }], [matching, { L1: 'unknown' }], [matching, { L1: 1 }],
+    [text, { nested: 'answer' }], [text, 'x'.repeat(20_001)],
+  ] as const) assert.notEqual(validateStudentAnswerValue(question, answer, 'answer'), null);
+  assert.equal(validateStudentAnswerValue(single, 'B', 'answer'), null, 'a valid incorrect selection remains acceptable');
+  assert.equal(validateStudentAnswerValue({ ...single, images: [{ role: 'option', optionIndex: 0 }] }, 'A', 'answer'), null);
+});
+
+test('SA-02 shares final-submit value checks while preserving legacy final formats', () => {
+  const q = { options: ['A', 'B'], answerType: 'multiple' } as any;
+  assert.equal(validateStudentAnswerValue(q, ['A'], 'submit'), null);
+  assert.equal(validateStudentAnswerValue(q, 'A', 'submit'), null);
+  assert.notEqual(validateStudentAnswerValue(q, ['unknown'], 'submit'), null);
+  const source = readFileSync(new URL('./studentAssessments.ts', import.meta.url), 'utf8');
+  const answerHandler = source.slice(source.indexOf("router.post('/student/tests/:assignmentId/answer'"), source.indexOf('// Final Test Submission'));
+  assert.ok(answerHandler.indexOf('if (deadline && requestReceivedAt') < answerHandler.indexOf("validateStudentAnswerValue(qItem, answer, 'answer')"));
+  assert.ok(answerHandler.indexOf("validateStudentAnswerValue(qItem, answer, 'answer')") < answerHandler.indexOf('evaluateQuestionCorrectness(qItem, answer)'));
+  assert.ok(answerHandler.indexOf("validateStudentAnswerValue(qItem, answer, 'answer')") < answerHandler.indexOf('StudentTestAssignmentModel.findOneAndUpdate'));
+  assert.match(answerHandler, /writtenExplanation\.length > MAX_STUDENT_ANSWER_TEXT/);
+});
+
+test('SA-02 invalid intermediate answers leave attempt and history state unchanged', async () => {
+  const restore: Array<() => void> = [];
+  const replace = (target: any, key: string, value: any) => {
+    const previous = Object.getOwnPropertyDescriptor(target, key);
+    Object.defineProperty(target, key, { configurable: true, writable: true, value });
+    restore.push(() => previous ? Object.defineProperty(target, key, previous) : delete target[key]);
+  };
+  const noOp = (_req: any, _res: any, next: () => void) => next();
+  const router = createStudentAssessmentsRouter({
+    parseJson1MiB: noOp, parseJson5MiB: noOp, answerRateLimiter: noOp,
+    requireStudentRole: () => noOp, getServerAuthoritativeNow: () => new Date(), escapeRegExp: value => value,
+  });
+  const route = (router as any).stack.find((layer: any) => layer.route?.path === '/student/tests/:assignmentId/answer').route;
+  const assignment = {
+    _id: 'own', studentId: 'student-A', publishedTestId: 'publication-A', status: 'IN_PROGRESS',
+    activeQuestionId: 'q1', activeQuestionStartedAt: new Date(), activeQuestionDeadlineAt: null,
+    timerVersion: 3, scoreOutOf100: 0, questions: [
+      { questionId: 'q1', content: 'Question', options: ['A', 'B'], answerType: 'single', correctAnswer: 'A', studentAnswer: null, timeTakenSeconds: 0 },
+      { questionId: 'q2', content: 'Next', options: ['A'], answerType: 'single', studentAnswer: null, timeTakenSeconds: 0 },
+    ],
+  };
+  const before = structuredClone(assignment);
+  let writes = 0;
+  try {
+    replace(StudentTestAssignmentModel, 'findOne', async (filter: any) => filter._id === 'own' && filter.studentId === 'student-A' ? assignment : null);
+    replace(StudentTestAssignmentModel, 'findOneAndUpdate', () => { writes++; throw new Error('Invalid answer must not write'); });
+    replace(PublishedTestModel, 'findById', async () => ({ startDate: 'Today', endDate: 'Open' }));
+    for (const body of [
+      { questionId: 'q1', answer: 'unknown' }, { questionId: 'q1', answer: ['A'] },
+      { questionId: 'q1', answer: 'A', writtenExplanation: { bad: true } },
+      { questionId: 'q1', answer: 'A', writtenExplanation: 'x'.repeat(20_001) },
+    ]) {
+      let status = 200;
+      let payload: any;
+      const req: any = { user: { role: 'student', studentId: 'student-A', username: 'student-A' }, params: { assignmentId: 'own' }, body };
+      const res: any = { status(code: number) { status = code; return this; }, json(value: any) { payload = value; return this; } };
+      await route.stack.at(-1).handle(req, res, (error: unknown) => { if (error) throw error; });
+      assert.equal(status, 400);
+      assert.ok(payload.error);
+      assert.equal(payload.questions, undefined);
+      assert.equal(writes, 0);
+      assert.deepEqual(assignment, before);
+    }
+  } finally { for (const undo of restore.reverse()) undo(); }
+});
+
+test('SA-02 valid incorrect intermediate answer saves and advances without leaking correctness', async () => {
+  const restore: Array<() => void> = [];
+  const replace = (target: any, key: string, value: any) => {
+    const previous = Object.getOwnPropertyDescriptor(target, key);
+    Object.defineProperty(target, key, { configurable: true, writable: true, value });
+    restore.push(() => previous ? Object.defineProperty(target, key, previous) : delete target[key]);
+  };
+  const noOp = (_req: any, _res: any, next: () => void) => next();
+  const router = createStudentAssessmentsRouter({
+    parseJson1MiB: noOp, parseJson5MiB: noOp, answerRateLimiter: noOp,
+    requireStudentRole: () => noOp, getServerAuthoritativeNow: () => new Date(), escapeRegExp: value => value,
+  });
+  const route = (router as any).stack.find((layer: any) => layer.route?.path === '/student/tests/:assignmentId/answer').route;
+  const assignment = {
+    _id: 'own', studentId: 'student-A', publishedTestId: 'publication-A', status: 'IN_PROGRESS',
+    activeQuestionId: 'q1', activeQuestionStartedAt: new Date(), activeQuestionDeadlineAt: null,
+    timerVersion: 3, questions: [
+      { questionId: 'q1', content: 'Question', options: ['A', 'B'], answerType: 'single', correctAnswer: 'A', points: 5, studentAnswer: null, timeTakenSeconds: 0 },
+      { questionId: 'q2', content: 'Next', options: ['A'], answerType: 'single', studentAnswer: null, timeTakenSeconds: 0 },
+    ],
+  };
+  let writes = 0;
+  try {
+    replace(StudentTestAssignmentModel, 'findOne', async () => assignment);
+    replace(PublishedTestModel, 'findById', async () => ({ startDate: 'Today', endDate: 'Open' }));
+    replace(StudentTestAssignmentModel, 'findOneAndUpdate', async (filter: any, update: any) => {
+      writes++;
+      assert.equal(filter.studentId, 'student-A');
+      assert.equal(filter.activeQuestionId, 'q1');
+      assert.equal(filter.timerVersion, 3);
+      assert.equal(update.$set['questions.0.studentAnswer'], 'B');
+      assert.equal(update.$set['questions.0.isCorrect'], false);
+      assert.equal(update.$set['questions.0.earnedPoints'], 0);
+      assert.equal(update.$set['questions.0.writtenExplanation'], 'Reason');
+      assert.equal(update.$set.activeQuestionId, 'q2');
+      assert.equal(update.$inc.timerVersion, 1);
+      return { ...assignment, activeQuestionId: 'q2', activeQuestionStartedAt: new Date(), timerVersion: 4 };
+    });
+    let status = 200;
+    let payload: any;
+    const req: any = { user: { role: 'student', studentId: 'student-A', username: 'student-A' },
+      params: { assignmentId: 'own' }, body: { questionId: 'q1', answer: 'B', writtenExplanation: 'Reason' } };
+    const res: any = { status(code: number) { status = code; return this; }, set() { return this; }, json(value: any) { payload = value; return this; } };
+    await route.stack.at(-1).handle(req, res, (error: unknown) => { if (error) throw error; });
+    assert.equal(status, 200);
+    assert.equal(writes, 1);
+    assert.equal(payload.success, true);
+    assert.equal(payload.activeQuestionId, 'q2');
+    assert.equal(payload.timerVersion, 4);
+    assert.equal(payload.activeQuestionIndex, 1);
+    assert.equal(payload.totalQuestions, 2);
+    assert.equal(payload.questions.length, 1);
+    assert.equal(payload.questions[0].questionId, 'q2');
+    assert.equal(payload.questions[0].correctAnswer, undefined);
+    assert.equal(payload.isCorrect, undefined);
+    assert.equal(payload.earnedPoints, undefined);
+  } finally { for (const undo of restore.reverse()) undo(); }
 });
 
 test('final submission passes the same timestamp to the assignment and history formatter', () => {

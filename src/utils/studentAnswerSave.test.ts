@@ -9,15 +9,17 @@ const deadline = '2026-12-01T12:01:00.000Z';
 const initial = {
   assignmentId: 'attempt', activeQuestionId: 'q1', timerVersion: 1,
   activeQuestionStartedAt: now, serverNow: now, activeQuestionDeadlineAt: deadline,
-  questions: [{ questionId: 'q1', timeAllowedSeconds: 60 }, { questionId: 'q2', timeAllowedSeconds: 60 }],
+  activeQuestionIndex: 0, totalQuestions: 2,
+  questions: [{ questionId: 'q1', timeAllowedSeconds: 60 }],
 } as StudentAssignmentView;
 const saved = {
-  ...initial, activeQuestionId: 'q2', timerVersion: 2,
-  questions: [{ ...initial.questions[0], studentAnswer: 'A', writtenExplanation: 'Reason', timeTakenSeconds: 7 }, initial.questions[1]],
+  ...initial, activeQuestionId: 'q2', timerVersion: 2, activeQuestionIndex: 1,
+  questions: [{ questionId: 'q2', timeAllowedSeconds: 60 }],
 };
 const success = {
   success: true, questionId: 'q1', timeTakenSeconds: 7, activeQuestionId: 'q2', timerVersion: 2,
   activeQuestionStartedAt: now, serverNow: now, activeQuestionDeadlineAt: deadline,
+  activeQuestionIndex: 1, totalQuestions: 2, questions: saved.questions,
 };
 
 test('failed answer save retains the same server position and safely retries the original draft', async () => {
@@ -30,7 +32,7 @@ test('failed answer save retains the same server position and safely retries the
   assert.deepEqual(calls, ['answer', 'start']);
   assert.equal(result.stillPending, true);
   assert.equal(getAttemptPosition(result.attempt).index, 0);
-  assert.equal(result.attempt.questions[0].studentAnswer, undefined);
+  assert.equal(result.attempt.questions[0].questionId, 'q1');
 
   calls.length = 0;
   const retried = await saveStudentAnswer(result.attempt, pending, true, async (action, draft) => {
@@ -58,7 +60,7 @@ test('lost, stale or incomplete answer response restores the committed answer an
     assert.deepEqual(calls, ['answer', 'start']);
     assert.equal(result.stillPending, false);
     assert.equal(getAttemptPosition(result.attempt).index, 1);
-    assert.equal(result.attempt.questions[0].studentAnswer, 'A');
+    assert.equal(result.attempt.questions[0].questionId, 'q2');
     assert.equal(result.attempt.timerVersion, 2);
     assert.equal(result.attempt.activeQuestionDeadlineAt, deadline);
   }
@@ -86,12 +88,25 @@ test('expiry advances without treating the pending answer as saved', async () =>
     return { ...success, expired: true, expiredQuestionId: 'q1', answerAccepted: false };
   });
   assert.equal(result.stillPending, false);
-  assert.equal(result.attempt.questions[0].studentAnswer, null);
-  assert.equal(result.attempt.questions[0].timeTakenSeconds, 60);
+  assert.equal(result.attempt.questions[0].questionId, 'q2');
   assert.equal(getAttemptPosition(result.attempt).index, 1);
 });
 
 test('resume rejects an unknown active question or missing timed deadline', () => {
   assert.throws(() => getAttemptPosition({ ...initial, activeQuestionId: 'missing' }), /position/);
   assert.throws(() => getAttemptPosition({ ...initial, activeQuestionDeadlineAt: undefined }), /timer/);
+  assert.throws(() => getAttemptPosition({ ...initial, questions: [initial.questions[0], { questionId: 'future' } as any] }), /position/);
+});
+
+test('uncommitted or stale next-question replies are reconciled with authoritative Resume', async () => {
+  for (const reply of [
+    { ...success, activeQuestionIndex: 0 },
+    { ...success, timerVersion: 1 },
+    { ...success, questions: [{ questionId: 'q2' }, { questionId: 'q3' }] },
+  ]) {
+    const result = await saveStudentAnswer(initial, pending, false, async action => action === 'answer' ? reply : initial);
+    assert.equal(result.stillPending, true);
+    assert.equal(result.attempt.activeQuestionId, 'q1');
+    assert.equal(result.attempt.timerVersion, 1);
+  }
 });

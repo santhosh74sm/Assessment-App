@@ -33,6 +33,8 @@ export interface StudentAssessmentQuestion extends QuestionAttemptLog {
 export interface StudentAssignmentView extends Omit<StudentTestAssignment, 'questions'> {
   _id?: string;
   questions: StudentAssessmentQuestion[];
+  activeQuestionIndex?: number;
+  totalQuestions: number;
   activeQuestionId?: string;
   activeQuestionDeadlineAt?: string;
   activeQuestionStartedAt?: string;

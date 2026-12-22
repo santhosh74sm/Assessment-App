@@ -259,6 +259,97 @@ export async function markAssignmentIncomplete(
   }, dependencies.startSession);
 }
 
+const MAX_STUDENT_ANSWER_TEXT = 20_000;
+
+function isPlainAnswerObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+/** Validates the value against the stored question, without consulting client question metadata. */
+export function validateStudentAnswerValue(
+  question: QuestionAttemptLog,
+  answer: unknown,
+  mode: 'answer' | 'submit',
+): string | null {
+  const options = Array.isArray(question.options) ? question.options.filter((option): option is string => typeof option === 'string') : [];
+  const isRanking = Boolean(question.isRanking || question.isRankingQuestion || String(question.questionType || '').toLowerCase() === 'ranking');
+  const isMultiple = question.answerType === 'multiple';
+  const rawPairs = (question as QuestionAttemptLog & { pairs?: unknown }).pairs ?? question.metadata?.pairs;
+  const pairs = Array.isArray(rawPairs) ? rawPairs.filter((pair): pair is { left: string; right: string } =>
+    isPlainAnswerObject(pair) && typeof pair.left === 'string' && typeof pair.right === 'string') : [];
+  const matchingKey = isPlainAnswerObject(question.correctAnswer) ? question.correctAnswer : null;
+  const isMatching = !isRanking && !isMultiple && (pairs.length > 0 || matchingKey !== null);
+  if (answer === null) return null;
+  if (Array.isArray(answer) && answer.length === 0) {
+    return mode === 'submit' || isMultiple || isRanking ? null : 'Answer has an unsupported format for this question.';
+  }
+  if (answer === undefined) return mode === 'submit' ? null : 'Answer is required; use null to leave the question unanswered.';
+
+  if (Array.isArray(answer)) {
+    if (!isRanking && !isMultiple) return 'Answer has an unsupported format for this question.';
+    if (answer.length > Math.max(options.length, 1)) return 'Answer contains too many selections.';
+    if (isRanking) {
+      if (options.length > 0 && answer.length !== options.length) return 'Answer must rank every available option.';
+      const rankedValues: string[] = [];
+      for (const [rankIndex, item] of answer.entries()) {
+        if (typeof item === 'string') {
+          if (item.length > MAX_STUDENT_ANSWER_TEXT || (options.length > 0 && !options.includes(item))) return 'Answer contains an invalid ranking item.';
+          rankedValues.push(item);
+        } else if (isPlainAnswerObject(item)) {
+          if (Object.keys(item).some((key) => !['id', 'text', 'rank'].includes(key)) ||
+              typeof item.id !== 'string' || typeof item.text !== 'string' || !Number.isInteger(item.rank)) return 'Answer contains an invalid ranking item.';
+          const optionIndex = options.indexOf(item.text);
+          if (item.text.length > MAX_STUDENT_ANSWER_TEXT ||
+              (options.length > 0 && (optionIndex < 0 || item.id !== `stmt-${optionIndex}`)) ||
+              item.rank !== rankIndex + 1) return 'Answer contains a ranking item that does not match its question options.';
+          rankedValues.push(item.text);
+        } else return 'Answer contains an invalid ranking item.';
+      }
+      if (new Set(rankedValues).size !== rankedValues.length) return 'Answer contains duplicate ranking items.';
+      return null;
+    }
+    if (answer.some((value) => typeof value !== 'string' || value.length > MAX_STUDENT_ANSWER_TEXT || (options.length > 0 && !options.includes(value)))) return 'Answer contains an invalid multiple-choice selection.';
+    return null;
+  }
+
+  if (isPlainAnswerObject(answer)) {
+    const entries = Object.entries(answer);
+    if (entries.length > 100 || entries.some(([key, value]) => key.length > MAX_STUDENT_ANSWER_TEXT || typeof value !== 'string' || value.length > MAX_STUDENT_ANSWER_TEXT)) return 'Answer has an invalid structured answer.';
+    if (mode === 'submit') return !isRanking && !isMultiple ? null : 'Answer has an unsupported format for this question.';
+    if (!isMatching) return 'Answer has an unsupported format for this question.';
+    const allowedLeft = new Set(pairs.length ? pairs.map((pair) => pair.left) : Object.keys(matchingKey || {}));
+    const allowedRight = new Set(pairs.length ? pairs.map((pair) => pair.right) : Object.values(matchingKey || {}).filter((value): value is string => typeof value === 'string'));
+    if (entries.some(([left, right]) => left.length > MAX_STUDENT_ANSWER_TEXT ||
+        typeof right !== 'string' || right.length > MAX_STUDENT_ANSWER_TEXT ||
+        !allowedLeft.has(left) || !allowedRight.has(right))) return 'Answer contains an invalid matching pair.';
+    return null;
+  }
+
+  if (typeof answer === 'string') {
+    if (answer.length > MAX_STUDENT_ANSWER_TEXT) return 'Answer exceeds the maximum length.';
+    if (mode === 'answer' && (isRanking || isMultiple || isMatching)) return 'Answer has an unsupported format for this question.';
+    if (isRanking && options.length > 0) {
+      const rankedOptions = answer.split(',').map((value) => value.trim()).filter(Boolean);
+      return rankedOptions.length > options.length || rankedOptions.some((value) => !options.includes(value)) ? 'Answer contains an invalid ranking.' : null;
+    }
+    if (options.length > 0) {
+      const selectedOptions = isMultiple ? answer.split(',').map((value) => value.trim()).filter(Boolean) : [answer];
+      return selectedOptions.some((value) => !options.includes(value)) || (isMultiple && selectedOptions.length > options.length) ? 'Answer contains an option not available for its question.' : null;
+    }
+    return null;
+  }
+  if (mode === 'submit' && typeof answer === 'number') {
+    if (!Number.isFinite(answer)) return 'Answer must contain a finite number.';
+    return !isRanking && !isMultiple && options.length > 0 && !options.includes(String(answer)) ? 'Answer contains an option not available for its question.' : null;
+  }
+  if (mode === 'submit' && typeof answer === 'boolean') {
+    return options.length > 0 && !options.includes(String(answer)) ? 'Answer contains an option not available for its question.' : null;
+  }
+  return 'Answer has an unsupported answer type.';
+}
+
 export function createStudentAssessmentsRouter({
   parseJson1MiB,
   parseJson5MiB,
@@ -311,6 +402,19 @@ const serializeQuestionTimer = (assignment: any, serverNow = new Date()) => {
     remainingSeconds: deadline
       ? Math.max(0, Math.ceil((deadline.getTime() - serverNow.getTime()) / 1000))
       : null,
+  };
+};
+
+const serializeActiveQuestion = (assignment: any, serializedQuestion?: ReturnType<typeof serializeStudentQuestion>) => {
+  if (!assignment.activeQuestionId || !Array.isArray(assignment.questions)) return null;
+  const activeQuestionIndex = assignment.questions.findIndex(
+    (question: any) => String(question.questionId) === String(assignment.activeQuestionId)
+  );
+  if (activeQuestionIndex < 0) return null;
+  return {
+    activeQuestionIndex,
+    totalQuestions: assignment.questions.length,
+    questions: [serializedQuestion ?? serializeStudentQuestion(assignment.questions[activeQuestionIndex])],
   };
 };
 
@@ -587,13 +691,7 @@ router.post('/student/tests/:assignmentId/start', authenticate, async (req: Requ
         expiredQuestionId = expiration.expiredQuestionId;
       }
 
-      const targetQuestionIds = Array.from(
-        new Set(
-          (assignment.questions || [])
-            .map((q: any) => String(q.questionId || q.id || q._id || '').trim())
-            .filter(Boolean)
-        )
-      );
+      const targetQuestionIds = [String(assignment.activeQuestionId || '')].filter(Boolean);
       const validQuestionIds = targetQuestionIds.filter((id) => mongoose.isValidObjectId(id));
       const relevantQuestionDocs = validQuestionIds.length > 0
         ? await QuestionModel.find({ _id: { $in: validQuestionIds } }).lean()
@@ -604,7 +702,9 @@ router.post('/student/tests/:assignmentId/start', authenticate, async (req: Requ
         if (idStr) qMap.set(idStr, q);
         if (q.id && String(q.id) !== idStr) qMap.set(String(q.id), q);
       }
-      const sanitizedQuestions = (assignment.questions || []).map((q: any) => {
+      const activeQuestionIndex = assignment.questions.findIndex((q: any) => String(q.questionId) === String(assignment.activeQuestionId));
+      if (!assignment.activeQuestionId || activeQuestionIndex < 0) return res.status(409).json({ error: 'The active question is unavailable. Resume the assessment.' });
+      const sanitizedQuestions = [assignment.questions[activeQuestionIndex]].map((q: any) => {
         const fullQ = qMap.get(String(q.questionId || q.id || q._id));
         const isRanking = Boolean(
           q.isRanking ||
@@ -637,6 +737,7 @@ router.post('/student/tests/:assignmentId/start', authenticate, async (req: Requ
         });
       });
 
+      res.set('Cache-Control', 'no-store');
       return res.json({
         assignmentId: assignment._id.toString(),
         id: assignment._id.toString(),
@@ -647,7 +748,7 @@ router.post('/student/tests/:assignmentId/start', authenticate, async (req: Requ
         assessmentEndAtUtc: scheduleState.endAt?.toISOString() || null,
         ...serializeQuestionTimer(assignment),
         expiredQuestionId,
-        questions: sanitizedQuestions,
+        ...serializeActiveQuestion(assignment, sanitizedQuestions[0]),
         isResumed: true,
       });
     }
@@ -721,7 +822,9 @@ router.post('/student/tests/:assignmentId/start', authenticate, async (req: Requ
       if (q.id && String(q.id) !== idStr) qMap.set(String(q.id), q);
     }
 
-    const sanitizedQuestions = assignment.questions.map((q: any) => {
+    const activeQuestionIndex = assignment.questions.findIndex((q: any) => String(q.questionId) === String(assignment.activeQuestionId));
+    if (!assignment.activeQuestionId || activeQuestionIndex < 0) return res.status(409).json({ error: 'The active question is unavailable. Resume the assessment.' });
+    const sanitizedQuestions = [assignment.questions[activeQuestionIndex]].map((q: any) => {
       const fullQ = qMap.get(String(q.questionId || q.id || q._id));
       const isRanking = Boolean(
         q.isRanking ||
@@ -754,6 +857,7 @@ router.post('/student/tests/:assignmentId/start', authenticate, async (req: Requ
       });
     });
 
+    res.set('Cache-Control', 'no-store');
     return res.json({
       assignmentId: assignment._id.toString(),
       id: assignment._id.toString(),
@@ -763,7 +867,7 @@ router.post('/student/tests/:assignmentId/start', authenticate, async (req: Requ
       startedAt: assignment.startedAt,
       assessmentEndAtUtc: scheduleState.endAt?.toISOString() || null,
       ...serializeQuestionTimer(assignment),
-      questions: sanitizedQuestions,
+      ...serializeActiveQuestion(assignment, sanitizedQuestions[0]),
     });
   } catch (err: any) {
     return next(internalHttpError('Unable to start test. Please try again.', 'ASSESSMENT_START_FAILED', err));
@@ -883,7 +987,7 @@ router.post('/student/tests/:assignmentId/answer', authenticate, answerRateLimit
   try {
     const requestReceivedAt = new Date();
     const { assignmentId } = req.params;
-    const { questionId, answer, writtenExplanation } = req.body;
+    const { questionId, answer, writtenExplanation } = req.body || {};
     const studentId = req.user!.studentId || req.user!.username;
 
     const assignment = await StudentTestAssignmentModel.findOne({ _id: assignmentId, studentId });
@@ -961,12 +1065,14 @@ router.post('/student/tests/:assignmentId/answer', authenticate, answerRateLimit
           ...serializeQuestionTimer(expiration.assignment),
         });
       }
+      res.set('Cache-Control', 'no-store');
       return res.json({
         success: true,
         answerAccepted: false,
         expired: true,
         expiredQuestionId: expiration.expiredQuestionId,
         ...serializeQuestionTimer(expiration.assignment),
+        ...serializeActiveQuestion(expiration.assignment),
       });
     }
 
@@ -975,6 +1081,18 @@ router.post('/student/tests/:assignmentId/answer', authenticate, answerRateLimit
     if (alreadyAnswered) {
       return res.status(400).json({ error: 'Answer for this question has already been submitted and cannot be changed.' });
     }
+
+    if (!isPlainAnswerObject(req.body) ||
+        !Object.prototype.hasOwnProperty.call(req.body, 'answer') ||
+        typeof questionId !== 'string') {
+      return res.status(400).json({ error: 'Invalid answer request.' });
+    }
+    if (writtenExplanation !== undefined &&
+        (typeof writtenExplanation !== 'string' || writtenExplanation.length > MAX_STUDENT_ANSWER_TEXT)) {
+      return res.status(400).json({ error: 'Invalid or oversized written explanation.' });
+    }
+    const answerError = validateStudentAnswerValue(qItem, answer, 'answer');
+    if (answerError) return res.status(400).json({ error: answerError });
 
     // Evaluate answer correctness ONLY if question has a configured correct answer
     const hasCorrectAnswer = hasAutomaticallyScorableAnswer(qItem);
@@ -1003,7 +1121,7 @@ router.post('/student/tests/:assignmentId/answer', authenticate, answerRateLimit
       ...nextTimerFields,
     };
     if (writtenExplanation !== undefined) {
-      updatePayload[`questions.${questionIndex}.writtenExplanation`] = writtenExplanation != null ? String(writtenExplanation) : '';
+      updatePayload[`questions.${questionIndex}.writtenExplanation`] = writtenExplanation;
     }
 
     const timerMatch = deadline
@@ -1038,12 +1156,14 @@ router.post('/student/tests/:assignmentId/answer', authenticate, answerRateLimit
       ) {
         const expiration = await expireActiveTimedQuestion(latest, requestReceivedAt);
         if (expiration.expiredQuestionId) {
+          res.set('Cache-Control', 'no-store');
           return res.json({
             success: true,
             answerAccepted: false,
             expired: true,
             expiredQuestionId: expiration.expiredQuestionId,
             ...serializeQuestionTimer(expiration.assignment),
+            ...serializeActiveQuestion(expiration.assignment),
           });
         }
       }
@@ -1054,11 +1174,13 @@ router.post('/student/tests/:assignmentId/answer', authenticate, answerRateLimit
     }
 
     // SEC-CRIT-03: Do NOT return isCorrect or earnedPoints immediately to the student
+    res.set('Cache-Control', 'no-store');
     return res.json({
       success: true,
       questionId,
       timeTakenSeconds: sanitizedTime,
       ...serializeQuestionTimer(updatedAssignment),
+      ...serializeActiveQuestion(updatedAssignment),
     });
   } catch (err: any) {
     return next(internalHttpError('Failed to save question answer', 'STUDENT_ANSWER_FAILED', err));
@@ -1146,13 +1268,8 @@ router.post('/student/tests/:assignmentId/submit', authenticate, requireStudentR
     );
 
     // Validate the complete submission before changing the assignment in memory.
-    const isPlainObject = (value: unknown): value is Record<string, unknown> => {
-      if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
-      const prototype = Object.getPrototypeOf(value);
-      return prototype === Object.prototype || prototype === null;
-    };
     const invalidSubmission = (message: string) => res.status(400).json({ error: message });
-    if (!isPlainObject(req.body)) return invalidSubmission('Request body must be a JSON object.');
+    if (!isPlainAnswerObject(req.body)) return invalidSubmission('Request body must be a JSON object.');
     const bodyKeys = Object.keys(req.body);
     if (bodyKeys.some((key) => key !== 'answers')) {
       return invalidSubmission('Request body contains unexpected properties.');
@@ -1165,7 +1282,7 @@ router.post('/student/tests/:assignmentId/submit', authenticate, requireStudentR
 
     const questionById = new Map<string, QuestionAttemptLog>(assignment.questions.map((question: QuestionAttemptLog) => [question.questionId, question]));
     const seenQuestionIds = new Set<string>();
-    const maxTextLength = 20_000;
+    const maxTextLength = MAX_STUDENT_ANSWER_TEXT;
     const maxTimeTakenSeconds = 86_400;
     const submittedAnswers: Array<{
       questionId: string;
@@ -1175,7 +1292,7 @@ router.post('/student/tests/:assignmentId/submit', authenticate, requireStudentR
     }> = [];
 
     for (const [index, rawItem] of answers.entries()) {
-      if (!isPlainObject(rawItem)) return invalidSubmission(`Answer at index ${index} must be an object.`);
+      if (!isPlainAnswerObject(rawItem)) return invalidSubmission(`Answer at index ${index} must be an object.`);
       const allowedKeys = new Set(['questionId', 'answer', 'timeTakenSeconds', 'writtenExplanation']);
       if (Object.keys(rawItem).some((key) => !allowedKeys.has(key))) {
         return invalidSubmission(`Answer at index ${index} contains unexpected properties.`);
@@ -1202,67 +1319,8 @@ router.post('/student/tests/:assignmentId/submit', authenticate, requireStudentR
         return invalidSubmission(`Answer at index ${index} has an invalid or oversized writtenExplanation.`);
       }
 
-      const options = Array.isArray(question.options) ? question.options.filter((option): option is string => typeof option === 'string') : [];
-      const isRanking = Boolean(question.isRanking || question.isRankingQuestion || String(question.questionType || '').toLowerCase() === 'ranking');
-      const isMultiple = question.answerType === 'multiple';
-      const isUnanswered = answer === null || (Array.isArray(answer) && answer.length === 0);
-      if (answer !== undefined && !isUnanswered) {
-        if (typeof answer === 'string') {
-          if (answer.length > maxTextLength) return invalidSubmission(`Answer at index ${index} exceeds the maximum answer length.`);
-          if (isRanking && options.length > 0) {
-            const rankedOptions = answer.split(',').map((value) => value.trim()).filter(Boolean);
-            if (rankedOptions.length > options.length || rankedOptions.some((value) => !options.includes(value))) {
-              return invalidSubmission(`Answer at index ${index} contains an invalid ranking.`);
-            }
-          } else if (!isRanking && options.length > 0) {
-            const selectedOptions = isMultiple ? answer.split(',').map((value) => value.trim()).filter(Boolean) : [answer];
-            if (selectedOptions.some((value) => !options.includes(value)) || (isMultiple && selectedOptions.length > options.length)) {
-              return invalidSubmission(`Answer at index ${index} contains an option not available for its question.`);
-            }
-          }
-        } else if (typeof answer === 'number') {
-          if (!Number.isFinite(answer)) return invalidSubmission(`Answer at index ${index} must contain a finite number.`);
-          if (!isRanking && !isMultiple && options.length > 0 && !options.includes(String(answer))) {
-            return invalidSubmission(`Answer at index ${index} contains an option not available for its question.`);
-          }
-        } else if (typeof answer === 'boolean') {
-          if (options.length > 0 && !options.includes(String(answer))) return invalidSubmission(`Answer at index ${index} contains an option not available for its question.`);
-        } else if (Array.isArray(answer)) {
-          if (!isRanking && !isMultiple) return invalidSubmission(`Answer at index ${index} has an unsupported format for its question.`);
-          if (answer.length > Math.max(options.length, 1)) return invalidSubmission(`Answer at index ${index} contains too many selections.`);
-          if (isRanking) {
-            if (options.length > 0 && answer.length !== options.length) {
-              return invalidSubmission(`Answer at index ${index} must rank every available option.`);
-            }
-            const rankedValues: string[] = [];
-            for (const [rankIndex, item] of answer.entries()) {
-              if (typeof item === 'string') {
-                if (item.length > maxTextLength || (options.length > 0 && !options.includes(item))) return invalidSubmission(`Answer at index ${index} contains an invalid ranking item.`);
-                rankedValues.push(item);
-              } else if (isPlainObject(item)) {
-                if (Object.keys(item).some((key) => !['id', 'text', 'rank'].includes(key)) || typeof item.id !== 'string' || typeof item.text !== 'string' || !Number.isInteger(item.rank)) {
-                  return invalidSubmission(`Answer at index ${index} contains an invalid ranking item.`);
-                }
-                const optionIndex = options.indexOf(item.text);
-                if (item.text.length > maxTextLength || (options.length > 0 && (optionIndex < 0 || item.id !== `stmt-${optionIndex}`)) || item.rank !== rankIndex + 1) {
-                  return invalidSubmission(`Answer at index ${index} contains a ranking item that does not match its question options.`);
-                }
-                rankedValues.push(item.text);
-              } else return invalidSubmission(`Answer at index ${index} contains an invalid ranking item.`);
-            }
-            if (new Set(rankedValues).size !== rankedValues.length) return invalidSubmission(`Answer at index ${index} contains duplicate ranking items.`);
-          } else if (answer.some((value) => typeof value !== 'string' || value.length > maxTextLength || (options.length > 0 && !options.includes(value)))) {
-            return invalidSubmission(`Answer at index ${index} contains an invalid multiple-choice selection.`);
-          }
-        } else if (isPlainObject(answer) && !isRanking && !isMultiple) {
-          const answerEntries = Object.entries(answer);
-          if (answerEntries.length > 100 || answerEntries.some(([key, value]) => key.length > maxTextLength || typeof value !== 'string' || value.length > maxTextLength)) {
-            return invalidSubmission(`Answer at index ${index} has an invalid structured answer.`);
-          }
-        } else {
-          return invalidSubmission(`Answer at index ${index} has an unsupported answer type.`);
-        }
-      }
+      const answerError = validateStudentAnswerValue(question, answer, 'submit');
+      if (answerError) return invalidSubmission(`Answer at index ${index}: ${answerError}`);
 
       submittedAnswers.push({
         questionId,

@@ -7,13 +7,16 @@ export interface PendingStudentAnswer {
 }
 
 export function getAttemptPosition(attempt: StudentAssignmentView) {
-  const index = attempt.questions?.findIndex(q => q.questionId === attempt.activeQuestionId) ?? -1;
-  if (index < 0 || !Number.isInteger(attempt.timerVersion) || !attempt.timerVersion ||
+  const index = attempt.activeQuestionIndex ?? -1;
+  if (!Number.isInteger(index) || index < 0 || !Number.isInteger(attempt.totalQuestions) ||
+      attempt.totalQuestions <= index || attempt.questions?.length !== 1 ||
+      attempt.questions[0].questionId !== attempt.activeQuestionId ||
+      !Number.isInteger(attempt.timerVersion) || !attempt.timerVersion ||
       !Number.isFinite(Date.parse(attempt.serverNow ?? '')) ||
       !Number.isFinite(Date.parse(attempt.activeQuestionStartedAt ?? ''))) {
     throw new Error('The assessment position could not be restored. Please retry.');
   }
-  const question = attempt.questions[index];
+  const question = attempt.questions[0];
   if (attempt.activeQuestionDeadlineAt != null
       ? !Number.isFinite(Date.parse(attempt.activeQuestionDeadlineAt))
       : Number(question.timeAllowedSeconds) > 0) {
@@ -44,7 +47,8 @@ export async function saveStudentAnswer(
     const data = await request('answer', pending);
     const { index } = getAttemptPosition(current);
     if (data.success !== true || data.timerVersion !== Number(current.timerVersion) + 1 ||
-        current.questions[index + 1]?.questionId !== data.activeQuestionId ||
+        data.activeQuestionIndex !== index + 1 || data.totalQuestions !== current.totalQuestions ||
+        data.questions?.length !== 1 || data.questions[0]?.questionId !== data.activeQuestionId ||
         (data.expired === true ? data.expiredQuestionId !== pending.questionId :
           data.questionId !== pending.questionId || !Number.isFinite(data.timeTakenSeconds))) {
       throw new Error('The answer save could not be confirmed.');
@@ -57,12 +61,9 @@ export async function saveStudentAnswer(
       timerVersion: data.timerVersion,
       serverNow: data.serverNow,
       remainingSeconds: data.remainingSeconds,
-      questions: current.questions.map((q, i) => i !== index ? q : {
-        ...q,
-        studentAnswer: data.expired === true ? null : pending.answer,
-        writtenExplanation: data.expired === true ? '' : pending.writtenExplanation,
-        timeTakenSeconds: data.expired === true ? Number(q.timeAllowedSeconds) : data.timeTakenSeconds,
-      }),
+      activeQuestionIndex: data.activeQuestionIndex,
+      totalQuestions: data.totalQuestions,
+      questions: data.questions,
     };
     getAttemptPosition(updated);
     return { attempt: updated, stillPending: false };

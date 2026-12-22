@@ -253,7 +253,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
   useEffect(() => {
     if (!activeTest) return;
 
-    const currentQ = activeTest.questions[currentQuestionIndex];
+    const currentQ = activeTest.questions[0];
     if (!currentQ) return;
 
     if (timerIntervalRef.current) clearInterval(timerIntervalRef.current);
@@ -479,7 +479,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
     const qIndex = currentQuestionIndexRef.current ?? currentQuestionIndex;
     if (!test || isSubmittingRef.current || isSavingAnswerRef.current) return;
     if (deadlineReached) return;
-    const currentQ = test.questions[qIndex];
+    const currentQ = test.questions[0];
     if (!currentQ) return;
 
     const previousPending = pendingAnswerRef.current;
@@ -488,7 +488,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
       answer: answer !== undefined ? answer : currentSelectedAnswerRef.current,
       writtenExplanation: currentWrittenExplanationRef.current || '',
     };
-    if (qIndex === test.questions.length - 1 && !previousPending) {
+    if (qIndex === (test.totalQuestions ?? 0) - 1 && !previousPending) {
       submitFullTest({
         ...answersMapRef.current,
         [pending.questionId]: { ...pending, timeTaken: Number(currentQ.timeTakenSeconds) || 0 },
@@ -508,11 +508,6 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
       if (result.stillPending) throw new Error(answerSaveFailureMessage);
       pendingAnswerRef.current = null;
       setAnswerSaveFailed(false);
-      const saved = result.attempt.questions.find(q => q.questionId === pending.questionId);
-      if (saved?.studentAnswer == null && !saved?.writtenExplanation &&
-          (pending.answer != null || pending.writtenExplanation)) {
-        setErrorMsg('The assessment advanced before your pending answer could be saved.');
-      }
     })();
     pendingAnswerSavesRef.current.add(saveOperation);
     try {
@@ -591,7 +586,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
     }
   };
 
-  const currentQ = activeTest?.questions?.[currentQuestionIndex];
+  const currentQ = activeTest?.questions?.[0];
   const matchPairs = Array.isArray(currentQ?.metadata?.pairs)
     ? currentQ.metadata.pairs as { left: string; right: string }[] : currentQ?.pairs;
   const isDashboard = !activeTest && !testResult;
@@ -707,7 +702,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                   {activeTest.publishName}
                 </span>
                 <h3 className="font-bold text-sm sm:text-base text-slate-900 dark:text-white truncate">
-                  Question {currentQuestionIndex + 1} of {activeTest.questions.length}
+                  Question {currentQuestionIndex + 1} of {activeTest.totalQuestions}
                 </h3>
               </div>
 
@@ -742,13 +737,13 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
               role="progressbar"
               aria-label="Assessment progress"
               aria-valuemin={0}
-              aria-valuemax={activeTest.questions.length}
+              aria-valuemax={activeTest.totalQuestions}
               aria-valuenow={currentQuestionIndex + 1}
               className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden"
             >
               <div
                 className="h-full bg-indigo-600 dark:bg-indigo-400 transition-[width] duration-200"
-                style={{ width: `${((currentQuestionIndex + 1) / activeTest.questions.length) * 100}%` }}
+                style={{ width: `${((currentQuestionIndex + 1) / (activeTest.totalQuestions || 1)) * 100}%` }}
               />
             </div>
 
@@ -816,7 +811,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                     ? 'Saving Answer...'
                     : answerSaveFailed
                     ? 'Retry Save & Continue'
-                    : currentQuestionIndex < activeTest.questions.length - 1
+                    : currentQuestionIndex < (activeTest.totalQuestions ?? 0) - 1
                     ? 'Next Question'
                     : 'Submit Test'}
                 </span>
