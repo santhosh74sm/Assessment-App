@@ -154,7 +154,7 @@ test('a roster transfer keeps assigned tests visible and startable without delet
   const call = async (path: string) => {
     const handler = (router as any).stack.find((layer: any) => layer.route?.path === path).route.stack.at(-1).handle;
     return handler({ user: { role: 'student', studentId }, params: { assignmentId: assignment._id } },
-      { json: (body: unknown) => body }, (error: unknown) => { throw error; });
+      { set() { return this; }, json: (body: unknown) => body }, (error: unknown) => { throw error; });
   };
   try {
     const cards = await call('/student/tests');
@@ -316,7 +316,7 @@ test('student resume preserves the active deadline and repairs legacy progress p
   }, restores);
   const start = () => getHandler(router, '/student/tests/:assignmentId/start', 'post')(
     { user: { role: 'student', studentId }, params: { assignmentId: assignment._id } },
-    { json: (body: unknown) => body },
+    { set() { return this; }, json: (body: unknown) => body },
     (err: unknown) => { throw err; },
   );
   try {
@@ -325,9 +325,10 @@ test('student resume preserves the active deadline and repairs legacy progress p
     assert.equal(resumed.activeQuestionId, 'q3');
     assert.equal(resumed.activeQuestionDeadlineAt, deadline.toISOString());
     assert.equal(resumed.timerVersion, 3);
-    assert.equal(resumed.questions[0].studentAnswer, 'B');
-    assert.equal(resumed.questions[0].writtenExplanation, 'Reason');
-    assert.equal(resumed.questions[1].timeTakenSeconds, 30);
+    assert.deepEqual(resumed.questions.map((q: any) => q.questionId), ['q3']);
+    assert.equal(assignment.questions[0].studentAnswer, 'B');
+    assert.equal(assignment.questions[0].writtenExplanation, 'Reason');
+    assert.equal(assignment.questions[1].timeTakenSeconds, 30);
 
     assignment.activeQuestionId = 'missing';
     assignment.activeQuestionDeadlineAt = null;

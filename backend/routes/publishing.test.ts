@@ -403,7 +403,7 @@ test('selected and random republish preserve ordered rankings through start, res
           const handler = (router as any).stack.find((layer: any) =>
             layer.route?.path === '/student/tests/:assignmentId/' + action).route.stack.at(-1).handle;
           return handler({ params: { assignmentId: row._id }, user: { role: 'student', studentId: row.studentId }, body },
-            { json: (data: unknown) => data }, (error: unknown) => { throw error; });
+            { set() { return this; }, json: (data: unknown) => data }, (error: unknown) => { throw error; });
         };
         for (const resumed of [false, true]) {
           const result = await call('start');
