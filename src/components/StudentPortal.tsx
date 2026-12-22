@@ -1,21 +1,20 @@
 import { authenticatedFetch } from '../auth/authClient.ts';
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useMemo } from 'react';
 import {
   Clock,
-  CheckCircle2,
   AlertOctagon,
   ArrowRight,
   Trophy,
-  Calendar,
-  Lock,
 } from 'lucide-react';
 import { FlameMiniGameCanvas } from './FlameMiniGameCanvas.tsx';
 import { ProfileMenu } from './ProfileMenu.tsx';
+import { StudentDashboardList } from './StudentDashboardList.tsx';
 import confetti from 'canvas-confetti';
 import { getAttemptPosition, saveStudentAnswer, type PendingStudentAnswer } from '../utils/studentAnswerSave.ts';
-import { formatAvailabilityWindow } from '../utils/dateTime.ts';
 import { formatClassLabel } from '../utils/formatClassLabel.ts';
 import { scheduleEligibilityRefresh } from '../utils/studentDashboardEligibility.ts';
+import { groupStudentAssessments } from '../utils/studentDashboardPresentation.ts';
+import './StudentDashboard.css';
 import { getAuthHeaders, getCsrfToken } from '../utils/csrf.ts';
 import type { AuthenticatedUser, StudentAssignmentView } from '../types.ts';
 import type { StudentAnswerValue } from '../../shared/types/index.ts';
@@ -26,6 +25,10 @@ interface StudentPortalProps {
   onLogout: () => void;
 }
 
+function PuzzleMark() {
+  return <svg viewBox="0 0 48 48" fill="none" aria-hidden="true"><path d="M4 4h17v7c0 2 1 3 3 3s3-1 3-3V4h17v17h-7c-2 0-3 1-3 3s1 3 3 3h7v17H27v-7c0-2-1-3-3-3s-3 1-3 3v7H4V27h7c2 0 3-1 3-3s-1-3-3-3H4V4Z" fill="currentColor"/><circle cx="24" cy="24" r="5" fill="#F8D56B"/></svg>;
+}
+
 export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
   const [studentProfile, setStudentProfile] = useState<AuthenticatedUser>(user);
   const [assessmentList, setAssessmentList] = useState<
@@ -34,6 +37,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
   const assessmentListRequest = useRef(0);
   const assessmentListPending = useRef(false);
   const assessmentListCancel = useRef<(() => void) | null>(null);
+  const hasPresentedAssessmentList = useRef(false);
   const lastReturnRefreshAt = useRef(0);
   const [activeTest, setActiveTest] = useState<StudentAssignmentView | null>(null);
   const [deadlineReached, setDeadlineReached] = useState(false);
@@ -590,19 +594,25 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
   const currentQ = activeTest?.questions?.[currentQuestionIndex];
   const matchPairs = Array.isArray(currentQ?.metadata?.pairs)
     ? currentQ.metadata.pairs as { left: string; right: string }[] : currentQ?.pairs;
+  const isDashboard = !activeTest && !testResult;
+  const displayStudentName = studentProfile?.studentName || studentProfile?.username || user?.studentName || user?.username;
+  const assessmentGroups = useMemo(
+    () => assessmentList.status === 'success' ? groupStudentAssessments(assessmentList.tests) : null,
+    [assessmentList],
+  );
+  const animateAssessmentCards = assessmentList.status === 'success' && !hasPresentedAssessmentList.current;
+  useEffect(() => {
+    if (assessmentList.status === 'success') hasPresentedAssessmentList.current = true;
+  }, [assessmentList]);
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
+    <div className={`min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col student-portal ${isDashboard ? 'student-dashboard' : ''}`}>
       {/* Top Navbar */}
-      <header className="sticky top-0 z-40 h-14 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 sm:px-6 flex items-center justify-between shrink-0">
+      <header className="sticky top-0 z-40 h-14 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 sm:px-6 flex items-center justify-between shrink-0 student-portal-header">
         <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-lg bg-indigo-600 flex items-center justify-center text-white shadow-xs font-bold text-xs shrink-0">
-            P
-          </div>
-          <div className="min-w-0">
-            <h1 className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white truncate max-w-[140px] sm:max-w-xs">
-              {studentProfile?.studentName || studentProfile?.username || user?.studentName || user?.username}
-            </h1>
+          {isDashboard ? <div className="student-dashboard-brand"><span className="student-dashboard-mark"><PuzzleMark /></span><span>Puzzles</span></div> : <div className="w-8 h-8 rounded-lg bg-indigo-600 flex items-center justify-center text-white shadow-xs font-bold text-xs shrink-0">P</div>}
+          <div className={`min-w-0 ${isDashboard ? 'student-dashboard-header-identity' : ''}`}>
+            {isDashboard ? <span className="student-dashboard-student-name">{displayStudentName}</span> : <h1 className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white truncate max-w-[140px] sm:max-w-xs">{displayStudentName}</h1>}
             <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate max-w-[140px] sm:max-w-xs">
               {formatClassLabel(studentProfile?.className || user?.className, studentProfile?.section || user?.section)} &bull; {studentProfile?.schoolName || user?.schoolName}
             </p>
@@ -610,7 +620,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
         </div>
 
         <div className="flex items-center gap-2 sm:gap-4 min-w-0">
-          <div className="hidden sm:block text-right text-[11px] font-mono tabular-nums">
+          <div className={`hidden sm:block text-right text-[11px] font-mono tabular-nums ${isDashboard ? 'student-dashboard-header-id' : ''}`}>
             <span className="text-slate-500 dark:text-slate-400 block">ID: {studentProfile?.uniqueStudentId || user?.uniqueStudentId}</span>
             {(studentProfile?.schoolAdmissionNumber || user?.schoolAdmissionNumber) && (
               <span className="text-slate-400 dark:text-slate-500 block">Adm: {studentProfile?.schoolAdmissionNumber || user?.schoolAdmissionNumber}</span>
@@ -620,6 +630,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
             user={studentProfile || user} 
             onLogout={performLogout} 
             isAssessmentActive={!!activeTest} 
+            studentDashboard={isDashboard}
           />
         </div>
       </header>
@@ -815,198 +826,9 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
           </div>
         )}
 
-        {/* 3. ASSIGNED TEST CARDS */}
-        {!activeTest && !testResult && (
-          <div className="space-y-5">
-            <div>
-              <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-                Assigned Assessments
-              </h2>
-              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-0.5">
-                Assessments assigned to you. Each attempt must be completed in one session.
-              </p>
-            </div>
-
-            {assessmentList.status === 'loading' ? (
-              <p role="status" className="py-8 text-center text-sm">Loading assessments…</p>
-            ) : assessmentList.status === 'error' ? (
-              <div className="py-8 text-center text-sm">
-                <p role="alert">Unable to load assessments. Please try again.</p>
-                <button type="button" onClick={loadStudentTests} className="mt-3 rounded-lg bg-indigo-600 px-4 py-2 font-semibold text-white hover:bg-indigo-700">
-                  Retry
-                </button>
-              </div>
-            ) : assessmentList.status === 'success' && assessmentList.tests.length > 0 ? (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {assessmentList.tests.map((card) => {
-                  const assignmentId = card.assignmentId || card._id || card.id;
-                  const isCompleted = card.status === 'COMPLETED';
-                  const isIncomplete = card.status === 'INCOMPLETE' || card.status === 'LOCKED_INCOMPLETE';
-                  const isScheduleInvalid = card.isScheduleInvalid === true;
-
-                  // The server's schedule evaluation is authoritative for status and eligibility.
-                  const isUpcoming = card.isUpcoming ?? false;
-                  const isExpired = card.isExpired ?? false;
-                  const canStart = card.canStart === true;
-
-                  return (
-                    <div
-                      key={assignmentId}
-                      className="p-4 sm:p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col justify-between transition-colors min-w-0"
-                    >
-                      <div className="space-y-2.5">
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium">
-                          <div className="flex flex-wrap items-center gap-2 text-slate-600 dark:text-slate-400">
-                            <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300 font-semibold">
-                              {card.totalQuestions} Questions
-                            </span>
-                            <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-                            <span
-                              className={`font-semibold ${
-                                isCompleted
-                                  ? 'text-emerald-700 dark:text-emerald-400'
-                                  : isIncomplete
-                                  ? 'text-rose-700 dark:text-rose-400'
-                                  : card.isPaused
-                                  ? 'text-amber-700 dark:text-amber-400'
-                                  : isScheduleInvalid
-                                  ? 'text-rose-700 dark:text-rose-400'
-                                  : isExpired
-                                  ? 'text-slate-500 dark:text-slate-500'
-                                  : isUpcoming
-                                  ? 'text-amber-700 dark:text-amber-400'
-                                  : 'text-indigo-700 dark:text-indigo-400'
-                              }`}
-                            >
-                              {isCompleted
-                                ? 'Completed'
-                                : isIncomplete
-                                ? 'Incomplete'
-                                : card.isPaused
-                                ? 'Paused'
-                                : isScheduleInvalid
-                                ? 'Schedule Unavailable'
-                                : isExpired
-                                ? 'Expired'
-                                : isUpcoming
-                                ? 'Upcoming'
-                                : 'Ready to Start'}
-                            </span>
-                          </div>
-                        </div>
-
-                        <h3 className="font-bold text-base sm:text-lg text-slate-900 dark:text-white leading-snug">
-                          {card.publishName}
-                        </h3>
-
-                        <div className="flex items-start gap-1.5 text-xs text-slate-600 dark:text-slate-400 font-mono break-words">
-                          <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                          <span>Window: {formatAvailabilityWindow(card.startDate, card.startTime, card.endDate, card.endTime)} IST</span>
-                        </div>
-                        {isScheduleInvalid && (
-                          <p className="text-xs font-medium text-rose-700 dark:text-rose-400">
-                            Assessment schedule is invalid. Contact your administrator; assessment actions are disabled.
-                          </p>
-                        )}
-                      </div>
-
-                      {/* Action status */}
-                      <div className="mt-5 pt-3.5 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
-                        {isCompleted && (
-                          <div className="flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400 font-semibold">
-                            <CheckCircle2 className="w-4 h-4 shrink-0" />
-                            <span>Completed. Answers recorded.</span>
-                          </div>
-                        )}
-
-                        {isIncomplete && (
-                          <div className="flex flex-col gap-0.5 text-xs text-rose-700 dark:text-rose-400 font-medium">
-                            <div className="flex items-center gap-1.5">
-                              <Lock className="w-3.5 h-3.5 shrink-0" />
-                              <span>Ended early. Attempt closed.</span>
-                            </div>
-                            {card.exitType && (card.exitType === 'EXIT' || card.exitType === 'LOGOUT') && (
-                              <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400 ml-5">
-                                Reason: {card.exitType}
-                              </span>
-                            )}
-                          </div>
-                        )}
-
-                        {!isCompleted && !isIncomplete && card.isPaused && (
-                          <div className="w-full py-2 px-3 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-amber-900 dark:text-amber-200 text-xs text-center font-medium">
-                            Temporarily Paused by Administrator
-                          </div>
-                        )}
-
-                        {!isCompleted && !isIncomplete && !card.isPaused && card.status === 'NOT_STARTED' && (
-                          <div className="space-y-2 w-full">
-                            {isUpcoming && (
-                              <div className="px-3 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-amber-900 dark:text-amber-200 text-xs flex items-center gap-1.5">
-                                <Clock className="w-3.5 h-3.5 shrink-0" />
-                                <span>Assessment opens at the scheduled start time.</span>
-                              </div>
-                            )}
-                            {isExpired && (
-                              <div className="px-3 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-rose-800 dark:text-rose-200 text-xs flex items-center gap-1.5">
-                                <AlertOctagon className="w-3.5 h-3.5 shrink-0" />
-                                <span>Assessment window has closed.</span>
-                              </div>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => handleStartTest(assignmentId)}
-                              disabled={!canStart || pendingStartAssignmentId === assignmentId}
-                              className="w-full py-2.5 px-4 rounded-lg font-semibold bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 disabled:bg-slate-100 dark:disabled:bg-slate-800 disabled:text-slate-400 dark:disabled:text-slate-500 text-white text-xs sm:text-sm transition-all shadow-xs cursor-pointer disabled:cursor-not-allowed"
-                            >
-                              {canStart
-                                ? 'Start Assessment'
-                                : isUpcoming
-                                ? 'Upcoming Assessment'
-                                : isExpired
-                                ? 'Assessment Closed'
-                                : 'Start Assessment'}
-                            </button>
-                          </div>
-                        )}
-
-                        {!isCompleted && !isIncomplete && !card.isPaused && card.status === 'IN_PROGRESS' && (
-                          card.canResume ? (
-                            <div className="w-full space-y-2">
-                              <button
-                                type="button"
-                                onClick={() => handleStartTest(assignmentId)}
-                              disabled={pendingStartAssignmentId === assignmentId}
-                                className="w-full py-2.5 px-4 rounded-lg font-semibold bg-amber-600 hover:bg-amber-700 text-white text-xs sm:text-sm transition-colors shadow-xs cursor-pointer flex items-center justify-center gap-2"
-                              >
-                                <Clock className="w-3.5 h-3.5 shrink-0" />
-                                <span>Resume Assessment</span>
-                              </button>
-                            </div>
-                          ) : (
-                            <div className="flex items-center gap-1.5 text-xs text-amber-700 dark:text-amber-400 font-medium">
-                              <Clock className="w-3.5 h-3.5 shrink-0" />
-                              <span>{isScheduleInvalid ? 'Schedule unavailable. Contact your administrator.' : isExpired ? 'Assessment ended. Automatic submission is pending.' : 'Assessment currently in progress.'}</span>
-                            </div>
-                          )
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            ) : (
-              <div className="text-center py-16 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 shadow-xs student-no-tests-empty-card">
-                <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-400 flex items-center justify-center mx-auto mb-3">
-                  <Calendar className="w-5 h-5" />
-                </div>
-                <h4 className="font-bold text-base text-slate-900 dark:text-white">No Assessments Scheduled</h4>
-                <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 max-w-sm mx-auto">
-                  There are no active tests assigned to your roster at this time. Please check back when a new testing window opens.
-                </p>
-              </div>
-            )}
-          </div>
+        {/* Assessment list dashboard */}
+        {isDashboard && (
+          <StudentDashboardList list={assessmentList} groups={assessmentGroups} pendingStartAssignmentId={pendingStartAssignmentId} onStart={handleStartTest} onRetry={loadStudentTests} animateCards={animateAssessmentCards} />
         )}
 
         {/* In-app Exit / Abandon Confirmation Modal */}

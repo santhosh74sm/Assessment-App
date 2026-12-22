@@ -20,19 +20,22 @@ interface ProfileMenuProps {
   onLogout: () => void;
   confirmMessage?: string;
   isAssessmentActive?: boolean;
+  studentDashboard?: boolean;
 }
 
 export function ProfileMenu({ 
   user, 
   onLogout, 
   confirmMessage,
-  isAssessmentActive = false 
+  isAssessmentActive = false,
+  studentDashboard = false,
 }: ProfileMenuProps) {
   const { theme, effectiveTheme, setTheme } = useTheme();
   const [isOpen, setIsOpen] = useState(false);
   const [showConfirmModal, setShowConfirmModal] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
+  const modalRef = useRef<HTMLDivElement>(null);
   const [menuCoords, setMenuCoords] = useState<{
     top: number;
     right: number;
@@ -69,6 +72,10 @@ export function ProfileMenu({
       window.removeEventListener('scroll', updatePosition, true);
     };
   }, [isOpen]);
+
+  useEffect(() => {
+    if (isOpen && studentDashboard) menuRef.current?.querySelector<HTMLButtonElement>('button')?.focus();
+  }, [isOpen, studentDashboard]);
 
   // Close dropdown when clicking outside
   useEffect(() => {
@@ -110,11 +117,30 @@ export function ProfileMenu({
     if (showConfirmModal && typeof document !== 'undefined') {
       const prevOverflow = document.body.style.overflow;
       document.body.style.overflow = 'hidden';
+      const previousFocus = buttonRef.current;
+      const focusable = () => Array.from(modalRef.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') || []);
+      if (studentDashboard) focusable()[0]?.focus();
+      const keepFocusInside = (event: KeyboardEvent) => {
+        if (event.key !== 'Tab') return;
+        const buttons = focusable();
+        if (!buttons.length) return;
+        const first = buttons[0];
+        const last = buttons[buttons.length - 1];
+        if (!modalRef.current?.contains(document.activeElement)) { event.preventDefault(); first.focus(); return; }
+        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+      };
+      if (studentDashboard) document.addEventListener('keydown', keepFocusInside);
       return () => {
+        if (studentDashboard) document.removeEventListener('keydown', keepFocusInside);
         document.body.style.overflow = prevOverflow;
+        if (studentDashboard) {
+          if (previousFocus?.isConnected) previousFocus.focus();
+          else buttonRef.current?.focus();
+        }
       };
     }
-  }, [showConfirmModal]);
+  }, [showConfirmModal, studentDashboard]);
 
   const handleLogoutClick = () => {
     setIsOpen(false);
@@ -147,10 +173,11 @@ export function ProfileMenu({
   };
 
   return (
-    <div className="relative inline-block text-left">
+    <div className={`relative inline-block text-left ${studentDashboard ? 'student-dashboard-profile' : ''}`}>
       {/* Profile Trigger Button */}
       <button
         ref={buttonRef}
+        id="profile-menu-button"
         type="button"
         onClick={() => {
           if (!isOpen) updatePosition();
@@ -159,7 +186,7 @@ export function ProfileMenu({
         aria-haspopup="true"
         aria-expanded={isOpen}
         aria-label="User Profile and Settings Menu"
-        className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-50 dark:bg-slate-900 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 transition-colors text-slate-800 dark:text-slate-200 cursor-pointer shadow-xs"
+        className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-50 dark:bg-slate-900 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 transition-colors text-slate-800 dark:text-slate-200 cursor-pointer shadow-xs ${studentDashboard ? 'student-dashboard-profile-trigger' : ''}`}
       >
         <div className="w-6 h-6 rounded-md bg-indigo-600 flex items-center justify-center text-white text-xs font-bold shrink-0">
           {displayName.charAt(0).toUpperCase()}
@@ -192,7 +219,7 @@ export function ProfileMenu({
             maxHeight: menuCoords ? `${menuCoords.maxHeight}px` : undefined,
             zIndex: 9000,
           }}
-          className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 focus:outline-none"
+          className={`rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 focus:outline-none ${studentDashboard ? 'student-dashboard-profile-menu' : ''}`}
         >
           {/* User Profile Information */}
           <div className="p-4 space-y-2">
@@ -206,6 +233,9 @@ export function ProfileMenu({
                   <p className="text-xs text-slate-600 dark:text-slate-400 font-mono truncate font-medium">
                     {user?.username || user?.uniqueStudentId || 'admin'}
                   </p>
+                  {studentDashboard && user?.uniqueStudentId && user.uniqueStudentId !== user.username && (
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">Student ID: {user.uniqueStudentId}</p>
+                  )}
                   {user?.schoolAdmissionNumber && (
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">
                       Adm No: <span className="text-slate-700 dark:text-slate-300 font-semibold">{user.schoolAdmissionNumber}</span>
@@ -322,7 +352,8 @@ export function ProfileMenu({
       {/* Viewport-level Logout Confirmation Modal rendered in document.body via Portal */}
       {showConfirmModal && typeof document !== 'undefined' && createPortal(
         <div 
-          className="fixed inset-0 z-[9999] bg-slate-950/70 dark:bg-black/80 backdrop-blur-xs flex items-center justify-center p-4 sm:p-6 overflow-y-auto"
+          ref={modalRef}
+          className={`fixed inset-0 z-[9999] bg-slate-950/70 dark:bg-black/80 backdrop-blur-xs flex items-center justify-center p-4 sm:p-6 overflow-y-auto ${studentDashboard ? 'student-dashboard-logout-modal' : ''}`}
           role="dialog"
           aria-modal="true"
           aria-labelledby="logout-dialog-title"

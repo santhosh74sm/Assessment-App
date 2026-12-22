@@ -139,6 +139,9 @@ test('late success or failure cannot replace an assessment already opened', asyn
 });
 
 test('both dashboard buttons reflect pending state', () => {
-  assert.match(source, /disabled=\{!canStart \|\| pendingStartAssignmentId === assignmentId\}/);
-  assert.match(source, /onClick=\{\(\) => handleStartTest\(assignmentId\)\}\s+disabled=\{pendingStartAssignmentId === assignmentId\}/);
+  const listSource = readFileSync(new URL('./StudentDashboardList.tsx', import.meta.url), 'utf8');
+  assert.match(source, /onStart=\{handleStartTest\}/);
+  assert.match(listSource, /const action = displayStatus === 'ready' \|\| displayStatus === 'resume'/);
+  assert.match(listSource, /onClick=\{\(\) => onStart\(assignmentId\)\}/);
+  assert.match(listSource, /disabled=\{pendingStartAssignmentId !== null\}/);
 });

@@ -1,0 +1,177 @@
+.student-dashboard {
+  --sd-bg: #f4f2f8;
+  --sd-surface: #fff;
+  --sd-ink: #241d35;
+  --sd-muted: #655d70;
+  --sd-border: #cfc9d8;
+  --sd-accent: #59358d;
+  --sd-accent-hover: #472776;
+  --sd-button-ink: #fff;
+  --sd-success-bg: #e7f5ed;
+  --sd-success-ink: #21543d;
+  --sd-error-bg: #fce9ed;
+  --sd-error-ink: #8c253b;
+  --sd-warning-bg: #fff2d8;
+  --sd-warning-ink: #785015;
+  --sd-focus: rgb(108 69 160 / .18);
+  background: var(--sd-bg);
+  color: var(--sd-ink);
+  font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+  color-scheme: light;
+}
+html.dark .student-dashboard {
+  --sd-bg: #17141f;
+  --sd-surface: #25202f;
+  --sd-ink: #f5f1fa;
+  --sd-muted: #c9bfd2;
+  --sd-border: #5b5069;
+  --sd-accent: #b99ae8;
+  --sd-accent-hover: #cfb5f2;
+  --sd-button-ink: #20172c;
+  --sd-success-bg: #244437;
+  --sd-success-ink: #dcffeb;
+  --sd-error-bg: #4b2734;
+  --sd-error-ink: #ffdbe3;
+  --sd-warning-bg: #4a351c;
+  --sd-warning-ink: #f8dba0;
+  --sd-focus: rgb(185 154 232 / .28);
+  color-scheme: dark;
+}
+.student-dashboard .student-portal-header {
+  height: auto;
+  min-height: 4.5rem;
+  padding-inline: clamp(1rem, 4vw, 2rem);
+  border-color: var(--sd-border);
+  background: var(--sd-surface);
+  gap: 1rem;
+  animation: sd-fade-in .22s ease-out both;
+}
+.student-dashboard .student-dashboard-brand { display: inline-flex; align-items: center; gap: .7rem; min-width: 0; color: var(--sd-ink); font-size: 1.3rem; font-weight: 700; letter-spacing: -.035em; white-space: nowrap; }
+.student-dashboard .student-dashboard-mark { display: grid; place-items: center; width: 2.5rem; height: 2.5rem; flex: none; border-radius: .75rem; background: var(--sd-accent); color: var(--sd-button-ink); }
+.student-dashboard .student-dashboard-mark svg { width: 1.65rem; height: 1.65rem; }
+html.dark .student-dashboard .student-dashboard-mark { background: #684599; color: #fff; }
+.student-dashboard .student-dashboard-header-identity { margin-left: clamp(.4rem, 2vw, 1.5rem); padding-left: clamp(.75rem, 2vw, 1.5rem); border-left: 1px solid var(--sd-border); }
+.student-dashboard .student-dashboard-student-name { display: block; max-width: min(28vw, 17rem); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--sd-ink); font-size: .85rem; font-weight: 700; }
+.student-dashboard .student-dashboard-header-identity p { max-width: min(28vw, 17rem); color: var(--sd-muted); font-family: inherit; }
+.student-dashboard .student-dashboard-header-id { display: none; }
+.student-dashboard main { width: min(100%, 74rem); padding: clamp(1.25rem, 3vw, 2.5rem) clamp(1rem, 4vw, 2rem) 4rem; }
+.student-dashboard-content { min-width: 0; }
+.student-dashboard-intro { margin-bottom: clamp(1.75rem, 4vw, 2.5rem); }
+.student-dashboard-intro h1 { margin: 0; color: var(--sd-ink); font-size: clamp(1.65rem, 3vw, 2rem); font-weight: 700; line-height: 1.2; letter-spacing: -.035em; }
+.student-dashboard-intro p { margin: .55rem 0 0; color: var(--sd-muted); font-size: .94rem; line-height: 1.55; }
+.student-assessment-section + .student-assessment-section { margin-top: 2.25rem; }
+.student-assessment-section h2 { margin: 0 0 1rem; color: var(--sd-ink); font-size: 1.15rem; line-height: 1.3; font-weight: 700; letter-spacing: -.02em; }
+.student-assessment-grid, .student-dashboard-loading { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+.student-assessment-card { display: flex; flex-direction: column; min-width: 0; padding: clamp(1.1rem, 2vw, 1.4rem); border: 1px solid var(--sd-border); border-radius: 1.15rem; background: var(--sd-surface); box-shadow: 0 5px 20px rgb(36 29 53 / .035); transition: transform .2s ease, box-shadow .2s ease, border-color .2s ease; }
+.student-dashboard-content[data-animate-cards] .student-assessment-card { animation: sd-card-enter .25s ease-out both; }
+.student-dashboard-content[data-animate-cards] .student-assessment-card:nth-child(2) { animation-delay: .045s; }
+.student-dashboard-content[data-animate-cards] .student-assessment-card:nth-child(3) { animation-delay: .09s; }
+.student-dashboard-content[data-animate-cards] .student-assessment-card:nth-child(4) { animation-delay: .135s; }
+.student-dashboard-content[data-animate-cards] .student-assessment-card:nth-child(n+5) { animation: none; }
+@media (hover: hover) and (pointer: fine) { .student-assessment-card:hover { transform: translateY(-2px); box-shadow: 0 12px 28px rgb(36 29 53 / .09); } }
+.student-assessment-card-top { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: .65rem 1rem; }
+.student-assessment-card h3 { flex: 1 1 13rem; min-width: 0; margin: 0; color: var(--sd-ink); font-size: 1.05rem; font-weight: 700; line-height: 1.45; overflow-wrap: anywhere; }
+.student-status { display: inline-flex; align-items: center; gap: .4rem; max-width: 100%; padding: .38rem .65rem; border-radius: 999px; background: var(--sd-bg); color: var(--sd-muted); font-size: .79rem; line-height: 1.25; font-weight: 700; white-space: nowrap; }
+.student-status svg { flex: none; }
+.student-status[data-status="ready"], .student-status[data-status="resume"] { background: var(--sd-bg); color: var(--sd-accent); }
+.student-status[data-status="completed"] { background: var(--sd-success-bg); color: var(--sd-success-ink); }
+.student-status[data-status="incomplete"], .student-status[data-status="invalid"] { background: var(--sd-error-bg); color: var(--sd-error-ink); }
+.student-status[data-status="upcoming"], .student-status[data-status="paused"] { background: var(--sd-warning-bg); color: var(--sd-warning-ink); }
+.student-assessment-meta { display: flex; flex-direction: column; gap: .65rem; min-width: 0; margin-top: 1.25rem; color: var(--sd-muted); font-size: .86rem; line-height: 1.5; }
+.student-assessment-window { display: inline-flex; align-items: flex-start; gap: .5rem; min-width: 0; overflow-wrap: anywhere; }
+.student-assessment-window svg { flex: none; margin-top: .1rem; }
+.student-assessment-card-footer { display: flex; align-items: flex-end; min-height: 4.4rem; margin-top: auto; padding-top: 1.2rem; }
+.student-assessment-card-footer > * { width: 100%; }
+.student-assessment-explanation { display: flex; align-items: flex-start; gap: .6rem; padding: .8rem .9rem; border-radius: .7rem; background: var(--sd-bg); color: var(--sd-muted); font-size: .84rem; line-height: 1.5; }
+.student-assessment-explanation svg { flex: none; margin-top: .1rem; }
+.student-assessment-explanation small { display: block; margin-top: .25rem; font-size: .78rem; }
+.student-assessment-card[data-status="completed"] .student-assessment-explanation { background: var(--sd-success-bg); color: var(--sd-success-ink); }
+.student-assessment-card[data-status="incomplete"] .student-assessment-explanation, .student-assessment-card[data-status="invalid"] .student-assessment-explanation { background: var(--sd-error-bg); color: var(--sd-error-ink); }
+.student-assessment-card[data-status="upcoming"] .student-assessment-explanation, .student-assessment-card[data-status="paused"] .student-assessment-explanation { background: var(--sd-warning-bg); color: var(--sd-warning-ink); }
+.student-dashboard-button { display: inline-flex; align-items: center; justify-content: center; gap: .55rem; min-height: 2.9rem; padding: .65rem 1rem; border: 1px solid transparent; border-radius: .7rem; font: inherit; font-size: .9rem; font-weight: 700; cursor: pointer; transition: background-color .18s, transform .18s, box-shadow .18s; }
+.student-dashboard-button-primary { background: var(--sd-accent); color: var(--sd-button-ink); }
+.student-dashboard-button-primary:hover:not(:disabled) { background: var(--sd-accent-hover); box-shadow: 0 5px 14px rgb(36 29 53 / .15); }
+.student-dashboard-button:active:not(:disabled) { transform: translateY(1px); box-shadow: none; }
+.student-dashboard-button:disabled { opacity: .65; cursor: wait; }
+.student-dashboard :is(button, a):focus-visible, .student-dashboard-profile :is(button, a):focus-visible, .student-dashboard-profile-menu :is(button, a):focus-visible, .student-dashboard-logout-modal :is(button, a):focus-visible { outline: 3px solid #59358d; outline-offset: 3px; box-shadow: 0 0 0 5px rgb(108 69 160 / .18); }
+html.dark .student-dashboard :is(button, a):focus-visible, html.dark .student-dashboard-profile-menu :is(button, a):focus-visible, html.dark .student-dashboard-logout-modal :is(button, a):focus-visible { outline-color: #b99ae8; box-shadow: 0 0 0 5px rgb(185 154 232 / .28); }
+.student-dashboard-state { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 17rem; padding: 2rem; border: 1px solid var(--sd-border); border-radius: 1.15rem; background: var(--sd-surface); text-align: center; box-shadow: 0 5px 20px rgb(36 29 53 / .035); }
+.student-dashboard-state-icon { display: grid; place-items: center; width: 3rem; height: 3rem; margin-bottom: 1rem; border-radius: .8rem; background: var(--sd-bg); color: var(--sd-accent); }
+.student-dashboard-state h3 { margin: 0; color: var(--sd-ink); font-size: 1.12rem; font-weight: 700; }
+.student-dashboard-state p { max-width: 28rem; margin: .5rem 0 0; color: var(--sd-muted); font-size: .9rem; line-height: 1.55; }
+.student-dashboard-error .student-dashboard-state-icon { background: var(--sd-error-bg); color: var(--sd-error-ink); }
+.student-dashboard-error .student-dashboard-button { margin-top: 1.25rem; min-width: 8rem; }
+.student-dashboard-skeleton { min-height: 13.5rem; padding: 1.3rem; border: 1px solid var(--sd-border); border-radius: 1.15rem; background: var(--sd-surface); }
+.student-dashboard-skeleton span { display: block; height: .9rem; margin-bottom: 1rem; border-radius: .35rem; background: var(--sd-bg); animation: sd-skeleton 1.5s ease-in-out infinite; }
+.student-dashboard-skeleton span:nth-child(1) { width: 64%; height: 1.25rem; }
+.student-dashboard-skeleton span:nth-child(2) { width: 30%; }
+.student-dashboard-skeleton span:nth-child(3) { width: 85%; }
+.student-dashboard-skeleton span:nth-child(4) { width: 100%; height: 2.75rem; margin-top: 2rem; }
+.student-dashboard-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.student-dashboard > main > [role="alert"] { border-color: var(--sd-error-ink); background: var(--sd-error-bg); color: var(--sd-error-ink); }
+.student-dashboard > main > [role="alert"] button { background: var(--sd-surface); color: var(--sd-error-ink); min-height: 2.75rem; }
+
+/* The menu and modal are portalled into body; their classes keep these rules student-only. */
+.student-dashboard-profile-trigger { min-height: 2.9rem; border-color: #cfc9d8 !important; border-radius: .7rem !important; background: #fff !important; color: #241d35 !important; }
+.student-dashboard-profile-trigger:hover { background: #f4f2f8 !important; }
+.student-dashboard-profile-trigger > div:first-child, .student-dashboard-profile-menu .bg-indigo-600 { background: #59358d !important; }
+.student-dashboard-profile-trigger span, .student-dashboard-profile-menu h4 { color: #241d35 !important; }
+.student-dashboard-profile-menu { border-color: #cfc9d8 !important; background: #fff !important; color: #241d35; animation: sd-menu-in .18s ease-out both; }
+.student-dashboard-profile-menu > div { border-color: #cfc9d8 !important; }
+.student-dashboard-profile-menu :is(p, .text-slate-500, .text-slate-600) { color: #655d70 !important; }
+.student-dashboard-profile-menu .text-indigo-600, .student-dashboard-profile-menu .text-indigo-700, .student-dashboard-profile-menu .text-violet-600, .student-dashboard-profile-menu .text-violet-700 { color: #59358d !important; }
+.student-dashboard-profile-menu .bg-slate-50, .student-dashboard-profile-menu .bg-slate-100 { background: #f4f2f8 !important; }
+.student-dashboard-profile-menu .border-slate-200 { border-color: #cfc9d8 !important; }
+.student-dashboard-profile-menu button { min-height: 2.75rem; }
+.student-dashboard-profile-menu button.bg-indigo-600 { color: #fff !important; }
+.student-dashboard-profile-menu button.bg-indigo-600 svg { color: #fff !important; }
+.student-dashboard-profile-menu button:not(.bg-indigo-600):hover { background: #f4f2f8 !important; }
+.student-dashboard-profile-menu > div:last-child button { background: #fce9ed !important; border-color: #af3d54 !important; color: #8c253b !important; }
+.student-dashboard-profile-menu > div:last-child button:hover { background: #f8dce3 !important; }
+.student-dashboard-logout-modal { animation: sd-fade-in .18s ease-out both; }
+.student-dashboard-logout-modal > div { background: #fff !important; border-color: #cfc9d8 !important; border-radius: 1.15rem !important; color: #241d35; animation: sd-menu-in .2s ease-out both; }
+.student-dashboard-logout-modal h3 { color: #241d35 !important; }
+.student-dashboard-logout-modal p { color: #655d70 !important; font-size: .88rem; }
+.student-dashboard-logout-modal button { min-height: 2.75rem; font-size: .88rem; }
+.student-dashboard-logout-modal button:first-child { background: #fff !important; border-color: #cfc9d8 !important; color: #241d35 !important; }
+.student-dashboard-logout-modal button:last-child { background: #8c253b !important; color: #fff !important; }
+.student-dashboard-logout-modal button:last-child:hover { background: #732034 !important; }
+html.dark .student-dashboard-profile-trigger { background: #25202f !important; border-color: #5b5069 !important; color: #f5f1fa !important; }
+html.dark .student-dashboard-profile-trigger:hover { background: #332a3e !important; }
+html.dark .student-dashboard-profile-trigger > div:first-child, html.dark .student-dashboard-profile-menu .bg-indigo-600 { background: #684599 !important; }
+html.dark .student-dashboard-profile-trigger span, html.dark .student-dashboard-profile-menu h4 { color: #f5f1fa !important; }
+html.dark .student-dashboard-profile-menu { background: #25202f !important; border-color: #5b5069 !important; color: #f5f1fa; }
+html.dark .student-dashboard-profile-menu > div, html.dark .student-dashboard-profile-menu .border-slate-200 { border-color: #5b5069 !important; }
+html.dark .student-dashboard-profile-menu :is(p, .text-slate-500, .text-slate-600) { color: #c9bfd2 !important; }
+html.dark .student-dashboard-profile-menu .text-indigo-600, html.dark .student-dashboard-profile-menu .text-indigo-700, html.dark .student-dashboard-profile-menu .text-violet-600, html.dark .student-dashboard-profile-menu .text-violet-700 { color: #b99ae8 !important; }
+html.dark .student-dashboard-profile-menu .bg-slate-50, html.dark .student-dashboard-profile-menu .bg-slate-100 { background: #332a3e !important; }
+html.dark .student-dashboard-profile-menu button:not(.bg-indigo-600):hover { background: #332a3e !important; }
+html.dark .student-dashboard-profile-menu > div:last-child button { background: #4b2734 !important; border-color: #8c253b !important; color: #ffdbe3 !important; }
+html.dark .student-dashboard-profile-menu > div:last-child button:hover { background: #603241 !important; }
+html.dark .student-dashboard-logout-modal > div { background: #25202f !important; border-color: #5b5069 !important; color: #f5f1fa; }
+html.dark .student-dashboard-logout-modal h3 { color: #f5f1fa !important; }
+html.dark .student-dashboard-logout-modal p { color: #c9bfd2 !important; }
+html.dark .student-dashboard-logout-modal button:first-child { background: #25202f !important; border-color: #5b5069 !important; color: #f5f1fa !important; }
+html.dark .student-dashboard-logout-modal button:last-child { background: #8c253b !important; color: #fff !important; }
+@media (max-width: 767px) { .student-assessment-grid, .student-dashboard-loading { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 639px) {
+  .student-dashboard .student-portal-header { min-height: 4.1rem; padding-inline: 1rem; }
+  .student-dashboard .student-dashboard-brand { font-size: 1.15rem; }
+  .student-dashboard .student-dashboard-mark { width: 2.25rem; height: 2.25rem; }
+  .student-dashboard .student-dashboard-header-identity { margin-left: .15rem; padding-left: .7rem; }
+  .student-dashboard .student-dashboard-student-name { max-width: 24vw; font-size: .75rem; }
+  .student-dashboard .student-dashboard-header-identity p { display: none; }
+  .student-dashboard .student-dashboard-intro { margin-bottom: 1.75rem; }
+  .student-dashboard .student-assessment-section + .student-assessment-section { margin-top: 2rem; }
+  .student-dashboard-state { padding: 1.5rem 1rem; }
+  .student-dashboard-profile-trigger { min-width: 2.9rem; justify-content: center; }
+}
+@media (max-width: 380px) { .student-dashboard .student-dashboard-header-identity { display: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .student-dashboard .student-portal-header, .student-dashboard-content[data-animate-cards] .student-assessment-card, .student-dashboard-profile-menu, .student-dashboard-logout-modal, .student-dashboard-logout-modal > div, .student-dashboard-skeleton span { animation: none !important; }
+  .student-assessment-card, .student-dashboard-button { transition: none !important; }
+}
+@keyframes sd-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes sd-card-enter { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes sd-menu-in { from { opacity: 0; transform: translateY(-5px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes sd-skeleton { 50% { opacity: .52; } }
