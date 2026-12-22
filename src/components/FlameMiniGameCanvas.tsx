@@ -64,7 +64,6 @@ interface FlameMiniGameProps {
 
 export function FlameMiniGameCanvas({
   content,
-  points,
   options = [],
   answerType = 'single',
   isRanking = false,
@@ -233,9 +232,7 @@ export function FlameMiniGameCanvas({
 
     const drawGrid = () => {
       gridCtx.clearRect(0, 0, gridCanvas.width, gridCanvas.height);
-      gridCtx.strokeStyle = document.documentElement.classList.contains('light')
-        ? 'rgba(99, 102, 241, 0.04)'
-        : 'rgba(255, 255, 255, 0.03)';
+      gridCtx.strokeStyle = isDark ? 'rgba(185, 154, 232, 0.08)' : 'rgba(89, 53, 141, 0.07)';
       gridCtx.lineWidth = pixelRatio;
       const step = 40 * pixelRatio;
       for (let x = 0; x < canvas.width; x += step) {
@@ -286,7 +283,7 @@ export function FlameMiniGameCanvas({
         if (p.y < 0) p.y = canvas.height;
         if (p.y > canvas.height) p.y = 0;
 
-        ctx.fillStyle = `rgba(99, 102, 241, ${p.opacity})`;
+        ctx.fillStyle = isDark ? `rgba(185, 154, 232, ${p.opacity})` : `rgba(89, 53, 141, ${p.opacity})`;
         ctx.beginPath();
         ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
         ctx.fill();
@@ -431,7 +428,7 @@ export function FlameMiniGameCanvas({
               return (
                 <div
                   key={img.id || idx}
-                  className="flex flex-col h-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden shadow-xs hover:border-indigo-400 dark:hover:border-indigo-500/60 transition-colors"
+                  className="flex flex-col h-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden shadow-xs hover:border-indigo-400 dark:hover:border-indigo-500/60 transition-colors student-assessment-image-card"
                 >
                   <div className="flex items-center justify-between px-3.5 py-2 bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-200">
                     <span className="flex items-center gap-1.5 font-mono text-indigo-600 dark:text-indigo-400 font-bold truncate">
@@ -472,7 +469,7 @@ export function FlameMiniGameCanvas({
           </div>
         ) : isSingleHero ? (
           /* Single Main Illustration Layout */
-          <div className="max-w-2xl mx-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden shadow-xs">
+            <div className="max-w-2xl mx-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden shadow-xs student-assessment-image-card">
             {promptImages[0].label && (
               <div className="flex items-center justify-between px-4 py-2 bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-200">
                 <span className="flex items-center gap-1.5 font-mono text-indigo-600 dark:text-indigo-400 font-bold">
@@ -522,7 +519,7 @@ export function FlameMiniGameCanvas({
               return (
                 <div
                   key={img.id || idx}
-                  className="flex flex-col h-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden shadow-xs hover:border-indigo-400 dark:hover:border-indigo-500/60 transition-colors"
+                  className="flex flex-col h-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden shadow-xs hover:border-indigo-400 dark:hover:border-indigo-500/60 transition-colors student-assessment-image-card"
                 >
                   <div className="flex items-center justify-between px-3.5 py-2 bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-200">
                     <span className="flex items-center gap-1.5 font-mono text-indigo-600 dark:text-indigo-400 font-bold truncate">
@@ -567,7 +564,7 @@ export function FlameMiniGameCanvas({
   };
 
   return (
-    <div className="relative w-full rounded-2xl overflow-hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm p-5 sm:p-7 text-slate-900 dark:text-white">
+    <div className="relative w-full rounded-2xl overflow-hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm p-5 sm:p-7 text-slate-900 dark:text-white student-assessment-question">
       {/* Background Animated Canvas (Subtle focus field) */}
       <canvas
         ref={canvasRef}
@@ -577,23 +574,20 @@ export function FlameMiniGameCanvas({
       />
 
       {/* Header bar inside puzzle arena */}
-      <div className="relative z-10 flex items-center justify-between border-b border-slate-100 dark:border-slate-800/80 pb-3 mb-5">
+      <div className="relative z-10 flex items-center justify-between border-b border-slate-100 dark:border-slate-800/80 pb-3 mb-5 student-assessment-question-meta">
         <div className="flex items-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
-          <span className="font-semibold text-indigo-600 dark:text-indigo-400">Assessment Challenge</span>
+          <span className="font-semibold text-indigo-600 dark:text-indigo-400">Question</span>
           <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
           <span>
             {isRankingMode
               ? 'Ranking Challenge (Order by Priority)'
+              : options.length === 0
+              ? 'Written Answer'
               : answerType === 'multiple'
               ? 'Multiple Selection'
               : 'Single Choice'}
           </span>
         </div>
-        {points != null && points > 0 ? (
-          <span className="text-xs font-mono font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums">
-            {points} Points
-          </span>
-        ) : null}
       </div>
 
       {/* Main Interactive Gameplay Area */}
@@ -602,7 +596,7 @@ export function FlameMiniGameCanvas({
           /* Ranking / Priority Ordering Question */
           <div className="space-y-5">
             <div className="text-center py-1">
-              <h3 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white mb-2 leading-relaxed text-balance">
+              <h3 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white mb-2 leading-relaxed text-balance student-assessment-question-title">
                 {content}
               </h3>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1.5">
@@ -632,7 +626,7 @@ export function FlameMiniGameCanvas({
                     onDragStart={(e) => handleDragStart(e, idx)}
                     onDragOver={handleDragOver}
                     onDrop={(e) => handleDrop(e, idx)}
-                    className={`flex flex-wrap sm:flex-nowrap items-center gap-2.5 sm:gap-3.5 p-3 sm:p-3.5 rounded-xl border transition-colors min-w-0 ${
+                    className={`flex flex-wrap sm:flex-nowrap items-center gap-2.5 sm:gap-3.5 p-3 sm:p-3.5 rounded-xl border transition-colors min-w-0 student-assessment-rank-item ${
                       isDragged
                         ? 'opacity-40 border-dashed border-indigo-400 bg-indigo-50/50 dark:bg-indigo-950/30'
                         : 'bg-white dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 hover:border-indigo-300 dark:hover:border-indigo-600/60 shadow-2xs'
@@ -648,7 +642,7 @@ export function FlameMiniGameCanvas({
 
                     {/* Rank Badge */}
                     <div
-                      className={`px-2.5 py-1 rounded-md text-xs font-bold font-mono shrink-0 flex items-center justify-center border ${
+                      className={`px-2.5 py-1 rounded-md text-xs font-bold font-mono shrink-0 flex items-center justify-center border student-assessment-rank-badge ${
                         rankNum === 1
                           ? 'bg-amber-500 text-white border-amber-600 shadow-2xs'
                           : rankNum === 2
@@ -674,7 +668,7 @@ export function FlameMiniGameCanvas({
                         disabled={disabled || isFirst}
                         aria-label={`Move ${item.text} up from rank ${rankNum}`}
                         title="Move up"
-                        className="min-w-11 min-h-11 p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 disabled:opacity-30 disabled:cursor-not-allowed focus-visible:ring-2 focus-visible:ring-indigo-500 transition-colors cursor-pointer"
+                        className="min-w-11 min-h-11 p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 disabled:opacity-30 disabled:cursor-not-allowed focus-visible:ring-2 focus-visible:ring-indigo-500 transition-colors cursor-pointer student-assessment-rank-control"
                       >
                         <ArrowUp className="w-3.5 h-3.5" />
                       </button>
@@ -684,7 +678,7 @@ export function FlameMiniGameCanvas({
                         disabled={disabled || isLast}
                         aria-label={`Move ${item.text} down from rank ${rankNum}`}
                         title="Move down"
-                        className="min-w-11 min-h-11 p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 disabled:opacity-30 disabled:cursor-not-allowed focus-visible:ring-2 focus-visible:ring-indigo-500 transition-colors cursor-pointer"
+                        className="min-w-11 min-h-11 p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 disabled:opacity-30 disabled:cursor-not-allowed focus-visible:ring-2 focus-visible:ring-indigo-500 transition-colors cursor-pointer student-assessment-rank-control"
                       >
                         <ArrowDown className="w-3.5 h-3.5" />
                       </button>
@@ -698,7 +692,7 @@ export function FlameMiniGameCanvas({
           /* Multiple Choice, Pictorial Questions, or Text Answer */
           <div className="space-y-6">
             <div className="text-center py-1">
-              <h3 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white mb-2 leading-relaxed text-balance">
+              <h3 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white mb-2 leading-relaxed text-balance student-assessment-question-title">
                 {content}
               </h3>
             </div>
@@ -746,7 +740,7 @@ export function FlameMiniGameCanvas({
                           aria-checked={isSelected}
                           onClick={() => (isMultiple ? handleMultipleOptionToggle(opt) : handleOptionClick(opt))}
                           disabled={disabled}
-                          className={`relative w-full h-full flex flex-col items-start gap-2.5 p-3.5 sm:p-4 rounded-xl border text-left font-medium transition-all cursor-pointer shadow-xs min-w-0 focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                          className={`relative w-full h-full flex flex-col items-start gap-2.5 p-3.5 sm:p-4 rounded-xl border text-left font-medium transition-all cursor-pointer shadow-xs min-w-0 focus-visible:ring-2 focus-visible:ring-indigo-500 student-assessment-option ${
                           isSelected
                             ? 'bg-indigo-600 dark:bg-indigo-600 border-indigo-600 text-white selected-answer-option ring-2 ring-indigo-500/20'
                             : 'bg-white hover:bg-slate-50 dark:bg-slate-800/80 dark:hover:bg-slate-800 border-slate-200 dark:border-slate-700 hover:border-indigo-400 text-slate-900 dark:text-slate-100 unselected-answer-option'
@@ -788,7 +782,7 @@ export function FlameMiniGameCanvas({
                             {optLetter}
                           </span>
                           <span
-                            className={`text-sm sm:text-base flex-1 min-w-0 break-words ${
+                            className={`text-sm sm:text-base flex-1 min-w-0 break-words student-assessment-option-label ${
                               isSelected
                                 ? 'font-bold text-white'
                                 : 'font-medium text-slate-900 dark:text-slate-100'
@@ -825,7 +819,7 @@ export function FlameMiniGameCanvas({
                   value={typeof selectedAnswer === 'string' || typeof selectedAnswer === 'number' ? selectedAnswer : ''}
                   onChange={(e) => onAnswerSubmit(e.target.value)}
                   disabled={disabled}
-                  className="w-full px-4 py-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 shadow-xs"
+                  className="w-full px-4 py-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 shadow-xs student-assessment-text-input"
                 />
               </div>
             ) : null}
@@ -840,11 +834,11 @@ export function FlameMiniGameCanvas({
             aria-modal="true"
             aria-label={`Image preview: ${activeZoomImage.label || 'Illustration'}`}
             tabIndex={-1}
-            className="fixed inset-0 z-50 bg-black/85 backdrop-blur-xs flex items-center justify-center p-4"
+            className="fixed inset-0 z-50 bg-black/85 backdrop-blur-xs flex items-center justify-center p-4 student-assessment-zoom-dialog"
             onClick={() => setActiveZoomImage(null)}
           >
             <div
-              className="relative max-w-4xl max-h-[90vh] bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-6 shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col items-center gap-3 overflow-hidden"
+              className="relative max-w-4xl max-h-[90vh] bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-6 shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col items-center gap-3 overflow-hidden student-assessment-zoom-panel"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-center justify-between w-full border-b border-slate-100 dark:border-slate-800 pb-3">

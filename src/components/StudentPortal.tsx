@@ -932,11 +932,11 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
   }, [assessmentList]);
 
   return (
-    <div className={`min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col student-portal ${isDashboard ? 'student-dashboard' : ''}`}>
+    <div className={`min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col student-portal ${isDashboard ? 'student-dashboard' : 'student-assessment'}`}>
       {/* Top Navbar */}
       <header className="sticky top-0 z-40 h-14 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 sm:px-6 flex items-center justify-between shrink-0 student-portal-header">
         <div className="flex items-center gap-2.5">
-          {isDashboard ? <div className="student-dashboard-brand"><span className="student-dashboard-mark"><PuzzleMark /></span><span>Puzzles</span></div> : <div className="w-8 h-8 rounded-lg bg-indigo-600 flex items-center justify-center text-white shadow-xs font-bold text-xs shrink-0">P</div>}
+          {isDashboard ? <div className="student-dashboard-brand"><span className="student-dashboard-mark"><PuzzleMark /></span><span>Puzzles</span></div> : <div className="student-assessment-brand"><span className="student-assessment-mark"><PuzzleMark /></span><span>Puzzles</span></div>}
           <div className={`min-w-0 ${isDashboard ? 'student-dashboard-header-identity' : ''}`}>
             {isDashboard ? <span className="student-dashboard-student-name">{displayStudentName}</span> : <h1 className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white truncate max-w-[140px] sm:max-w-xs">{displayStudentName}</h1>}
             <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate max-w-[140px] sm:max-w-xs">
@@ -967,12 +967,12 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
       </header>
 
       {/* Main Body */}
-      <main className="flex-1 p-4 sm:p-6 md:p-8 max-w-5xl mx-auto w-full">
+      <main className="flex-1 p-4 sm:p-6 md:p-8 max-w-5xl mx-auto w-full student-portal-main">
         {errorMsg && (
           <div
             role="alert"
             aria-live="assertive"
-            className="mb-6 p-4 rounded-xl bg-rose-50 dark:bg-rose-950/80 border border-rose-200 dark:border-rose-500/50 text-rose-700 dark:text-rose-300 text-sm flex items-center justify-between gap-2"
+            className="mb-6 p-4 rounded-xl bg-rose-50 dark:bg-rose-950/80 border border-rose-200 dark:border-rose-500/50 text-rose-700 dark:text-rose-300 text-sm flex items-center justify-between gap-2 student-assessment-notice student-assessment-error"
           >
             <div className="flex items-center gap-2">
               <AlertOctagon className="w-5 h-5 shrink-0" />
@@ -993,7 +993,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
           <div
             role="status"
             aria-live="polite"
-            className="mb-8 p-6 sm:p-8 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center shadow-xs space-y-4"
+            className="mb-8 p-6 sm:p-8 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center shadow-xs space-y-4 student-assessment-result"
           >
             <div className="w-12 h-12 mx-auto rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/60 flex items-center justify-center shadow-xs">
               <Trophy className="w-6 h-6" />
@@ -1020,7 +1020,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
 
             <button
               onClick={() => setTestResult(null)}
-              className="mt-4 px-5 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 font-semibold text-xs text-white shadow-xs transition-all cursor-pointer"
+              className="mt-4 px-5 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 font-semibold text-xs text-white shadow-xs transition-all cursor-pointer student-assessment-primary"
             >
               Back to Assessments
             </button>
@@ -1029,13 +1029,13 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
 
         {/* 2. ACTIVE TEST ENGINE (FLAME CANVAS + TIMER) */}
         {activeTest && currentQ && (
-          <div className="space-y-6">
-            {deadlineReached && <p role="status" className="text-sm font-semibold text-amber-700">Assessment ended. Waiting for automatic submission confirmation…</p>}
+          <div className="space-y-6 student-assessment-flow">
+            {deadlineReached && <p role="status" className="text-sm font-semibold text-amber-700 student-assessment-notice student-assessment-warning">Assessment ended. Waiting for automatic submission confirmation…</p>}
             {submissionPhase === 'checking' && (
               <div
                 role="status"
                 aria-live="polite"
-                className="p-4 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800/60 text-indigo-800 dark:text-indigo-200 text-sm font-medium flex items-center gap-2.5"
+                className="p-4 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800/60 text-indigo-800 dark:text-indigo-200 text-sm font-medium flex items-center gap-2.5 student-assessment-notice student-assessment-info"
               >
                 <Clock className="w-4 h-4 shrink-0 animate-spin" />
                 <span>{submissionNotice || 'Checking your submission status...'}</span>
@@ -1045,13 +1045,13 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
               <div
                 role="alert"
                 aria-live="assertive"
-                className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800/60 text-amber-900 dark:text-amber-200 text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800/60 text-amber-900 dark:text-amber-200 text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 student-assessment-notice student-assessment-warning"
               >
                 <span>{submissionNotice}</span>
                 <button
                   type="button"
                   onClick={() => void handleRetrySubmissionStatus()}
-                  className="px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold shrink-0 cursor-pointer transition-colors"
+                  className="px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold shrink-0 cursor-pointer transition-colors student-assessment-secondary"
                 >
                   Check Submission Status
                 </button>
@@ -1061,31 +1061,32 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
               <div
                 role="status"
                 aria-live="polite"
-                className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800/60 text-amber-900 dark:text-amber-200 text-sm"
+                className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800/60 text-amber-900 dark:text-amber-200 text-sm student-assessment-notice student-assessment-warning"
               >
                 {submissionNotice}
               </div>
             )}
             {/* Top Game Bar */}
-            <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 rounded-xl">
+            <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 rounded-xl student-assessment-toolbar">
               <div className="min-w-0 flex-1">
                 <span className="text-[11px] font-mono text-indigo-600 dark:text-indigo-400 font-medium block truncate">
                   {activeTest.publishName}
                 </span>
-                <h3 className="font-bold text-sm sm:text-base text-slate-900 dark:text-white truncate">
+                <h2 className="font-bold text-sm sm:text-base text-slate-900 dark:text-white student-assessment-position">
                   Question {currentQuestionIndex + 1} of {activeTest.totalQuestions}
-                </h3>
+                </h2>
               </div>
 
               {/* Per-Question Countdown Timer - Only shown when configured */}
               <div className="flex items-center justify-between sm:justify-end gap-2 sm:gap-3 w-full sm:w-auto shrink-0">
                 {currentQ.timeAllowedSeconds != null && currentQ.timeAllowedSeconds > 0 && (
                   <div
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-mono text-xs sm:text-sm font-semibold tabular-nums transition-colors ${
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-mono text-xs sm:text-sm font-semibold tabular-nums transition-colors student-assessment-timer ${
                       timeRemaining <= 5
                         ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-400 border border-rose-200 dark:border-rose-800'
                         : 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700'
                     }`}
+                    data-urgent={timeRemaining <= 5 || undefined}
                   >
                     <Clock className="w-3.5 h-3.5 shrink-0" />
                     <span>{timeRemaining}s</span>
@@ -1097,7 +1098,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                   type="button"
                   onClick={handleAbandonTest}
                   disabled={isSubmitting || submissionPhase !== 'idle' || exitPending}
-                  className="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/60 dark:hover:bg-rose-900/80 disabled:opacity-50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60 text-xs font-semibold transition-colors cursor-pointer shrink-0"
+                  className="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/60 dark:hover:bg-rose-900/80 disabled:opacity-50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60 text-xs font-semibold transition-colors cursor-pointer shrink-0 student-assessment-exit"
                   title="Abandon attempt"
                 >
                   Exit Test
@@ -1107,11 +1108,12 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
 
             <div
               role="progressbar"
-              aria-label="Assessment progress"
+              aria-label="Current question position"
               aria-valuemin={0}
               aria-valuemax={activeTest.totalQuestions}
               aria-valuenow={currentQuestionIndex + 1}
-              className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden"
+              aria-valuetext={`Question ${currentQuestionIndex + 1} of ${activeTest.totalQuestions}`}
+              className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden student-assessment-progress"
             >
               <div
                 className="h-full bg-indigo-600 dark:bg-indigo-400 transition-[width] duration-200"
@@ -1142,7 +1144,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
 
             {/* Written Explanation (Optional) - Shown only when enabled */}
             {Boolean(currentQ.enableWrittenExplanation) && (
-              <div className="space-y-1.5 pt-2">
+              <div className="space-y-1.5 pt-2 student-assessment-written-explanation">
                 <label htmlFor="student-explanation" className="block text-sm font-semibold text-slate-700 dark:text-slate-300">
                   Your Explanation (Optional)
                 </label>
@@ -1157,13 +1159,13 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                   }}
                   disabled={deadlineReached || isSavingAnswer || answerSaveFailed || isSubmitting || submissionPhase !== 'idle'}
                   placeholder="Write your reason here..."
-                  className="w-full px-3.5 py-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 transition-all resize-y min-h-[80px] shadow-xs"
+                  className="w-full px-3.5 py-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 transition-all resize-y min-h-[80px] shadow-xs student-assessment-textarea"
                 />
               </div>
             )}
 
             {/* Next / Submit Question Button */}
-            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pt-4">
+            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pt-4 student-assessment-actions">
               <span className="text-xs text-slate-600 dark:text-slate-400">
                 * Your answer will be saved when you move forward.
               </span>
@@ -1172,7 +1174,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                 type="button"
                 onClick={() => recordAndAdvance(currentSelectedAnswerRef.current)}
                 disabled={deadlineReached || isSubmitting || isSavingAnswer || submissionPhase === 'checking' || submissionPhase === 'unconfirmed'}
-                className="w-full sm:w-auto px-5 py-2.5 rounded-lg font-semibold bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 disabled:opacity-50 text-white shadow-xs flex items-center justify-center gap-2 text-xs sm:text-sm transition-all cursor-pointer next-question-btn shrink-0"
+                className="w-full sm:w-auto px-5 py-2.5 rounded-lg font-semibold bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 disabled:opacity-50 text-white shadow-xs flex items-center justify-center gap-2 text-xs sm:text-sm transition-all cursor-pointer next-question-btn shrink-0 student-assessment-primary"
               >
                 <span className="next-question-btn-text text-white">
                   {isSubmitting
@@ -1204,7 +1206,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
 
         {/* In-app Exit / Abandon Confirmation Modal */}
         {showExitConfirmModal && activeTest && (
-          <div ref={exitDialogRef} role="dialog" aria-modal="true" aria-labelledby="exit-test-title" aria-describedby="exit-test-description" tabIndex={-1} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 dark:bg-black/80 backdrop-blur-xs p-4">
+          <div ref={exitDialogRef} role="dialog" aria-modal="true" aria-labelledby="exit-test-title" aria-describedby="exit-test-description" tabIndex={-1} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 dark:bg-black/80 backdrop-blur-xs p-4 student-assessment-exit-dialog">
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 max-w-md w-full shadow-xl space-y-4">
               <div className="w-11 h-11 rounded-xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 flex items-center justify-center mx-auto border border-rose-200 dark:border-rose-800/60 shadow-2xs">
                 <AlertOctagon className="w-5 h-5" />
@@ -1216,13 +1218,13 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                 </p>
               </div>
               {exitError && <p role="alert" className="text-xs text-rose-700 dark:text-rose-300">{exitError}</p>}
-              <div className="flex items-center gap-2.5 pt-2">
+              <div className="flex items-center gap-2.5 pt-2 student-assessment-exit-actions">
                 <button
                   ref={exitCancelRef}
                   type="button"
                   onClick={() => setShowExitConfirmModal(false)}
                   disabled={exitPending}
-                  className="flex-1 min-h-11 py-2 px-3 rounded-lg bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 font-medium text-xs focus-visible:ring-2 focus-visible:ring-indigo-500 transition-colors cursor-pointer shadow-xs"
+                  className="flex-1 min-h-11 py-2 px-3 rounded-lg bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 font-medium text-xs focus-visible:ring-2 focus-visible:ring-indigo-500 transition-colors cursor-pointer shadow-xs student-assessment-exit-cancel"
                 >
                   Continue Test
                 </button>
@@ -1230,7 +1232,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                   type="button"
                   onClick={executeAbandonTest}
                   disabled={exitPending}
-                  className="flex-1 min-h-11 py-2 px-3 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold text-xs focus-visible:ring-2 focus-visible:ring-rose-500 transition-colors shadow-xs cursor-pointer"
+                  className="flex-1 min-h-11 py-2 px-3 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold text-xs focus-visible:ring-2 focus-visible:ring-rose-500 transition-colors shadow-xs cursor-pointer student-assessment-exit-confirm"
                 >
                   {exitPending ? 'Checking exit…' : 'Yes, Exit Test'}
                 </button>

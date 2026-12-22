@@ -15,6 +15,7 @@ import {
 
 const source = readFileSync(new URL('./StudentPortal.tsx', import.meta.url), 'utf8');
 const flameSource = readFileSync(new URL('./FlameMiniGameCanvas.tsx', import.meta.url), 'utf8');
+const assessmentStyles = readFileSync(new URL('./StudentDashboard.css', import.meta.url), 'utf8');
 function declaration(name: string): string {
   const found = source.match(new RegExp(`  const ${name} = [\\s\\S]*?\\n  };`));
   assert.ok(found, `${name} exists`);
@@ -755,4 +756,53 @@ test('SA-08 decorative canvas caches its grid and runs one visible animation loo
   assert.equal(reduced.arcs, 0);
   assert.equal(reduced.gridCopies, 1);
   reduced.cleanup();
+});
+
+test('SA-06 keeps active answer states and hides point values in the redesigned question card', () => {
+  const single = renderToStaticMarkup(createElement(FlameMiniGameCanvas, {
+    content: 'Read this question', points: 10, options: ['A long first answer', 'Second answer'],
+    selectedAnswer: 'A long first answer', onAnswerSubmit: () => {}, disabled: false,
+  }));
+  assert.match(single, /student-assessment-question/);
+  assert.match(single, /Read this question/);
+  assert.match(single, /role="radiogroup"/);
+  assert.match(single, /aria-checked="true"[^>]*class="[^"]*student-assessment-option[^"]*selected-answer-option/);
+  assert.doesNotMatch(single, /10 Points|10 points/);
+  const multiple = renderToStaticMarkup(createElement(FlameMiniGameCanvas, {
+    content: 'Select both', options: ['First', 'Second'], answerType: 'multiple',
+    selectedAnswer: ['First', 'Second'], onAnswerSubmit: () => {}, disabled: true,
+  }));
+  assert.match(multiple, /role="group" aria-label="Answer choices - multiple selection"/);
+  assert.equal((multiple.match(/aria-checked="true"/g) || []).length, 2);
+  assert.equal((multiple.match(/disabled=""/g) || []).length, 2);
+  assert.match(source, /<PuzzleMark \/>/);
+  assert.match(source, /aria-label="Current question position"/);
+  assert.match(source, /aria-valuetext=\{`Question /);
+});
+
+test('UI-01 keeps option text on its selection surface while preserving image backgrounds', () => {
+  assert.doesNotMatch(assessmentStyles, /\.student-assessment-option\s*>\s*div:first-child/);
+  assert.match(assessmentStyles, /\.student-assessment-option\.selected-answer-option\s*\{[^}]*background:\s*var\(--sd-accent\)/);
+  assert.match(assessmentStyles, /\.student-assessment-option\.selected-answer-option \.student-assessment-option-label\s*\{[^}]*color:\s*var\(--sd-button-ink\)/);
+  assert.match(assessmentStyles, /\.student-assessment-option:not\(\.selected-answer-option\) \.student-assessment-option-label\s*\{[^}]*color:\s*var\(--sd-ink\)/);
+  assert.match(assessmentStyles, /\.student-assessment \.student-assessment-option\.selected-answer-option :is\(span, div\)\[aria-hidden="true"\]\s*\{[^}]*background:\s*var\(--sd-surface\)/);
+  assert.match(flameSource, /\{optImg && \(\s*<div className="w-full h-32 rounded-lg bg-slate-100 dark:bg-slate-900\/60/);
+  assert.match(assessmentStyles, /\.student-assessment \.student-assessment-rank-item\s*\{[^}]*background:\s*var\(--sd-surface\)/);
+});
+
+test('UI-02 and UI-03 keep exit sizing separate from zoom and use a contrasting destructive color', () => {
+  assert.match(assessmentStyles, /\.student-assessment \.student-assessment-zoom-panel\s*\{ max-width: min\(100%, 56rem\)/);
+  assert.match(assessmentStyles, /\.student-assessment \.student-assessment-exit-dialog > div\s*\{ width: min\(100%, 27rem\); max-width: 27rem; box-sizing: border-box/);
+  assert.match(assessmentStyles, /\.student-assessment \.student-assessment-exit-dialog\s*\{ overflow-y: auto/);
+  assert.match(assessmentStyles, /\.student-assessment \.student-assessment-exit-actions\s*\{ flex-direction: column/);
+  const buttonColor = assessmentStyles.match(/\.student-assessment \.student-assessment-exit-confirm\s*\{ background: #(\w{6}); color: #fff/);
+  assert.ok(buttonColor);
+  const channels = buttonColor[1].match(/\w\w/g)!.map((channel) => parseInt(channel, 16) / 255);
+  const linear = channels.map((value) => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+  const luminance = linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722;
+  assert.ok(1.05 / (luminance + 0.05) >= 4.5, 'enabled destructive text must meet AA contrast');
+  assert.match(assessmentStyles, /\.student-assessment \.student-assessment-exit-confirm:hover:not\(:disabled\)/);
+  assert.match(assessmentStyles, /\.student-assessment \.student-assessment-exit-confirm:active:not\(:disabled\)/);
+  assert.match(source, /ref=\{exitCancelRef\}[\s\S]*?student-assessment-exit-cancel/);
+  assert.match(source, /student-assessment-exit-confirm/);
 });
