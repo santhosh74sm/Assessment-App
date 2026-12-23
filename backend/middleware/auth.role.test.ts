@@ -9,8 +9,10 @@ import bcrypt from 'bcryptjs';
 import { AuthSessionModel, SchoolModel, UserModel } from '../../database/models.ts';
 import { authenticate, generateAccessToken, generateRefreshToken, getJwtSecret } from './auth.ts';
 import { createAuthenticationRouter } from '../routes/auth.ts';
+import { sharedStore } from '../services/sharedStore.ts';
 import { createSchoolsStudentsRouter } from '../routes/schoolsStudents.ts';
-import { generateSecureTemporaryPassword } from '../routes/support.ts';
+import { apiIngressRateLimiter, generateSecureTemporaryPassword, loginRateLimiter } from '../routes/support.ts';
+import { createRateLimiter } from './rateLimiter.ts';
 import { PASSWORD_MAX_BYTES_ERROR, PASSWORD_MIN_LENGTH_ERROR, validatePassword } from '../../shared/passwordPolicy.ts';
 
 async function withServer<T>(app: express.Express, run: (url: string) => Promise<T>): Promise<T> {
@@ -26,6 +28,246 @@ function replace(target: any, key: string, value: any, restores: Array<() => voi
   target[key] = value;
   restores.push(() => { target[key] = prior; });
 }
+
+test('login failure buckets follow canonical accounts, not a shared IP or identifier spelling', async () => {
+  const restores: Array<() => void> = [];
+  const student = { _id: new mongoose.Types.ObjectId(), username: 'Student-1', uniqueStudentId: 'S-1', role: 'student', passwordHash: await bcrypt.hash('correct', 4), tokenVersion: 0, mustChangePassword: false };
+  const admin = { ...student, _id: new mongoose.Types.ObjectId(), username: 'admin', uniqueStudentId: undefined, role: 'super_admin' };
+  let now = Date.now();
+  replace(Date, 'now', () => now, restores);
+  replace(mongoose.connection, 'readyState', 1, restores);
+  replace(UserModel, 'findOne', async (query: any) => {
+    const value = query.$or[0].username.$regex.source.slice(1, -1).toLowerCase();
+    return ['student-1', 's-1'].includes(value) ? student : value === 'admin' ? admin : null;
+  }, restores);
+  replace(AuthSessionModel, 'create', async () => ({ _id: 'session' }), restores);
+  const app = express();
+  app.use(express.json());
+  app.use(createAuthenticationRouter({ parseJson1MiB: (_req, _res, next) => next(), loginRateLimiter: (_req, _res, next) => next(), refreshRateLimiter: (_req, _res, next) => next(), forgotPasswordRateLimiter: (_req, _res, next) => next(), escapeRegExp: (value) => value }));
+  try {
+    await withServer(app, async (url) => {
+      const login = (username: string, password: string) => fetch(`${url}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.7' }, body: JSON.stringify({ username, password }) });
+      for (const name of [' student-1 ', 'STUDENT-1', 's-1', 'S-1', 'Student-1']) assert.equal((await login(name, 'wrong')).status, 401);
+      const blocked = await login('S-1', 'wrong');
+      assert.equal(blocked.status, 429);
+      assert.equal(Number(blocked.headers.get('retry-after')), 900);
+      assert.equal(((await blocked.json()) as any).retryAfterSeconds, 900);
+      assert.equal((await login('admin', 'correct')).status, 200);
+      assert.equal((await login('nobody', 'wrong')).status, 401);
+      now += 900_001;
+      assert.equal((await login('Student-1', 'wrong')).status, 401);
+    });
+  } finally { for (const restore of restores.reverse()) restore(); }
+});
+
+test('school-size shared IP passes login network guards; excess traffic is rejected', async () => {
+  const restores: Array<() => void> = [];
+  const counts = new Map<string, number>();
+  replace(sharedStore, 'checkRateLimit', async (key: string, max: number, windowMs: number) => {
+    assert.ok(windowMs === 60_000 || windowMs === 900_000);
+    const count = (counts.get(key) ?? 0) + 1;
+    counts.set(key, count);
+    return { allowed: count <= max, count, retryAfterSeconds: Math.ceil(windowMs / 1000) };
+  }, restores);
+  const request = () => new Promise<{ allowed: boolean; status?: number; retry?: string }>((resolve, reject) => {
+    const headers = new Map<string, string>();
+    const res: any = {
+      setHeader(name: string, value: string) { headers.set(name, value); },
+      status(code: number) { this.statusCode = code; return this; },
+      json() { resolve({ allowed: false, status: this.statusCode, retry: headers.get('Retry-After') }); return this; },
+    };
+    void loginRateLimiter({ ip: '192.0.2.1', socket: { remoteAddress: '192.0.2.1' } } as any, res, (err: unknown) => err ? reject(err) : resolve({ allowed: true }));
+  });
+  try {
+    for (let i = 0; i < 300; i++) assert.equal((await request()).allowed, true);
+    for (let i = 300; i < 1200; i++) assert.equal((await request()).allowed, true);
+    assert.deepEqual(await request(), { allowed: false, status: 429, retry: '60' });
+    assert.equal(counts.get('login_sustained:192.0.2.1'), 1200);
+  } finally { for (const restore of restores.reverse()) restore(); }
+});
+
+test('general API ingress admits school initial load and rejects request 3001 with retry metadata', async () => {
+  const restores: Array<() => void> = [];
+  let count = 0;
+  replace(sharedStore, 'checkRateLimit', async (key: string, max: number, windowMs: number) => {
+    assert.equal(key, 'api_ingress:192.0.2.1');
+    assert.equal(max, 3000);
+    assert.equal(windowMs, 60_000);
+    return { allowed: ++count <= max, count, retryAfterSeconds: 42 };
+  }, restores);
+  const request = () => new Promise<{ allowed: boolean; status?: number; retry?: string; seconds?: number }>((resolve, reject) => {
+    const headers = new Map<string, string>();
+    const res: any = {
+      setHeader(name: string, value: string) { headers.set(name, value); },
+      status(code: number) { this.statusCode = code; return this; },
+      json(body: any) { resolve({ allowed: false, status: this.statusCode, retry: headers.get('Retry-After'), seconds: body.retryAfterSeconds }); return this; },
+    };
+    void apiIngressRateLimiter({ ip: '192.0.2.1', socket: { remoteAddress: '192.0.2.1' } } as any, res, (err: unknown) => err ? reject(err) : resolve({ allowed: true }));
+  });
+  try {
+    for (let i = 0; i < 3000; i++) assert.equal((await request()).allowed, true);
+    assert.deepEqual(await request(), { allowed: false, status: 429, retry: '42', seconds: 42 });
+  } finally { for (const restore of restores.reverse()) restore(); }
+});
+
+test('atomic memory login reservations bound parallel guesses and finalize once', async () => {
+  const account = `parallel-${new mongoose.Types.ObjectId()}`;
+  const pair = `${account}:ip`;
+  const admissions = await Promise.all(Array.from({ length: 8 }, (_, i) => sharedStore.reserveLoginAttempt(account, pair, `parallel-${i}`)));
+  assert.equal(admissions.filter((entry) => entry.allowed).length, 6);
+  assert.equal(admissions.filter((entry) => !entry.allowed).length, 2);
+  const admitted = admissions.filter((entry): entry is Extract<typeof entry, { allowed: true }> => entry.allowed);
+  const results = await Promise.all(admitted.map((entry) => sharedStore.finalizeLoginAttempt(entry.reservation, 'failure')));
+  assert.deepEqual(results.map((entry) => entry.pairCount).sort((a, b) => a - b), [1, 2, 3, 4, 5, 6]);
+  assert.equal((await sharedStore.finalizeLoginAttempt(admitted[0].reservation, 'failure')).finalized, false);
+  assert.equal((await sharedStore.reserveLoginAttempt(account, pair, 'extra')).allowed, false);
+  const other = await sharedStore.reserveLoginAttempt(`${account}:other`, `${pair}:other`, 'other');
+  assert.equal(other.allowed, true);
+  if (other.allowed) {
+    assert.equal((await sharedStore.finalizeLoginAttempt(other.reservation, 'release')).finalized, true);
+    assert.equal((await sharedStore.finalizeLoginAttempt(other.reservation, 'release')).finalized, false);
+  }
+});
+
+test('distributed-risk memory policy grants one restricted trial per thirty-second slot', async () => {
+  const account = `risk-${new mongoose.Types.ObjectId()}`;
+  for (let i = 0; i < 30; i++) {
+    const admission = await sharedStore.reserveLoginAttempt(account, `${account}:ip:${i}`, `risk-${i}`);
+    assert.equal(admission.allowed, true);
+    if (admission.allowed) assert.equal((await sharedStore.finalizeLoginAttempt(admission.reservation, 'failure')).finalized, true);
+  }
+  const trials = await Promise.all(Array.from({ length: 4 }, (_, i) => sharedStore.reserveLoginAttempt(account, `${account}:new:${i}`, `trial-${i}`)));
+  assert.equal(trials.filter((entry) => entry.allowed).length, 1);
+  assert.equal(trials.filter((entry) => !entry.allowed).length, 3);
+  const permitted = trials.find((entry): entry is Extract<typeof entry, { allowed: true }> => entry.allowed);
+  if (permitted) assert.equal((await sharedStore.finalizeLoginAttempt(permitted.reservation, 'release')).finalized, true);
+});
+
+test('production login admission fails closed without Redis while general limiter remains available', async () => {
+  const prior = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'production';
+  try {
+    await assert.rejects(sharedStore.reserveLoginAttempt('production-test', 'production-test:ip', 'production-test'), /LOGIN_SECURITY_STORE_UNAVAILABLE/);
+    const general = await sharedStore.checkRateLimit(`general-test:${new mongoose.Types.ObjectId()}`, 1, 1000);
+    assert.equal(general.allowed, true);
+  } finally {
+    if (prior === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = prior;
+  }
+});
+
+test('expired and duplicate reservations cannot complete authentication accounting', async () => {
+  const restores: Array<() => void> = [];
+  let now = Date.now();
+  replace(Date, 'now', () => now, restores);
+  const account = `expiry-${new mongoose.Types.ObjectId()}`;
+  try {
+    const old = await sharedStore.reserveLoginAttempt(account, `${account}:ip`, 'abandoned');
+    assert.equal(old.allowed, true);
+    now += 120_001;
+    if (old.allowed) assert.equal((await sharedStore.finalizeLoginAttempt(old.reservation, 'release')).finalized, false);
+    const fresh = await sharedStore.reserveLoginAttempt(account, `${account}:ip`, 'fresh');
+    assert.equal(fresh.allowed, true);
+    if (fresh.allowed) {
+      assert.equal((await sharedStore.finalizeLoginAttempt(fresh.reservation, 'failure')).pairCount, 1);
+      assert.equal((await sharedStore.finalizeLoginAttempt(fresh.reservation, 'failure')).finalized, false);
+    }
+  } finally { for (const restore of restores.reverse()) restore(); }
+});
+
+test('production login never creates a session when Redis security admission is unavailable', async () => {
+  const restores: Array<() => void> = [];
+  const prior = process.env.NODE_ENV;
+  let sessions = 0;
+  replace(mongoose.connection, 'readyState', 1, restores);
+  replace(UserModel, 'findOne', async () => ({ _id: new mongoose.Types.ObjectId(), username: 'ready', role: 'student', passwordHash: await bcrypt.hash('correct', 4) }), restores);
+  replace(AuthSessionModel, 'create', async () => { sessions++; return {}; }, restores);
+  const app = express();
+  app.use(express.json());
+  app.use(createAuthenticationRouter({ parseJson1MiB: (_req, _res, next) => next(), loginRateLimiter: (_req, _res, next) => next(), refreshRateLimiter: (_req, _res, next) => next(), forgotPasswordRateLimiter: (_req, _res, next) => next(), escapeRegExp: (value) => value }));
+  process.env.NODE_ENV = 'production';
+  try {
+    await withServer(app, async (url) => {
+      const response = await fetch(`${url}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: 'ready', password: 'correct' }) });
+      assert.equal(response.status, 503);
+      assert.equal(response.headers.get('set-cookie'), null);
+      assert.equal(sessions, 0);
+    });
+  } finally {
+    if (prior === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = prior;
+    for (const restore of restores.reverse()) restore();
+  }
+});
+
+test('mocked Redis login reservation stays on Redis and fails closed on uncertain finalization', async () => {
+  const restores: Array<() => void> = [];
+  const calls: Array<{ count: number; keys: string[] }> = [];
+  let failFinalize = false;
+  replace(sharedStore, 'isRedisActive', () => true, restores);
+  replace(sharedStore as any, 'redisClient', {
+    status: 'ready',
+    async eval(_script: string, count: number, ...args: string[]) {
+      calls.push({ count, keys: args.slice(0, count) });
+      if (count === 4 && failFinalize) throw new Error('uncertain write');
+      return count === 5 ? [1, 0] : [1, 0, 0];
+    },
+  }, restores);
+  try {
+    const admission = await sharedStore.reserveLoginAttempt('mock-account', 'mock-pair', 'mock-token');
+    assert.equal(admission.allowed, true);
+    if (admission.allowed) {
+      assert.equal(admission.reservation.backend, 'redis');
+      assert.equal(calls[0].count, 5);
+      failFinalize = true;
+      await assert.rejects(sharedStore.finalizeLoginAttempt(admission.reservation, 'release'), /LOGIN_SECURITY_STORE_UNAVAILABLE/);
+      failFinalize = false;
+      assert.equal((await sharedStore.finalizeLoginAttempt(admission.reservation, 'release')).finalized, true);
+    }
+  } finally { for (const restore of restores.reverse()) restore(); }
+});
+
+test('uncertain successful-password reconciliation never issues a session', async () => {
+  const restores: Array<() => void> = [];
+  let sessions = 0;
+  const user = { _id: new mongoose.Types.ObjectId(), username: 'verified', role: 'student', passwordHash: await bcrypt.hash('correct', 4), tokenVersion: 0, mustChangePassword: false };
+  replace(mongoose.connection, 'readyState', 1, restores);
+  replace(UserModel, 'findOne', async () => user, restores);
+  replace(AuthSessionModel, 'create', async () => { sessions++; return {}; }, restores);
+  replace(sharedStore, 'reserveLoginAttempt', async (accountKey: string, pairKey: string, token: string) => ({ allowed: true, reservation: { backend: 'redis', accountKey, pairKey, token } }), restores);
+  replace(sharedStore, 'finalizeLoginAttempt', async () => { throw new Error('LOGIN_SECURITY_STORE_UNAVAILABLE'); }, restores);
+  const app = express();
+  app.use(express.json());
+  app.use(createAuthenticationRouter({ parseJson1MiB: (_req, _res, next) => next(), loginRateLimiter: (_req, _res, next) => next(), refreshRateLimiter: (_req, _res, next) => next(), forgotPasswordRateLimiter: (_req, _res, next) => next(), escapeRegExp: (value) => value }));
+  try {
+    await withServer(app, async (url) => {
+      const response = await fetch(`${url}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: 'verified', password: 'correct' }) });
+      assert.equal(response.status, 503);
+      assert.equal(response.headers.get('set-cookie'), null);
+      assert.equal(sessions, 0);
+    });
+  } finally { for (const restore of restores.reverse()) restore(); }
+});
+
+test('limiter uses Express trusted IP and ignores untrusted forwarded headers', async () => {
+  const restores: Array<() => void> = [];
+  const keys: string[] = [];
+  replace(sharedStore, 'checkRateLimit', async (key: string) => {
+    keys.push(key);
+    return { allowed: true, count: 1, retryAfterSeconds: 60 };
+  }, restores);
+  const makeApp = (trustProxy: boolean) => {
+    const app = express();
+    app.set('trust proxy', trustProxy);
+    app.get('/limit', createRateLimiter({ prefix: 'proxy-test', max: 10, windowMs: 60_000 }), (_req, res) => res.sendStatus(204));
+    return app;
+  };
+  try {
+    await withServer(makeApp(false), async (url) => assert.equal((await fetch(`${url}/limit`, { headers: { 'x-forwarded-for': '203.0.113.9' } })).status, 204));
+    await withServer(makeApp(true), async (url) => assert.equal((await fetch(`${url}/limit`, { headers: { 'x-forwarded-for': '203.0.113.9' } })).status, 204));
+    assert.equal(keys.length, 2);
+    assert.notEqual(keys[0], 'proxy-test:203.0.113.9');
+    assert.equal(keys[1], 'proxy-test:203.0.113.9');
+  } finally { for (const restore of restores.reverse()) restore(); }
+});
 
 async function withAuthStubs<T>(currentRole: string, run: (url: string, userId: string) => Promise<T>) {
   const restores: Array<() => void> = [];

@@ -15,17 +15,10 @@ import {
 import { runLocalSuperAdminStartup } from './backend/services/localSuperAdminInit.ts';
 import { createHealthRouter } from './backend/routes/health.ts';
 import { getJwtSecret, parseCookies } from './backend/middleware/auth.ts';
-import { createRateLimiter } from './backend/middleware/rateLimiter.ts';
+import { apiIngressRateLimiter } from './backend/routes/support.ts';
 import { errorHandler } from './backend/middleware/errorHandler.ts';
 import { requestIdMiddleware } from './backend/middleware/requestContext.ts';
 import { startAssessmentDeadlineWorker } from './backend/services/assessmentDeadlineWorker.ts';
-
-const apiIngressRateLimiter = createRateLimiter({
-  prefix: 'api_ingress',
-  windowMs: 60 * 1000,
-  max: 600,
-  message: 'Too many API requests. Please try again shortly.',
-});
 
 async function startServer() {
   const app = express();

@@ -4,6 +4,9 @@ import type { AuthUserPayload } from '../middleware/auth.ts';
 import mongoose from 'mongoose';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
+import crypto from 'crypto';
+import { sharedStore } from '../services/sharedStore.ts';
+import type { LoginReservation } from '../services/sharedStore.ts';
 import { AuthSessionModel, UserModel } from '../../database/models.ts';
 import { internalHttpError } from '../errors/httpError.ts';
 import {
@@ -60,6 +63,12 @@ export function createAuthenticationRouter({
   escapeRegExp,
 }: AuthenticationRouteDependencies) {
   const router = express.Router();
+  const privacyKey = (value: string) => crypto.createHmac('sha256', getJwtSecret()).update(`login-rate-v1:${value}`).digest('hex');
+  const limitResponse = (res: Response, seconds: number) => {
+    const retryAfterSeconds = Math.max(1, seconds);
+    res.setHeader('Retry-After', String(retryAfterSeconds));
+    return res.status(429).json({ error: `Too many login attempts. Please retry in ${retryAfterSeconds} seconds.`, retryAfterSeconds });
+  };
 // ==========================================
 // 1. AUTHENTICATION & PASSWORD MANAGEMENT
 // ==========================================
@@ -86,6 +95,8 @@ router.post('/auth/login', loginRateLimiter, parseJson1MiB, async (req: Request,
     });
   }
 
+  let reservation: LoginReservation | null = null;
+  let pendingOutcome: 'failure' | 'release' = 'release';
   try {
     const { username, password } = req.body;
 
@@ -115,13 +126,34 @@ router.post('/auth/login', loginRateLimiter, parseJson1MiB, async (req: Request,
       ],
     });
 
+    // Resolve both username and Student ID to the same account bucket. Unknown names
+    // use a keyed digest so Redis keys never expose submitted identifiers.
+    const accountKey = privacyKey(user?._id ? `account:${user._id}` : `unknown:${trimmedUsername.toLowerCase()}`);
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    const pairKey = `login_failed_pair:${accountKey}:${privacyKey(`ip:${clientIp}`)}`;
+    const globalKey = `login_failed_account:${accountKey}`;
+    const admission = await sharedStore.reserveLoginAttempt(globalKey, pairKey, crypto.randomUUID());
+    if (!admission.allowed) {
+      await bcrypt.compare(password, DUMMY_PASSWORD_HASH);
+      return limitResponse(res, admission.retryAfterSeconds);
+    }
+    reservation = admission.reservation;
+    const invalidCredentials = async () => {
+      pendingOutcome = 'failure';
+      const result = await sharedStore.finalizeLoginAttempt(reservation!, 'failure');
+      reservation = null;
+      if (!result.finalized) throw new Error('LOGIN_SECURITY_STORE_UNAVAILABLE');
+      if (result.pairCount >= 6) return limitResponse(res, result.retryAfterSeconds);
+      return res.status(401).json({ error: 'Username or password is incorrect.' });
+    };
+
     if (!user || !user.passwordHash || typeof user.passwordHash !== 'string') {
       await bcrypt.compare(password, DUMMY_PASSWORD_HASH);
-      return res.status(401).json({ error: 'Username or password is incorrect.' });
+      return invalidCredentials();
     }
     if (user.role !== 'super_admin' && user.role !== 'student') {
       await bcrypt.compare(password, DUMMY_PASSWORD_HASH);
-      return res.status(401).json({ error: 'Username or password is incorrect.' });
+      return invalidCredentials();
     }
 
     // SEC-04: Asynchronous non-blocking password comparison.
@@ -134,8 +166,14 @@ router.post('/auth/login', loginRateLimiter, parseJson1MiB, async (req: Request,
     }
 
     if (!isMatch) {
-      return res.status(401).json({ error: 'Username or password is incorrect.' });
+      return invalidCredentials();
     }
+
+    // Reconcile before issuing any session or cookie. An uncertain or expired
+    // reservation fails closed, even if the password comparison succeeded.
+    const released = await sharedStore.finalizeLoginAttempt(reservation, 'release');
+    reservation = null;
+    if (!released.finalized) throw new Error('LOGIN_SECURITY_STORE_UNAVAILABLE');
 
     const userPayload = {
       userId: user._id.toString(),
@@ -180,6 +218,14 @@ router.post('/auth/login', loginRateLimiter, parseJson1MiB, async (req: Request,
       },
     });
   } catch (err: any) {
+    let cleanupFailed = false;
+    if (reservation) {
+      try { await sharedStore.finalizeLoginAttempt(reservation, pendingOutcome); } catch (_) { cleanupFailed = true; /* Reservation expires after two minutes. */ }
+      reservation = null;
+    }
+    if (cleanupFailed || err?.message === 'LOGIN_SECURITY_STORE_UNAVAILABLE') {
+      return res.status(503).json({ error: 'Authentication service is temporarily unavailable. Please try again shortly.' });
+    }
     if (err instanceof AuthSessionStoreUnavailableError) {
       return res.status(503).json({
         error: 'Authentication session service is temporarily unavailable. Please try again shortly.',

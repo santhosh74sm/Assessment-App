@@ -146,12 +146,31 @@ export function canonicalizeRequestValue(value: unknown): unknown {
 }
 
 // SEC-HIGH-04 & SCAL-LOW-01: Granular server-side rate limiters with distributed store support
-export const loginRateLimiter = createRateLimiter({
-  prefix: 'login',
-  windowMs: 15 * 60 * 1000,
-  max: 20,
-  message: 'Too many login attempts. Please try again after 15 minutes.',
+export const apiIngressRateLimiter = createRateLimiter({
+  prefix: 'api_ingress',
+  windowMs: 60 * 1000,
+  max: 3000,
+  message: 'Too many API requests. Please try again shortly.',
 });
+
+const loginBurstRateLimiter = createRateLimiter({
+  prefix: 'login_burst',
+  windowMs: 60 * 1000,
+  max: 1200,
+  message: 'Too many login requests. Please retry shortly.',
+});
+const loginSustainedRateLimiter = createRateLimiter({
+  prefix: 'login_sustained',
+  windowMs: 15 * 60 * 1000,
+  max: 3000,
+  message: 'Too many login requests. Please retry later.',
+});
+export const loginRateLimiter: express.RequestHandler = (req, res, next) => {
+  void loginBurstRateLimiter(req, res, (error) => {
+    if (error) return next(error);
+    void loginSustainedRateLimiter(req, res, next);
+  });
+};
 
 export const refreshRateLimiter = createRateLimiter({
   prefix: 'refresh_token',
