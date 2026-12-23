@@ -150,7 +150,7 @@ export default function App() {
 }
 
 import { getCsrfToken, setCsrfToken } from './utils/csrf.ts';
-import { authClient, isLogoutPending, getLogoutPendingStage, setLogoutPendingStage, clearLogoutPending, setAuthenticatedSession } from './auth/authClient.ts';
+import { authClient, isLogoutPending, getLogoutPendingStage, setLogoutPendingStage, clearLogoutPending, setAuthenticatedSession, getAuthenticatedTokenVersion, getAuthenticatedSessionKey, publishConfirmedLogout, subscribeConfirmedLogout, subscribePossibleSessionInvalidation } from './auth/authClient.ts';
 import type { ValidatedAuthenticatedUser, ApiErrorResponse } from './types.ts';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -226,6 +226,10 @@ function AppContent() {
   const [loginAccountMismatch, setLoginAccountMismatch] = useState<string | null>(null);
   const loginPendingRef = useRef(false);
   const loginRequestId = useRef(0);
+  const sessionIdentityRef = useRef(0);
+  const verificationRef = useRef<Promise<void> | null>(null);
+  const currentUserRef = useRef(currentUser);
+  currentUserRef.current = currentUser;
   const loginCancelRef = useRef<(() => void) | null>(null);
   useEffect(() => () => {
     ++loginRequestId.current;
@@ -244,6 +248,7 @@ function AppContent() {
   // SEC-05: Restore session on initial load via HttpOnly cookie and handle refresh
   useEffect(() => {
     let active = true;
+    const identity = sessionIdentityRef.current;
     // Purge any legacy localStorage token
     try {
       localStorage.removeItem('puzzles_token');
@@ -252,7 +257,7 @@ function AppContent() {
 
     // Verify session via secure HttpOnly cookie
     void authClient.initialize().then((result) => {
-      if (!active || isLogoutPending()) return;
+      if (!active || identity !== sessionIdentityRef.current || isLogoutPending()) return;
       if (result.status === 'authenticated') {
         setAuthenticatedSession(result.user.id, result.token);
         setCurrentUser(result.user);
@@ -267,11 +272,77 @@ function AppContent() {
     return () => { active = false; };
   }, []);
 
+  // Cross-tab events and definitive API failures are hints; only the cookie-backed
+  // session check may replace or clear the mounted account.
+  useEffect(() => {
+    let mounted = true;
+    const verify = () => {
+      if (!currentUserRef.current || isLogoutPending()) return;
+      if (verificationRef.current) return verificationRef.current;
+      const identity = sessionIdentityRef.current;
+      const tokenVersion = getAuthenticatedTokenVersion();
+      const work = (async () => {
+        let session = await checkLoginSession();
+        if (session.status === 'anonymous') {
+          let timeout: ReturnType<typeof setTimeout> | undefined;
+          const refreshed = await Promise.race([
+            authClient.refresh(),
+            new Promise<{ status: 'unavailable' }>((resolve) => {
+              timeout = setTimeout(() => resolve({ status: 'unavailable' }), 3000);
+            }),
+          ]).finally(() => { if (timeout) clearTimeout(timeout); });
+          if (refreshed.status === 'authenticated') {
+            const checked = await checkLoginSession();
+            session = checked.status === 'anonymous' ? { status: 'unavailable' } : checked;
+          } else {
+            session = { status: refreshed.status === 'anonymous' ? 'anonymous' : 'unavailable' };
+          }
+        }
+        if (!mounted || identity !== sessionIdentityRef.current ||
+            tokenVersion !== getAuthenticatedTokenVersion() || isLogoutPending()) return;
+        if (session.status === 'unavailable') return;
+        if (session.status === 'authenticated') {
+          setAuthenticatedSession(session.user.id, session.token);
+          setCsrfToken(session.csrfToken);
+          setToken(session.token);
+          setCurrentUser(session.user);
+          return;
+        }
+        ++sessionIdentityRef.current;
+        ++loginRequestId.current;
+        loginCancelRef.current?.();
+        authClient.invalidate();
+        setAuthenticatedSession(null);
+        setCsrfToken(null);
+        setToken(null);
+        setCurrentUser(null);
+        setLoginAccountMismatch(null);
+        setIsSessionChecking(false);
+      })();
+      verificationRef.current = work;
+      void work.finally(() => { if (verificationRef.current === work) verificationRef.current = null; });
+      return work;
+    };
+    const onReturn = () => { if (document.visibilityState === 'visible') verify(); };
+    const unsubscribeLogout = subscribeConfirmedLogout(verify);
+    const unsubscribeInvalidation = subscribePossibleSessionInvalidation(verify);
+    window.addEventListener('focus', verify);
+    document.addEventListener('visibilitychange', onReturn);
+    return () => {
+      mounted = false;
+      unsubscribeLogout();
+      unsubscribeInvalidation();
+      window.removeEventListener('focus', verify);
+      document.removeEventListener('visibilitychange', onReturn);
+    };
+  }, []);
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (loginPendingRef.current) return;
     loginPendingRef.current = true;
     const requestId = ++loginRequestId.current;
+    const identity = ++sessionIdentityRef.current;
     setError(null);
     setLoading(true);
     const controller = new AbortController();
@@ -285,6 +356,7 @@ function AppContent() {
     const intendedUsername = username;
     let verification: LoginSession | null = null;
     const acceptSession = (session: Extract<LoginSession, { status: 'authenticated' }>) => {
+      ++sessionIdentityRef.current;
       const intended = intendedUsername.trim().toLowerCase();
       const matching = session.user.username.toLowerCase() === intended ||
         session.user.uniqueStudentId?.toLowerCase() === intended;
@@ -306,7 +378,7 @@ function AppContent() {
     try {
       const res = await Promise.race([deadline, (async () => {
         await authClient.beginTransition();
-        if (controller.signal.aborted || requestId !== loginRequestId.current) throw new Error('Sign-in cancelled');
+        if (controller.signal.aborted || requestId !== loginRequestId.current || identity !== sessionIdentityRef.current) throw new Error('Sign-in cancelled');
         postSent = true;
         return fetch('/api/auth/login', {
         method: 'POST',
@@ -330,16 +402,16 @@ function AppContent() {
       }
 
       if (!isAuthenticatedUser(data.user)) throw new Error('Authentication response did not include a valid user profile.');
-      if (requestId !== loginRequestId.current) return;
+      if (requestId !== loginRequestId.current || identity !== sessionIdentityRef.current) return;
       verification = await checkLoginSession();
-      if (requestId !== loginRequestId.current) return;
+      if (requestId !== loginRequestId.current || identity !== sessionIdentityRef.current) return;
       if (verification.status !== 'authenticated') throw new Error('Unable to verify the sign-in session. Please try again.');
       acceptSession(verification);
     } catch (err: unknown) {
-      if (requestId !== loginRequestId.current) return;
+      if (requestId !== loginRequestId.current || identity !== sessionIdentityRef.current) return;
       if (postSent && !definiteFailure) {
         const session = verification ?? await checkLoginSession();
-        if (requestId !== loginRequestId.current) return;
+        if (requestId !== loginRequestId.current || identity !== sessionIdentityRef.current) return;
         if (session.status === 'authenticated') {
           acceptSession(session);
         } else {
@@ -414,6 +486,9 @@ function AppContent() {
   const handleLogout = async () => {
     if (logoutBusyRef.current) return;
     logoutBusyRef.current = true;
+    ++sessionIdentityRef.current;
+    ++loginRequestId.current;
+    loginCancelRef.current?.();
     setLogoutBusy(true);
     setLogoutPending(true);
     let stage = getLogoutPendingStage();
@@ -488,6 +563,7 @@ function AppContent() {
         setError(null);
         setLoginAccountMismatch(null);
         setLoginFormKey((k) => k + 1);
+        publishConfirmedLogout();
       };
       if (stage === 'student') {
         const studentResponse = await requestLogout('/api/student/logout');
@@ -573,12 +649,12 @@ function AppContent() {
 
           {/* Role-based dashboard */}
           {currentUser.role === 'super_admin' && (
-            <SuperAdminDashboard token={token || ''} currentUser={currentUser} onLogout={handleLogout} />
+            <SuperAdminDashboard key={getAuthenticatedSessionKey(currentUser.id, token)} token={token || ''} currentUser={currentUser} onLogout={handleLogout} />
           )}
 
 
           {currentUser.role === 'student' && (
-            <StudentPortal token={token || ''} user={currentUser} onLogout={handleLogout} />
+            <StudentPortal key={getAuthenticatedSessionKey(currentUser.id, token)} token={token || ''} user={currentUser} onLogout={handleLogout} />
           )}
         </Suspense>
       </div>

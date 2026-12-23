@@ -19,6 +19,7 @@ function harness() {
   const pending = { current: false };
   const active = { current: null as null | object };
   const expiry = { current: 'old' as string | null };
+  const attemptAbortControllersRef = { current: new Set<AbortController>() };
   const calls: Array<{
     signal: AbortSignal;
     resolve: (value: { ok: boolean; json: () => Promise<object> }) => void;
@@ -36,7 +37,7 @@ function harness() {
     options.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
   });
   const factory = new Function(
-    'authenticatedFetch', 'getClientHeaders', 'setTimeout', 'clearTimeout',
+    'authenticatedFetch', 'getClientHeaders', 'setTimeout', 'clearTimeout', 'attemptAbortControllersRef',
     'startRequestPendingRef', 'setPendingStartAssignmentId', 'activeTestRef',
     'setErrorMsg', 'setDeadlineReached', 'timerExpiryTriggeredRef',
     'applyAttempt', 'setTestResult', handlers,
@@ -48,7 +49,7 @@ function harness() {
       timers.set(++timerId, callback);
       return timerId;
     },
-    (id: number) => timers.delete(id), pending,
+    (id: number) => timers.delete(id), attemptAbortControllersRef, pending,
     (id: string | null) => pendingStates.push(id), active,
     (message: string | null) => errors.push(message), () => {}, expiry,
     (attempt: object) => { active.current = attempt; opened.push(attempt); },
@@ -57,7 +58,7 @@ function harness() {
   const succeed = (index: number, assignmentId = 'assignment') => calls[index].resolve({
     ok: true, json: async () => ({ assignmentId, questions: [] }),
   });
-  return { click, calls, timers, pending, pendingStates, errors, opened, active, expiry, succeed };
+  return { click, calls, timers, pending, pendingStates, errors, opened, active, expiry, succeed, attemptAbortControllersRef };
 }
 
 test('rapid Start clicks send one request and open the assessment once', async () => {
@@ -120,6 +121,40 @@ test('timeout and cancellation release the guard', async () => {
   assert.equal(h.pending.current, false);
   assert.equal(h.pendingStates.at(-1), null);
   assert.equal(h.timers.size, 0);
+});
+
+test('unmount cancellation aborts an in-flight assessment request without opening stale content', async () => {
+  const h = harness();
+  const start = h.click('assignment');
+  assert.equal(h.attemptAbortControllersRef.current.size, 1);
+  for (const controller of h.attemptAbortControllersRef.current) controller.abort();
+  await start;
+  assert.equal(h.calls[0].signal.aborted, true);
+  assert.equal(h.attemptAbortControllersRef.current.size, 0);
+  assert.deepEqual(h.opened, []);
+});
+
+test('cross-tab unmount aborts a pending answer write locally without replay or stale apply', async () => {
+  const code = transformSync(`${declaration('requestAttempt')}\n${declaration('applyAttempt')}\nreturn { requestAttempt, applyAttempt };`,
+    { loader: 'ts', target: 'es2022' }).code;
+  const controllers = { current: new Set<AbortController>() };
+  const unmountedRef = { current: true };
+  let requests = 0;
+  const actions = new Function('attemptAbortControllersRef', 'unmountedRef', 'authenticatedFetch',
+    'getClientHeaders', 'setTimeout', 'clearTimeout', code)(
+    controllers, unmountedRef,
+    (_url: string, init: RequestInit) => {
+      requests++;
+      return new Promise<Response>((_resolve, reject) => init.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError'))));
+    }, () => ({}), setTimeout, clearTimeout,
+  ) as { requestAttempt: (id: string, action: 'answer', draft: object) => Promise<unknown>; applyAttempt: (value: object) => void };
+  const write = actions.requestAttempt('assignment', 'answer', { questionId: 'q', answer: 'A' });
+  assert.equal(controllers.current.size, 1);
+  for (const controller of controllers.current) controller.abort();
+  await assert.rejects(write, /Aborted/);
+  actions.applyAttempt({ assignmentId: 'assignment' });
+  assert.equal(requests, 1);
+  assert.equal(controllers.current.size, 0);
 });
 
 test('late success or failure cannot replace an assessment already opened', async () => {

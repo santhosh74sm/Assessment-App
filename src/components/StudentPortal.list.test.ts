@@ -26,7 +26,7 @@ const handlers = transformSync(
   { loader: 'ts', target: 'es2022' },
 ).code;
 
-type Reply = { ok: boolean; json: () => Promise<unknown> };
+type Reply = { ok: boolean; status?: number; json: () => Promise<unknown> };
 function harness() {
   const pending = { current: false };
   const request = { current: 0 };
@@ -39,12 +39,13 @@ function harness() {
   }> = [];
   const timers = new Map<number, () => void>();
   let nextTimer = 0;
+  let authenticated = true;
   const fetch = (_url: string, options: { signal: AbortSignal }) => new Promise<Reply>((resolve, reject) => {
     calls.push({ signal: options.signal, resolve, reject });
   });
   const factory = new Function(
     'assessmentListPending', 'assessmentListRequest', 'assessmentListCancel',
-    'setAssessmentList', 'authenticatedFetch', 'getClientHeaders', 'setTimeout', 'clearTimeout',
+    'setAssessmentList', 'authenticatedFetch', 'getClientHeaders', 'setTimeout', 'clearTimeout', 'hasAuthenticatedSession',
     handlers,
   ) as (...args: unknown[]) => {
     loadStudentTests: () => Promise<void>;
@@ -58,13 +59,14 @@ function harness() {
       timers.set(++nextTimer, callback);
       return nextTimer;
     },
-    (id: number) => timers.delete(id),
+    (id: number) => timers.delete(id), () => authenticated,
   );
   const expire = () => { assert.equal(timers.size, 1); [...timers.values()][0](); };
   const succeed = (index: number, tests: unknown[] = [{ id: 'assessment' }]) => {
     calls[index].resolve({ ok: true, json: async () => tests });
   };
-  return { ...actions, pending, request, cancel, states, calls, timers, expire, succeed };
+  return { ...actions, pending, request, cancel, states, calls, timers, expire, succeed,
+    setAuthenticated: (value: boolean) => { authenticated = value; } };
 }
 
 test('normal list loading succeeds, releases the guard, and clears its timer', async () => {
@@ -77,6 +79,16 @@ test('normal list loading succeeds, releases the guard, and clears its timer', a
   assert.deepEqual(h.states.at(-1), { status: 'success', tests: [{ id: 'assessment' }] });
   assert.equal(h.pending.current, false);
   assert.equal(h.timers.size, 0);
+});
+
+test('definitive session invalidation does not show a retryable assessment error before unmount', async () => {
+  const h = harness();
+  const load = h.loadStudentTests();
+  h.setAuthenticated(false);
+  h.calls[0].resolve({ ok: false, status: 401, json: async () => ({}) });
+  await load;
+  assert.deepEqual(h.states, [{ status: 'loading' }]);
+  assert.equal(h.pending.current, false);
 });
 
 test('a fetch that never settles times out and permits a successful retry', async () => {

@@ -44,7 +44,7 @@ function harness() {
   let verification: unknown = { status: 'unavailable' };
   let verificationCalls = 0;
   const names = [
-    'loginPendingRef', 'loginRequestId', 'loginCancelRef', 'setError', 'setLoading',
+    'loginPendingRef', 'loginRequestId', 'loginCancelRef', 'sessionIdentityRef', 'setError', 'setLoading',
     'authClient', 'fetch', 'username', 'password', 'localStorage',
     'isRecord', 'isAuthenticatedUser', 'setCsrfToken', 'setToken', 'setAuthenticatedSession',
     'setCurrentUser', 'setLoginAccountMismatch', 'setUsername', 'setPassword', 'setShowPassword', 'setLoginFormKey',
@@ -52,7 +52,7 @@ function harness() {
   ];
   const factory = new Function(...names, loginCode) as (...args: unknown[]) => (event: { preventDefault: () => void }) => Promise<void>;
   const args: unknown[] = [
-    pending, identity, cancel, (value: string | null) => errors.push(value),
+    pending, identity, cancel, { current: 0 }, (value: string | null) => errors.push(value),
     (value: boolean) => loading.push(value), { beginTransition: () => transition.promise },
     () => { const call = deferred<Response>(); requests.push(call); return call.promise; },
     'student', 'password',
@@ -244,16 +244,17 @@ function logoutHarness(role: 'student' | 'super_admin', fetcher: (url: string, i
   const tokens: unknown[] = [];
   const users: unknown[] = [];
   const removedStorageKeys: string[] = [];
+  const published: string[] = [];
   const pendingStates: boolean[] = [];
   const busyStates: boolean[] = [];
   const timers = new Map<number, () => void>();
   let timerId = 0;
   const factory = new Function(
     'logoutBusyRef', 'setLogoutBusy', 'setLogoutPending', 'getLogoutPendingStage', 'setLogoutPendingStage',
-    'currentUser', 'token', 'setAuthenticatedSession', 'setToken', 'setCurrentUser', 'authClient',
+    'currentUser', 'token', 'setAuthenticatedSession', 'setToken', 'setCurrentUser', 'authClient', 'sessionIdentityRef', 'loginRequestId', 'loginCancelRef',
     'getCsrfToken', 'setCsrfToken', 'fetch', 'AbortController', 'setTimeout', 'clearTimeout', 'isRecord',
     'clearLogoutPending', 'localStorage', 'setUsername', 'setPassword', 'setShowPassword', 'setError',
-    'setLoginAccountMismatch', 'setLoginFormKey', 'console',
+    'setLoginAccountMismatch', 'setLoginFormKey', 'publishConfirmedLogout', 'console',
     logoutCode,
   ) as (...args: unknown[]) => () => Promise<void>;
   const run = factory(
@@ -261,7 +262,7 @@ function logoutHarness(role: 'student' | 'super_admin', fetcher: (url: string, i
     () => stage, (next: 'student' | 'auth') => { stage = next; },
     { id: 'u1', username: role, role, mustChangePassword: false }, 'access-token',
     (value: unknown) => authenticatedSessions.push(value), (value: unknown) => tokens.push(value),
-    (value: unknown) => users.push(value), { beginTransition: async () => {} },
+    (value: unknown) => users.push(value), { beginTransition: async () => {} }, { current: 0 }, { current: 0 }, { current: null },
     () => 'csrf-token', (value: string | null) => { if (value === null) clearedCsrf++; },
     fetcher, AbortController,
     (cb: () => void, ms: number) => { assert.equal(ms, 15000); timers.set(++timerId, cb); return timerId; },
@@ -269,7 +270,7 @@ function logoutHarness(role: 'student' | 'super_admin', fetcher: (url: string, i
     (value: unknown) => Boolean(value && typeof value === 'object' && !Array.isArray(value)),
     () => { clearedPending++; stage = null; },
     { removeItem(key: string) { removedStorageKeys.push(key); } },
-    () => {}, () => {}, () => {}, () => {}, () => {}, () => {}, { error() {} },
+    () => {}, () => {}, () => {}, () => {}, () => {}, () => {}, () => { published.push('logout'); }, { error() {} },
   );
   return {
     run,
@@ -277,7 +278,7 @@ function logoutHarness(role: 'student' | 'super_admin', fetcher: (url: string, i
     pendingStates,
     busyStates,
     timers,
-    authenticatedSessions, tokens, users, removedStorageKeys,
+    authenticatedSessions, tokens, users, removedStorageKeys, published,
     get stage() { return stage; },
     get clearedPending() { return clearedPending; },
     get clearedCsrf() { return clearedCsrf; },
@@ -299,6 +300,7 @@ test('SA-05 normal student logout calls /api/student/logout once and ignores dup
   await first;
   assert.deepEqual(calls, ['/api/student/logout']);
   assert.equal(h.clearedPending, 1);
+  assert.deepEqual(h.published, ['logout']);
   assert.equal(h.clearedCsrf, 1);
   assert.equal(h.pendingStates.at(-1), false);
   assert.equal(h.timers.size, 0);
@@ -318,6 +320,7 @@ test('SA-05 Retry Sign Out succeeds after a failed student logout without automa
   assert.equal(h.stage, 'student');
   assert.equal(h.pendingStates.at(-1), true);
   assert.equal(h.clearedPending, 0);
+  assert.deepEqual(h.published, []);
   assert.equal(h.clearedCsrf, 0);
   assert.deepEqual(h.authenticatedSessions, [null]);
   assert.deepEqual(h.tokens, [null]);
@@ -331,6 +334,7 @@ test('SA-05 Retry Sign Out succeeds after a failed student logout without automa
   assert.equal(h.stage, null);
   assert.equal(h.pendingStates.at(-1), false);
   assert.equal(h.clearedPending, 1);
+  assert.deepEqual(h.published, ['logout']);
   assert.equal(h.clearedCsrf, 1);
   assert.deepEqual(h.removedStorageKeys, ['puzzles_token', 'puzzles_user']);
   assert.equal(h.logoutBusyRef.current, false);
@@ -353,6 +357,7 @@ test('SA-05 uncertain, failing, malformed, or timed-out student logout does not 
     }
     await run;
     assert.equal(h.clearedPending, 0, mode);
+    assert.deepEqual(h.published, [], mode);
     assert.equal(h.pendingStates.at(-1), true, mode);
     assert.equal(h.logoutBusyRef.current, false, mode);
     assert.equal(h.timers.size, 0, mode);
@@ -370,6 +375,7 @@ test('SA-05 student logout 401 refreshes once and falls back to /api/auth/logout
   await h.run();
   assert.deepEqual(calls, ['/api/student/logout', '/api/auth/refresh', '/api/student/logout', '/api/auth/logout']);
   assert.equal(h.clearedPending, 1);
+  assert.deepEqual(h.published, ['logout']);
 });
 
 test('SA-05 super_admin logout calls /api/auth/logout once without student logout', async () => {
@@ -381,5 +387,113 @@ test('SA-05 super_admin logout calls /api/auth/logout once without student logou
   await h.run();
   assert.deepEqual(calls, ['/api/auth/logout']);
   assert.equal(h.clearedPending, 1);
+  assert.deepEqual(h.published, ['logout']);
   assert.equal(h.clearedCsrf, 1);
+});
+
+const verificationEffectCode = transformSync(
+  `${extract(/  useEffect\(\(\) => \{\r?\n    let mounted = true;[\s\S]*?\r?\n  \}, \[\]\);/)}\nreturn undefined;`,
+  { loader: 'ts', target: 'es2022' },
+).code;
+
+function verificationHarness(initial: unknown, check: () => Promise<unknown>, refresh: () => Promise<unknown>) {
+  const sessionIdentityRef = { current: 0 };
+  const verificationRef = { current: null };
+  const loginRequestId = { current: 0 };
+  const loginCancelRef = { current: null };
+  const currentUserRef = { current: initial };
+  const calls: Array<[string, unknown]> = [];
+  const windowTarget = new EventTarget();
+  const documentTarget = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+  let logoutListener: (() => void) | null = null;
+  let invalidationListener: (() => void) | null = null;
+  let cleanup: (() => void) | undefined;
+  let checkCalls = 0;
+  const names = [
+    'useEffect', 'currentUserRef', 'verificationRef', 'sessionIdentityRef', 'loginRequestId', 'loginCancelRef',
+    'isLogoutPending', 'getAuthenticatedTokenVersion', 'checkLoginSession', 'authClient',
+    'setAuthenticatedSession', 'setCsrfToken', 'setToken', 'setCurrentUser', 'setLoginAccountMismatch',
+    'setIsSessionChecking', 'subscribeConfirmedLogout', 'subscribePossibleSessionInvalidation',
+    'window', 'document', 'setTimeout', 'clearTimeout',
+  ];
+  const factory = new Function(...names, verificationEffectCode) as (...args: unknown[]) => void;
+  factory(
+    (effect: () => () => void) => { cleanup = effect(); }, currentUserRef, verificationRef,
+    sessionIdentityRef, loginRequestId, loginCancelRef,
+    () => false, () => 0, () => { checkCalls++; return check(); },
+    { refresh, invalidate: () => calls.push(['invalidate', null]) },
+    (value: unknown) => calls.push(['session', value]),
+    (value: unknown) => calls.push(['csrf', value]),
+    (value: unknown) => calls.push(['token', value]),
+    (value: unknown) => calls.push(['user', value]),
+    (value: unknown) => calls.push(['mismatch', value]),
+    (value: unknown) => calls.push(['checking', value]),
+    (listener: () => void) => { logoutListener = listener; return () => { logoutListener = null; }; },
+    (listener: () => void) => { invalidationListener = listener; return () => { invalidationListener = null; }; },
+    windowTarget, documentTarget, setTimeout, clearTimeout,
+  );
+  return { calls, sessionIdentityRef, get checkCalls() { return checkCalls; },
+    logout: () => logoutListener?.(), invalidate: () => invalidationListener?.(),
+    focus: () => windowTarget.dispatchEvent(new Event('focus')),
+    cleanup: () => cleanup?.(), get listenersActive() { return Boolean(logoutListener && invalidationListener); } };
+}
+
+test('confirmed cross-tab logout clears Student and Super Admin locally after authoritative rejection', async () => {
+  for (const role of ['student', 'super_admin']) {
+    const h = verificationHarness({ ...user, role }, async () => ({ status: 'anonymous' }), async () => ({ status: 'anonymous' }));
+    h.logout();
+    h.invalidate();
+    await new Promise(setImmediate);
+    assert.equal(h.checkCalls, 1, 'concurrent hints share one verification');
+    assert.deepEqual(h.calls.filter(([name]) => name === 'user'), [['user', null]]);
+    assert.deepEqual(h.calls.filter(([name]) => name === 'invalidate'), [['invalidate', null]]);
+    assert.equal(h.calls.some(([name, value]) => name === 'session' && value === null), true);
+    h.cleanup();
+    assert.equal(h.listenersActive, false);
+  }
+});
+
+test('a delayed logout hint preserves a newer verified account and ignores stale verification', async () => {
+  const newer = { ...user, id: 'u2', username: 'other', role: 'super_admin' };
+  const h = verificationHarness(user, async () => session(newer), async () => ({ status: 'anonymous' }));
+  h.logout();
+  await new Promise(setImmediate);
+  assert.deepEqual(h.calls.filter(([name]) => name === 'user'), [['user', newer]]);
+  assert.equal(h.calls.some(([name]) => name === 'invalidate'), false);
+  h.cleanup();
+
+  const pending = deferred<unknown>();
+  const stale = verificationHarness(user, () => pending.promise, async () => ({ status: 'anonymous' }));
+  stale.logout();
+  stale.sessionIdentityRef.current++;
+  pending.resolve({ status: 'anonymous' });
+  await new Promise(setImmediate);
+  assert.deepEqual(stale.calls, []);
+  stale.cleanup();
+});
+
+test('temporary verification failure preserves the mounted session and focus offers bounded recovery', async () => {
+  let available = false;
+  const h = verificationHarness(user, async () => available ? { status: 'anonymous' } : { status: 'unavailable' }, async () => ({ status: 'anonymous' }));
+  h.logout();
+  await new Promise(setImmediate);
+  assert.equal(h.calls.length, 0);
+  available = true;
+  h.focus();
+  await new Promise(setImmediate);
+  assert.deepEqual(h.calls.filter(([name]) => name === 'user'), [['user', null]]);
+  h.cleanup();
+});
+
+test('recoverable expiry refreshes and rechecks the current session before keeping protected UI', async () => {
+  let checks = 0;
+  const h = verificationHarness(user,
+    async () => ++checks === 1 ? { status: 'anonymous' } : session(user),
+    async () => ({ status: 'authenticated', user, token: 'renewed', csrfToken: 'csrf' }));
+  h.invalidate();
+  await new Promise(setImmediate);
+  assert.equal(h.checkCalls, 2);
+  assert.deepEqual(h.calls.filter(([name]) => name === 'user'), [['user', user]]);
+  assert.equal(h.calls.some(([name]) => name === 'invalidate'), false);
+  h.cleanup();
 });

@@ -1,4 +1,4 @@
-import { authenticatedFetch } from '../auth/authClient.ts';
+import { authenticatedFetch, hasAuthenticatedSession } from '../auth/authClient.ts';
 import { useState, useEffect, useRef, useMemo } from 'react';
 import {
   Clock,
@@ -85,6 +85,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
   const submissionAbortRef = useRef<AbortController | null>(null);
   const deadlineReachedRef = useRef(false);
   const logoutInProgressRef = useRef(false);
+  const attemptAbortControllersRef = useRef(new Set<AbortController>());
   const unmountedRef = useRef(false);
   const [isSavingAnswer, setIsSavingAnswer] = useState(false);
   const [answerSaveFailed, setAnswerSaveFailed] = useState(false);
@@ -204,9 +205,11 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
           headers: getClientHeaders(),
           signal: controller.signal,
         });
+        if (res.status === 401 && !hasAuthenticatedSession()) return null;
         if (!res.ok) throw new Error('Assessment list request failed');
         return res.json();
       })()]);
+      if (data === null) return;
       if (!Array.isArray(data)) throw new Error('Invalid assessment list response');
       if (request === assessmentListRequest.current) setAssessmentList({ status: 'success', tests: data });
     } catch {
@@ -245,6 +248,8 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
     refreshProfile();
     return () => {
       unmountedRef.current = true;
+      for (const controller of attemptAbortControllersRef.current) controller.abort();
+      attemptAbortControllersRef.current.clear();
       cancelAssessmentListRequest();
       cancelSubmissionRecovery(false);
       stopAssessmentTimers();
@@ -524,6 +529,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
 
   const requestAttempt = async (assignmentId: string, action: 'start' | 'answer', pending?: PendingStudentAnswer) => {
     const controller = new AbortController();
+    attemptAbortControllersRef.current.add(controller);
     const timeout = setTimeout(() => controller.abort(), 15000);
     try {
       const res = await authenticatedFetch(`/api/student/tests/${assignmentId}/${action}`, {
@@ -536,11 +542,13 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
       if (!res.ok) throw new Error(data.error || 'Unable to restore the assessment. Please try again.');
       return data;
     } finally {
+      attemptAbortControllersRef.current.delete(controller);
       clearTimeout(timeout);
     }
   };
 
   const applyAttempt = (test: StudentAssignmentView, draft?: PendingStudentAnswer) => {
+    if (unmountedRef.current) return;
     const assignmentKey = test.assignmentId || test.id;
     if (deadlineAssignmentRef.current !== assignmentKey) {
       deadlineAssignmentRef.current = assignmentKey;
@@ -771,6 +779,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
     const saveOperation = (async () => {
       const result = await saveStudentAnswer(test, pending, Boolean(previousPending),
         (action, draft) => requestAttempt(testId, action, draft));
+      if (unmountedRef.current) return;
       applyAttempt(result.attempt, result.stillPending ? pending : undefined);
       if (result.stillPending) throw new Error(answerSaveFailureMessage);
       pendingAnswerRef.current = null;
@@ -780,12 +789,13 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
     try {
       await saveOperation;
     } catch {
+      if (unmountedRef.current) return;
       setAnswerSaveFailed(true);
       setErrorMsg(answerSaveFailureMessage);
     } finally {
       pendingAnswerSavesRef.current.delete(saveOperation);
       isSavingAnswerRef.current = false;
-      setIsSavingAnswer(false);
+      if (!unmountedRef.current) setIsSavingAnswer(false);
     }
   };
 

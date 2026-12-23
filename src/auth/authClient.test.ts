@@ -1,6 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createAuthClient } from './authClient.ts';
+import { authenticatedFetch, createAuthClient, getAuthenticatedSessionKey, hasAuthenticatedSession, publishConfirmedLogout, setAuthenticatedSession, subscribeConfirmedLogout, subscribePossibleSessionInvalidation } from './authClient.ts';
+
+function replaceGlobal(name: string, value: unknown): () => void {
+  const original = Object.getOwnPropertyDescriptor(globalThis, name);
+  Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+  return () => original
+    ? Object.defineProperty(globalThis, name, original)
+    : Reflect.deleteProperty(globalThis, name);
+}
+
+function accessToken(userId = 'u', sid = 'session'): string {
+  return `header.${Buffer.from(JSON.stringify({ userId, sid })).toString('base64url')}.signature`;
+}
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -140,4 +152,157 @@ test('normal login and logout transitions preserve current session state', async
   await client.beginTransition();
   signedIn = false;
   assert.equal((await client.initialize()).status, 'anonymous');
+});
+
+test('confirmed logout reaches BroadcastChannel subscribers once with an opaque event', () => {
+  class Channel {
+    static peers = new Set<Channel>();
+    onmessage: ((event: { data: unknown }) => void) | null = null;
+    constructor() { Channel.peers.add(this); }
+    postMessage(data: unknown) { for (const peer of Channel.peers) if (peer !== this) peer.onmessage?.({ data }); }
+    close() { Channel.peers.delete(this); }
+  }
+  const writes: string[] = [];
+  const restoreChannel = replaceGlobal('BroadcastChannel', Channel);
+  const restoreWindow = replaceGlobal('window', new EventTarget());
+  const restoreStorage = replaceGlobal('localStorage', { setItem(_key: string, value: string) { writes.push(value); } });
+  try {
+    let received = 0;
+    const cleanup = subscribeConfirmedLogout(() => { received++; });
+    publishConfirmedLogout();
+    assert.equal(received, 1);
+    assert.deepEqual(Object.keys(JSON.parse(writes[0])).sort(), ['id', 'type']);
+    const event = new Event('storage');
+    Object.assign(event, { key: 'puzzles_confirmed_logout', newValue: writes[0] });
+    window.dispatchEvent(event);
+    assert.equal(received, 1, 'BroadcastChannel and storage delivery must deduplicate');
+    cleanup();
+    publishConfirmedLogout();
+    assert.equal(received, 1, 'cleanup removes the channel and storage listener');
+    assert.equal(Channel.peers.size, 0);
+  } finally { restoreStorage(); restoreWindow(); restoreChannel(); }
+});
+
+test('storage fallback works when BroadcastChannel is unavailable and ignores malformed events', () => {
+  const restoreChannel = replaceGlobal('BroadcastChannel', class { constructor() { throw new Error('unavailable'); } });
+  const restoreWindow = replaceGlobal('window', new EventTarget());
+  const writes: string[] = [];
+  const restoreStorage = replaceGlobal('localStorage', { setItem(_key: string, value: string) { writes.push(value); } });
+  try {
+    let received = 0;
+    const cleanup = subscribeConfirmedLogout(() => { received++; });
+    publishConfirmedLogout();
+    const event = new Event('storage');
+    Object.assign(event, { key: 'puzzles_confirmed_logout', newValue: writes[0] });
+    window.dispatchEvent(event);
+    window.dispatchEvent(event);
+    const malformed = new Event('storage');
+    Object.assign(malformed, { key: 'puzzles_confirmed_logout', newValue: '{bad' });
+    window.dispatchEvent(malformed);
+    assert.equal(received, 1);
+    cleanup();
+  } finally { restoreStorage(); restoreWindow(); restoreChannel(); }
+});
+
+test('restricted storage does not prevent confirmed logout publication', () => {
+  let posted: unknown = null;
+  const restoreChannel = replaceGlobal('BroadcastChannel', class {
+    postMessage(value: unknown) { posted = value; }
+    close() {}
+  });
+  const restoreStorage = replaceGlobal('localStorage', { setItem() { throw new Error('blocked'); } });
+  try {
+    assert.doesNotThrow(publishConfirmedLogout);
+    assert.deepEqual(Object.keys(posted as object).sort(), ['id', 'type']);
+  } finally { restoreStorage(); restoreChannel(); }
+});
+
+test('session key changes for another account or session, and token expiry refreshes without invalidation', async () => {
+  const original = accessToken();
+  const refreshed = accessToken('u', 'session');
+  assert.notEqual(getAuthenticatedSessionKey('u', original), getAuthenticatedSessionKey('other', original));
+  assert.notEqual(getAuthenticatedSessionKey('u', original), getAuthenticatedSessionKey('u', accessToken('u', 'new')));
+  let calls = 0;
+  const restoreFetch = replaceGlobal('fetch', async (input: RequestInfo | URL) => {
+    const path = String(input);
+    if (path === '/api/auth/me') return new Response('', { status: 401 });
+    if (path === '/api/auth/refresh') return Response.json({ user: { id: 'u', username: 'user', role: 'student', mustChangePassword: false }, token: refreshed, csrfToken: 'csrf' });
+    calls++;
+    return calls === 1 ? Response.json({ code: 'ACCESS_TOKEN_EXPIRED' }, { status: 401 }) : Response.json({ ok: true });
+  });
+  let invalidations = 0;
+  const cleanup = subscribePossibleSessionInvalidation(() => { invalidations++; });
+  try {
+    setAuthenticatedSession('u', original);
+    assert.equal((await authenticatedFetch('/api/student/tests')).status, 200);
+    assert.equal(calls, 2);
+    assert.equal(invalidations, 0);
+  } finally { setAuthenticatedSession(null); cleanup(); restoreFetch(); }
+});
+
+test('definitive 401 requests verification while 403, 429, 503, aborts and stale responses do not', async () => {
+  let status = 401;
+  const pending = deferred<Response>();
+  let delayed = false;
+  const restoreFetch = replaceGlobal('fetch', async () => delayed ? pending.promise : new Response('', { status }));
+  let invalidations = 0;
+  const cleanup = subscribePossibleSessionInvalidation(() => { invalidations++; });
+  try {
+    setAuthenticatedSession('u', accessToken());
+    for (status of [403, 429, 503]) await authenticatedFetch('/api/student/tests');
+    assert.equal(invalidations, 0);
+    status = 401;
+    await authenticatedFetch('/api/student/tests');
+    assert.equal(invalidations, 1);
+    const controller = new AbortController();
+    controller.abort();
+    await authenticatedFetch('/api/student/tests', { signal: controller.signal });
+    assert.equal(invalidations, 1);
+    delayed = true;
+    const stale = authenticatedFetch('/api/student/tests');
+    setAuthenticatedSession(null);
+    pending.resolve(new Response('', { status: 401 }));
+    await stale;
+    assert.equal(invalidations, 1);
+  } finally { setAuthenticatedSession(null); cleanup(); restoreFetch(); }
+});
+
+test('definitive refresh rejection requests verification; network failure does not', async () => {
+  let failNetwork = false;
+  const restoreFetch = replaceGlobal('fetch', async (input: RequestInfo | URL) => {
+    if (failNetwork) throw new Error('network');
+    const path = String(input);
+    return path === '/api/student/tests'
+      ? Response.json({ code: 'ACCESS_TOKEN_EXPIRED' }, { status: 401 })
+      : new Response('', { status: 401 });
+  });
+  let invalidations = 0;
+  const cleanup = subscribePossibleSessionInvalidation(() => { invalidations++; });
+  try {
+    setAuthenticatedSession('u', accessToken());
+    await authenticatedFetch('/api/student/tests');
+    assert.equal(invalidations, 1);
+    failNetwork = true;
+    await assert.rejects(authenticatedFetch('/api/student/tests'), /network/);
+    assert.equal(invalidations, 1);
+  } finally { setAuthenticatedSession(null); cleanup(); restoreFetch(); }
+});
+
+test('a definitive 401 waits for session reconciliation before reaching the assessment loader', async () => {
+  const gate = deferred<void>();
+  const restoreFetch = replaceGlobal('fetch', async () => new Response('', { status: 401 }));
+  const cleanup = subscribePossibleSessionInvalidation(async () => {
+    await gate.promise;
+    setAuthenticatedSession(null);
+  });
+  try {
+    setAuthenticatedSession('u', accessToken());
+    let settled = false;
+    const request = authenticatedFetch('/api/student/tests').then((response) => { settled = true; return response; });
+    await new Promise(setImmediate);
+    assert.equal(settled, false);
+    gate.resolve();
+    assert.equal((await request).status, 401);
+    assert.equal(hasAuthenticatedSession(), false);
+  } finally { setAuthenticatedSession(null); cleanup(); restoreFetch(); }
 });
