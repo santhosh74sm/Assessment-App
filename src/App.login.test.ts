@@ -2,8 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { transformSync } from 'esbuild';
+import * as React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 
 const source = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8');
+const styles = readFileSync(new URL('./index.css', import.meta.url), 'utf8');
 function extract(pattern: RegExp) {
   const match = source.match(pattern);
   assert.ok(match);
@@ -496,4 +499,35 @@ test('recoverable expiry refreshes and rechecks the current session before keepi
   assert.deepEqual(h.calls.filter(([name]) => name === 'user'), [['user', user]]);
   assert.equal(h.calls.some(([name]) => name === 'invalidate'), false);
   h.cleanup();
+});
+
+test('both existing loading conditions use the accessible splash without adding an auth request', () => {
+  const splashCode = transformSync(
+    `${extract(/function DashboardLoadingFallback\(\) \{[\s\S]*?\n\}/)}\nreturn DashboardLoadingFallback;`,
+    { loader: 'tsx', target: 'es2022' },
+  ).code;
+  const createFallback = new Function('React', 'useState', 'puzzleSplash', splashCode) as
+    (react: typeof React, state: (initial: boolean) => [boolean, (value: boolean) => void], image: string) => () => React.ReactElement;
+  const renderFallback = (failed: boolean) => {
+    const Fallback = createFallback(React, () => [failed, () => {}], '/puzzle-splash-no-dots.webp');
+    return renderToStaticMarkup(React.createElement(Fallback));
+  };
+  const image = renderFallback(false);
+  assert.match(image, /role="status"/);
+  assert.match(image, /aria-label="Loading workspace"/);
+  assert.match(image, /src="\/puzzle-splash-no-dots.webp"/);
+  assert.match(image, /alt=""/);
+  assert.equal(image.match(/class="puzzle-splash__dot"/g)?.length, 3);
+  assert.match(image, /class="puzzle-splash__dots" aria-hidden="true"/);
+  assert.doesNotMatch(image, /Loading workspace\.\.\./);
+  const failedImage = renderFallback(true);
+  assert.match(failedImage, /Loading workspace\.\.\./);
+  assert.doesNotMatch(failedImage, /<img/);
+  assert.doesNotMatch(failedImage, /class="puzzle-splash__dot"/);
+  assert.equal(source.match(/<DashboardLoadingFallback\s*\/>/g)?.length, 2);
+  assert.match(source, /if \(isSessionChecking && !currentUser\)/);
+  assert.match(styles, /prefers-reduced-motion: reduce/);
+  assert.match(styles, /animation: puzzle-splash-dot 1s ease-in-out infinite/);
+  assert.match(styles, /\.puzzle-splash__dot \{ animation: none; opacity: 1; \}/);
+  assert.doesNotMatch(splashCode, /fetch\(|setTimeout\(|setInterval\(/);
 });

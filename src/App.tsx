@@ -4,9 +4,10 @@
  */
 
 import { useState, useEffect, useRef, lazy, Suspense } from 'react';
-import { Compass, Home, Layers, Sun, Moon, Monitor } from 'lucide-react';
+import { Compass, Home, Sun, Moon, Monitor } from 'lucide-react';
 import { ThemeProvider, useTheme } from './context/ThemeContext';
 import { LoginPage } from './components/LoginPage';
+import puzzleSplash from './assets/images/puzzle-splash-no-dots.webp';
 
 // Lazy-loaded dashboards for code splitting & initial bundle optimization (PERF-LOW-01)
 const SuperAdminDashboard = lazy(() =>
@@ -20,14 +21,30 @@ const ForcePasswordModal = lazy(() =>
 );
 
 function DashboardLoadingFallback() {
+  const [imageFailed, setImageFailed] = useState(false);
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col items-center justify-center p-6 text-slate-900 dark:text-white">
-      <div className="w-10 h-10 rounded-xl bg-indigo-600 flex items-center justify-center text-white shadow-xs mb-3">
-        <Layers className="w-5 h-5 animate-pulse text-white" />
-      </div>
-      <p className="text-xs font-medium text-slate-600 dark:text-slate-400 font-mono tracking-wider">
-        Loading workspace...
-      </p>
+    <div className="puzzle-splash" role="status" aria-label="Loading workspace">
+      {imageFailed ? (
+        <span className="puzzle-splash__fallback" aria-hidden="true">Loading workspace...</span>
+      ) : (
+        <div className="puzzle-splash__frame">
+          <img
+            className="puzzle-splash__art"
+            src={puzzleSplash}
+            alt=""
+            width="1254"
+            height="1254"
+            decoding="async"
+            fetchPriority="high"
+            onError={() => setImageFailed(true)}
+          />
+          <span className="puzzle-splash__dots" aria-hidden="true">
+            <span className="puzzle-splash__dot" />
+            <span className="puzzle-splash__dot" />
+            <span className="puzzle-splash__dot" />
+          </span>
+        </div>
+      )}
     </div>
   );
 }

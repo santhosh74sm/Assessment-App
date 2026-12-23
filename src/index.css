@@ -89,6 +89,88 @@ body {
 
 *, *::before, *::after { box-sizing: border-box; }
 #root { min-height: 100vh; min-width: 0; }
+
+.puzzle-splash {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: clamp(0.5rem, 2vmin, 1.5rem);
+  background: radial-gradient(ellipse at center, #e9d9f5 0%, #d9c3ed 60%, #aa80c9 100%);
+  color: #3a185a;
+}
+
+html.dark .puzzle-splash {
+  background: radial-gradient(ellipse at center, #e3d0f0 0%, #765291 64%, #251431 100%);
+  color: #fff2ce;
+}
+
+.puzzle-splash__frame {
+  position: relative;
+  width: min(100%, 90svh, 900px);
+  aspect-ratio: 1;
+}
+
+.puzzle-splash__art {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  -webkit-mask-image: radial-gradient(ellipse 50% 50% at center, #000 66%, transparent 100%);
+  mask-image: radial-gradient(ellipse 50% 50% at center, #000 66%, transparent 100%);
+  animation: puzzle-splash-enter 450ms ease-out both;
+}
+
+.puzzle-splash__dots {
+  position: absolute;
+  top: 76%;
+  left: 50%;
+  display: flex;
+  gap: clamp(8px, 2vmin, 18px);
+  transform: translateX(-50%);
+}
+
+.puzzle-splash__dot {
+  display: block;
+  width: clamp(7px, 1.8vmin, 18px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: #9f5cc9;
+  animation: puzzle-splash-dot 1s ease-in-out infinite;
+}
+
+.puzzle-splash__dot:nth-child(2) {
+  background: #74329e;
+  animation-delay: 160ms;
+}
+
+.puzzle-splash__dot:nth-child(3) {
+  background: #ac71d0;
+  animation-delay: 320ms;
+}
+
+.puzzle-splash__fallback {
+  font-family: var(--font-sans);
+  font-size: clamp(1rem, 2.5vw, 1.25rem);
+  font-weight: 600;
+  text-align: center;
+}
+
+@keyframes puzzle-splash-enter {
+  from { opacity: 0.75; transform: scale(0.985); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes puzzle-splash-dot {
+  0%, 60%, 100% { opacity: 0.5; transform: translateY(0); }
+  30% { opacity: 1; transform: translateY(-40%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .puzzle-splash__art { animation: none; }
+  .puzzle-splash__dot { animation: none; opacity: 1; }
+}
+
 button, input, select, textarea { font: inherit; }
 button { touch-action: manipulation; }
 img, svg, video, canvas { max-width: 100%; }
