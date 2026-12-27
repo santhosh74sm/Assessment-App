@@ -8,6 +8,7 @@ import crypto from 'crypto';
 import { sharedStore } from '../services/sharedStore.ts';
 import type { LoginReservation } from '../services/sharedStore.ts';
 import { AuthSessionModel, UserModel } from '../../database/models.ts';
+import { canonicalStudentProfile } from './studentProfile.ts';
 import { internalHttpError } from '../errors/httpError.ts';
 import {
   exceedsPasswordByteLimit,
@@ -200,6 +201,8 @@ router.post('/auth/login', loginRateLimiter, parseJson1MiB, async (req: Request,
 
     setAuthCookies(res, accessToken, refreshToken, csrfToken, shouldEnforceSecureCookie(req));
 
+    res.setHeader('Cache-Control', 'private, no-store');
+
     return res.json({
       token: accessToken,
       csrfToken,
@@ -215,6 +218,7 @@ router.post('/auth/login', loginRateLimiter, parseJson1MiB, async (req: Request,
         section: user.section,
         schoolAdmissionNumber: user.schoolAdmissionNumber,
         uniqueStudentId: user.uniqueStudentId,
+        ...(user.role === 'student' ? { studentProfile: canonicalStudentProfile(user.studentProfile) } : {}),
       },
     });
   } catch (err: any) {
@@ -339,6 +343,8 @@ router.post('/auth/refresh', refreshRateLimiter, parseJson1MiB, async (req: Requ
 
     setAuthCookies(res, newAccessToken, newRefreshToken, newCsrfToken, shouldEnforceSecureCookie(req));
 
+    res.setHeader('Cache-Control', 'private, no-store');
+
     return res.json({
       success: true,
       token: newAccessToken,
@@ -355,6 +361,7 @@ router.post('/auth/refresh', refreshRateLimiter, parseJson1MiB, async (req: Requ
         section: user.section,
         schoolAdmissionNumber: user.schoolAdmissionNumber,
         uniqueStudentId: user.uniqueStudentId,
+        ...(user.role === 'student' ? { studentProfile: canonicalStudentProfile(user.studentProfile) } : {}),
       },
     });
   } catch (err: any) {
@@ -578,6 +585,7 @@ router.get('/auth/me', authenticate, async (req: Request, res: Response, next: e
       });
     }
 
+    res.setHeader('Cache-Control', 'private, no-store');
     return res.json({
       id: user._id.toString(),
       username: user.username,
@@ -590,6 +598,7 @@ router.get('/auth/me', authenticate, async (req: Request, res: Response, next: e
       section: user.section,
       schoolAdmissionNumber: user.schoolAdmissionNumber,
       uniqueStudentId: user.uniqueStudentId,
+      ...(user.role === 'student' ? { studentProfile: canonicalStudentProfile(user.studentProfile) } : {}),
       csrfToken,
       token: req.token,
     });

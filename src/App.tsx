@@ -169,6 +169,7 @@ export default function App() {
 import { getCsrfToken, setCsrfToken } from './utils/csrf.ts';
 import { authClient, isLogoutPending, getLogoutPendingStage, setLogoutPendingStage, clearLogoutPending, setAuthenticatedSession, getAuthenticatedTokenVersion, getAuthenticatedSessionKey, publishConfirmedLogout, subscribeConfirmedLogout, subscribePossibleSessionInvalidation } from './auth/authClient.ts';
 import type { ValidatedAuthenticatedUser, ApiErrorResponse } from './types.ts';
+import type { VerifiedPasswordSession } from './components/ForcePasswordModal.tsx';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -603,13 +604,25 @@ function AppContent() {
     }
   };
 
-  const handlePasswordChangeComplete = (newToken?: string, newCsrfToken?: string) => {
-    if (newToken) setToken(newToken);
-    if (currentUser && newToken) setAuthenticatedSession(currentUser.id, newToken);
-    if (newCsrfToken) setCsrfToken(newCsrfToken);
-    if (currentUser) {
-      setCurrentUser({ ...currentUser, mustChangePassword: false });
-    }
+  const handlePasswordChangeComplete = (session: VerifiedPasswordSession): boolean => {
+    const active = currentUserRef.current;
+    if (!active || active.id !== session.user.id || active.role !== session.user.role ||
+        session.user.mustChangePassword || isLogoutPending()) return false;
+    setToken(session.token);
+    setAuthenticatedSession(active.id, session.token);
+    setCsrfToken(session.csrfToken);
+    setCurrentUser(session.user);
+    return true;
+  };
+
+  const handlePasswordDifferentAccount = (expectedId: string, session: VerifiedPasswordSession): boolean => {
+    if (currentUserRef.current?.id !== expectedId || session.user.id === expectedId || isLogoutPending()) return false;
+    setToken(session.token);
+    setAuthenticatedSession(session.user.id, session.token);
+    setCsrfToken(session.csrfToken);
+    setCurrentUser(session.user);
+    setLoginAccountMismatch(session.user.username);
+    return true;
   };
 
   if (logoutPending) {
@@ -658,9 +671,14 @@ function AppContent() {
           {/* Force Password Change Modal if first login */}
           {currentUser.mustChangePassword && (
             <ForcePasswordModal
+              key={getAuthenticatedSessionKey(currentUser.id, token)}
+              userId={currentUser.id}
+              role={currentUser.role}
               username={currentUser.username}
               token={token}
               onSuccess={handlePasswordChangeComplete}
+              onDifferentAccount={(session) => handlePasswordDifferentAccount(currentUser.id, session)}
+              onReturnToSignIn={handleLogout}
             />
           )}
 
@@ -670,7 +688,7 @@ function AppContent() {
           )}
 
 
-          {currentUser.role === 'student' && (
+          {currentUser.role === 'student' && !currentUser.mustChangePassword && (
             <StudentPortal key={getAuthenticatedSessionKey(currentUser.id, token)} token={token || ''} user={currentUser} onLogout={handleLogout} />
           )}
         </Suspense>

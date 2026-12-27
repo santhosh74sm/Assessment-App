@@ -20,6 +20,28 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+test('authentication transition cancels a stalled guarded refresh and releases waiting callers', async () => {
+  for (const mode of ['fetch', 'body', 'lock'] as const) {
+    let requestSignal: AbortSignal | undefined;
+    const client = createAuthClient({
+      locks: mode === 'lock' ? { request: () => new Promise<never>(() => {}) } : null,
+      fetcher: (_url, init) => {
+        requestSignal = init?.signal as AbortSignal | undefined;
+        return mode === 'body'
+          ? Promise.resolve({ ok: true, status: 200, json: () => new Promise<never>(() => {}) } as unknown as Response)
+          : new Promise<Response>(() => {});
+      },
+    });
+    const refresh = client.refresh();
+    await Promise.resolve();
+    const transition = client.beginTransition();
+    await Promise.race([transition, new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`${mode} transition stuck`)), 250))]);
+    const outcome = await refresh;
+    assert.ok(outcome.status === 'stale' || outcome.status === 'unavailable');
+    if (mode !== 'lock') assert.equal(requestSignal?.aborted, true);
+  }
+});
+
 function fixture() {
   let access = false;
   let refreshVersion = 1;

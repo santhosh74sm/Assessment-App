@@ -8,6 +8,8 @@ import {
 } from 'lucide-react';
 import { FlameMiniGameCanvas, containDialogFocus, inertOutsideDialog } from './FlameMiniGameCanvas.tsx';
 import { ProfileMenu } from './ProfileMenu.tsx';
+import { StudentOnboarding } from './StudentOnboarding.tsx';
+import { isStudentProfile, shouldShowStudentOnboarding } from '../studentProfile.ts';
 import { StudentDashboardList } from './StudentDashboardList.tsx';
 import confetti from 'canvas-confetti';
 import {
@@ -46,6 +48,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
   const assessmentListRequest = useRef(0);
   const assessmentListPending = useRef(false);
   const assessmentListCancel = useRef<(() => void) | null>(null);
+  const hasShownOnboarding = useRef(false);
   const hasPresentedAssessmentList = useRef(false);
   const lastReturnRefreshAt = useRef(0);
   const [activeTest, setActiveTest] = useState<StudentAssignmentView | null>(null);
@@ -931,6 +934,18 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
 
   const currentQ = activeTest?.questions?.[0];
   const isDashboard = !activeTest && !testResult;
+  const canonicalProfile = isStudentProfile(studentProfile.studentProfile) ? studentProfile.studentProfile : null;
+  const showOnboarding = shouldShowStudentOnboarding({
+    mustChangePassword: user.mustChangePassword,
+    profile: canonicalProfile,
+    assessmentStatus: assessmentList.status,
+    hasInProgressAssessment: assessmentList.status === 'success' && assessmentList.tests.some((test) => test.status === 'IN_PROGRESS'),
+    hasActiveTest: !!activeTest,
+    hasTestResult: !!testResult,
+  });
+  useEffect(() => { if (showOnboarding) hasShownOnboarding.current = true; }, [showOnboarding]);
+  const keepOnboardingDuringRefresh = hasShownOnboarding.current && assessmentList.status !== 'success' &&
+    !!canonicalProfile && !canonicalProfile.completed && !user.mustChangePassword && !activeTest && !testResult;
   const displayStudentName = studentProfile?.studentName || studentProfile?.username || user?.studentName || user?.username;
   const assessmentGroups = useMemo(
     () => assessmentList.status === 'success' ? groupStudentAssessments(assessmentList.tests) : null,
@@ -978,6 +993,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
 
       {/* Main Body */}
       <main className="flex-1 p-4 sm:p-6 md:p-8 max-w-5xl mx-auto w-full student-portal-main">
+        {(showOnboarding || keepOnboardingDuringRefresh) && canonicalProfile ? <StudentOnboarding key={user.id} name={displayStudentName} token={token} profile={canonicalProfile} assessmentCheckFailed={assessmentList.status === 'error'} assessmentReady={assessmentList.status === 'success'} onRetryAssessments={loadStudentTests} onSaved={(profile) => setStudentProfile((prev) => ({ ...prev, studentProfile: profile }))} /> : <>
         {errorMsg && (
           <div
             role="alert"
@@ -1250,6 +1266,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
             </div>
           </div>
         )}
+        </>}
       </main>
     </div>
   );

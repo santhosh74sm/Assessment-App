@@ -99,15 +99,29 @@ export function createAuthClient(options: {
   let generation = 0;
   let initialization: Promise<AuthResult> | null = null;
   let refreshing: Promise<AuthResult> | null = null;
+  const pendingControllers = new Set<AbortController>();
 
-  async function checkMe(): Promise<AuthResult> {
+  function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+    if (signal.aborted) return Promise.reject(new DOMException('Authentication transition cancelled', 'AbortError'));
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = () => reject(new DOMException('Authentication transition cancelled', 'AbortError'));
+      signal.addEventListener('abort', onAbort, { once: true });
+      void work.then(
+        (value) => { signal.removeEventListener('abort', onAbort); resolve(value); },
+        (error) => { signal.removeEventListener('abort', onAbort); reject(error); },
+      );
+    });
+  }
+
+  async function checkMe(signal: AbortSignal): Promise<AuthResult> {
     if (isLogoutPending()) return { status: 'anonymous' };
+    if (signal.aborted) return { status: 'unavailable' };
     try {
-      const response = await fetcher('/api/auth/me', { credentials: 'same-origin' });
+      const response = await abortable(fetcher('/api/auth/me', { credentials: 'same-origin', signal }), signal);
       if (isLogoutPending()) return { status: 'anonymous' };
       if (response.status === 401) return { status: 'anonymous' };
       if (!response.ok) return { status: 'unavailable' };
-      const user: unknown = await response.json();
+      const user: unknown = await abortable(response.json(), signal);
       return isUser(user) ? {
         status: 'authenticated', user,
         token: typeof user.token === 'string' ? user.token : undefined,
@@ -118,13 +132,14 @@ export function createAuthClient(options: {
     }
   }
 
-  async function doRefresh(): Promise<AuthResult> {
+  async function doRefresh(signal: AbortSignal): Promise<AuthResult> {
     if (isLogoutPending()) return { status: 'anonymous' };
+    if (signal.aborted) return { status: 'unavailable' };
     try {
-      const response = await fetcher('/api/auth/refresh', { method: 'POST', credentials: 'same-origin' });
+      const response = await abortable(fetcher('/api/auth/refresh', { method: 'POST', credentials: 'same-origin', signal }), signal);
       if (isLogoutPending()) return { status: 'anonymous' };
       if (response.ok) {
-        const body: unknown = await response.json();
+        const body: unknown = await abortable(response.json(), signal);
         if (!body || typeof body !== 'object') return { status: 'unavailable' };
         const data = body as Record<string, unknown>;
         if (!isUser(data.user)) return { status: 'unavailable' };
@@ -135,12 +150,12 @@ export function createAuthClient(options: {
         };
       }
       if (response.status !== 401) return { status: 'unavailable' };
-      const failure: unknown = await response.json().catch(() => null);
+      const failure: unknown = await abortable(response.json().catch(() => null), signal);
       const rotationUncertain = Boolean(failure && typeof failure === 'object' &&
         (failure as Record<string, unknown>).error === 'Refresh token has already been used or revoked. Please sign in again.');
       // A different tab may have rotated the cookie. Recheck after its response arrives.
       for (let attempt = 0; attempt < 2; attempt++) {
-        const current = await checkMe();
+        const current = await checkMe(signal);
         if (current.status !== 'anonymous') return current;
         if (attempt === 0) await pause(150);
       }
@@ -155,17 +170,19 @@ export function createAuthClient(options: {
   function refresh(): Promise<AuthResult> {
     if (refreshing) return refreshing;
     const started = generation;
+    const controller = new AbortController();
+    pendingControllers.add(controller);
     const work = (async (): Promise<AuthResult> => {
       const result = locks?.request
-        ? await locks.request('puzzles-auth-refresh', async () => {
-            const current = await checkMe();
-            return current.status === 'anonymous' ? doRefresh() : current;
-          })
-        : await doRefresh();
+        ? await abortable(locks.request('puzzles-auth-refresh', async () => {
+            const current = await checkMe(controller.signal);
+            return current.status === 'anonymous' ? doRefresh(controller.signal) : current;
+          }), controller.signal)
+        : await doRefresh(controller.signal);
       return started === generation ? result : { status: 'stale' };
     })().catch((): AuthResult => ({ status: 'unavailable' }));
     refreshing = work;
-    void work.finally(() => { if (refreshing === work) refreshing = null; });
+    void work.finally(() => { pendingControllers.delete(controller); if (refreshing === work) refreshing = null; });
     return work;
   }
 
@@ -173,18 +190,23 @@ export function createAuthClient(options: {
     if (isLogoutPending()) return Promise.resolve({ status: 'anonymous' });
     if (initialization) return initialization;
     const started = generation;
+    const controller = new AbortController();
+    pendingControllers.add(controller);
     const work = (async (): Promise<AuthResult> => {
-      const current = await checkMe();
+      const current = await checkMe(controller.signal);
       if (started !== generation) return { status: 'stale' };
       const result = current.status === 'anonymous' ? await refresh() : current;
       return started === generation ? result : { status: 'stale' };
     })();
     initialization = work;
-    void work.finally(() => { if (initialization === work) initialization = null; });
+    void work.finally(() => { pendingControllers.delete(controller); if (initialization === work) initialization = null; });
     return work;
   }
 
-  function invalidate(): void { generation++; }
+  function invalidate(): void {
+    generation++;
+    for (const controller of pendingControllers) controller.abort();
+  }
 
   async function beginTransition(): Promise<void> {
     invalidate();

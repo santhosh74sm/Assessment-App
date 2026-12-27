@@ -7,6 +7,7 @@ import { createSchoolsStudentsRouter } from './schoolsStudents.ts';
 import { createQuestionsRouter } from './questions.ts';
 import { createPublishingRouter } from './publishing.ts';
 import { createStudentAssessmentsRouter } from './studentAssessments.ts';
+import { createStudentProfileRouter } from './studentProfile.ts';
 import {
   answerRateLimiter,
   canonicalizeRequestValue,
@@ -38,6 +39,7 @@ router.use(cookieParsingFallback);
 // 1. AUTHENTICATION & PASSWORD MANAGEMENT
 // ==========================================
 router.use(createAuthenticationRouter({ parseJson1MiB, loginRateLimiter, refreshRateLimiter, forgotPasswordRateLimiter, escapeRegExp }));
+router.use(createStudentProfileRouter());
 
 // ==========================================
 // 2. SUPER ADMIN: SCHOOL WORKSPACE MANAGEMENT

@@ -21,6 +21,24 @@ const checkCode = transformSync(
   { loader: 'ts', target: 'es2022' },
 ).code;
 
+test('mandatory password change does not mount StudentPortal or start protected student requests', () => {
+  const branch = extract(/currentUser\.role === 'student'(?: && !currentUser\.mustChangePassword)? && \([\s\S]*?<StudentPortal[\s\S]*?\n          \)/);
+  const code = transformSync(`return ${branch};`, { loader: 'tsx', target: 'es2022', jsx: 'transform' }).code;
+  const mount = new Function('React', 'currentUser', 'StudentPortal', 'getAuthenticatedSessionKey',
+    'token', 'handleLogout', code) as (...args: unknown[]) => React.ReactNode;
+  const requests: string[] = [];
+  const StudentPortal = () => { requests.push('/api/student/tests'); return React.createElement('div', null, 'Student portal'); };
+  const render = (mustChangePassword: boolean) => renderToStaticMarkup(mount(
+    React, { id: 'u1', role: 'student', mustChangePassword }, StudentPortal,
+    () => 'session', 'token', () => undefined,
+  ));
+
+  assert.equal(render(true), '');
+  assert.deepEqual(requests, []);
+  assert.equal(render(false), '<div>Student portal</div>');
+  assert.deepEqual(requests, ['/api/student/tests']);
+});
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (error: Error) => void;

@@ -21,6 +21,17 @@ export interface AuthenticatedUser {
   schoolAdmissionNumber?: string;
   csrfToken?: string;
   token?: string;
+  studentProfile?: StudentProfile;
+}
+
+export interface StudentProfile {
+  gender?: 'male' | 'female';
+  dateOfBirth?: string;
+  selectedTalents: string[];
+  customTalents: string[];
+  revision: number;
+  completed: boolean;
+  completedAt?: string;
 }
 
 export type ValidatedAuthenticatedUser = AuthenticatedUser & { id: string };

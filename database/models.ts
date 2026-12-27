@@ -9,6 +9,16 @@ mongoose.set('autoCreate', false);
 // ==========================================
 // 1. USER SCHEMA & MODEL
 // ==========================================
+export const STUDENT_TALENT_IDS = ['drawing', 'music', 'singing', 'dancing', 'sports', 'acting', 'coding', 'mathematics', 'science', 'problem_solving', 'logical_thinking', 'creativity', 'reading', 'writing', 'storytelling', 'public_speaking', 'leadership', 'teamwork', 'photography', 'crafts', 'chess', 'gardening', 'cooking', 'designing'] as const;
+const studentTalentSet = new Set<string>(STUDENT_TALENT_IDS);
+const studentTalentNames = new Set(STUDENT_TALENT_IDS.map(id => id.replaceAll('_', ' ')));
+const validStudentDate = (v: string) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  const [y, m, d] = v.split('-').map(Number);
+  const leap = y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0);
+  return y >= 1 && m >= 1 && m <= 12 && d >= 1 && d <= [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1] && v <= new Date().toISOString().slice(0, 10);
+};
+const validCustomTalents = (values: string[]) => values.length <= 10 && values.every(v => typeof v === 'string' && v === v.trim().normalize('NFC') && v.length <= 100 && Buffer.byteLength(v, 'utf8') <= 200 && [...v].length <= 50 && v.length > 0 && !/[\p{Cc}\p{Cs}\p{Cf}]/u.test(v) && !studentTalentNames.has(v.toLocaleLowerCase().replaceAll('_', ' '))) && new Set(values.map(v => v.toLocaleLowerCase())).size === values.length;
 export interface IUserDocument extends Document {
   id?: string;
   username: string;
@@ -25,6 +35,14 @@ export interface IUserDocument extends Document {
   schoolAdmissionNumber?: string;
   uniqueStudentId?: string;
   tokenVersion?: number;
+  studentProfile?: {
+    gender?: 'male' | 'female';
+    dateOfBirth?: string;
+    selectedTalents: string[];
+    customTalents: string[];
+    completedAt?: Date;
+    revision: number;
+  };
   createdAt: Date;
   updatedAt: Date;
 }
@@ -45,6 +63,17 @@ export const UserSchema = new Schema<IUserDocument>(
     schoolAdmissionNumber: { type: String, trim: true },
     uniqueStudentId: { type: String, index: true },
     tokenVersion: { type: Number, default: 0 },
+    studentProfile: {
+      type: new Schema({
+        gender: { type: String, enum: ['male', 'female'] },
+        dateOfBirth: { type: String, validate: validStudentDate },
+        selectedTalents: { type: [String], default: [], validate: (v: string[]) => v.length <= 24 && v.every(id => studentTalentSet.has(id)) && new Set(v).size === v.length },
+        customTalents: { type: [String], default: [], validate: validCustomTalents },
+        completedAt: { type: Date },
+        revision: { type: Number, required: true, min: 0, validate: Number.isSafeInteger },
+      }, { _id: false }),
+      default: undefined,
+    },
   },
   {
     timestamps: true,
@@ -55,6 +84,7 @@ export const UserSchema = new Schema<IUserDocument>(
         delete ret._id;
         delete ret.__v;
         delete ret.passwordHash;
+        delete ret.studentProfile;
         return ret;
       },
     },
@@ -65,6 +95,7 @@ export const UserSchema = new Schema<IUserDocument>(
         delete ret._id;
         delete ret.__v;
         delete ret.passwordHash;
+        delete ret.studentProfile;
         return ret;
       },
     },

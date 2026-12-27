@@ -1,24 +1,215 @@
-import { useState } from 'react';
-import { AlertCircle, KeyRound, Eye, EyeOff } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { AlertCircle, Eye, EyeOff, LockKeyhole, Monitor, Moon, Sun } from 'lucide-react';
 import { getAuthHeaders } from '../utils/csrf.ts';
+import { authClient } from '../auth/authClient.ts';
+import { fetchJsonWithTimeout } from '../utils/studentAnswerSave.ts';
+import { useTheme } from '../context/ThemeContext.tsx';
 import { PASSWORD_MIN_LENGTH_ERROR, validatePassword } from '../../shared/passwordPolicy.ts';
+import type { ValidatedAuthenticatedUser } from '../types.ts';
+import securityImage from '../assets/images/password-security.webp';
+import securityFallbackImage from '../assets/images/password-security.png';
+import './LoginPage.css';
+import './ForcePasswordModal.css';
 
 interface ForcePasswordModalProps {
+  userId: string;
+  role: ValidatedAuthenticatedUser['role'];
   username: string;
   token?: string | null;
-  onSuccess: (newToken?: string, newCsrfToken?: string) => void;
+  onSuccess: (session: VerifiedPasswordSession) => boolean;
+  onDifferentAccount: (session: VerifiedPasswordSession) => boolean;
+  onReturnToSignIn: () => void | Promise<void>;
 }
 
-export function ForcePasswordModal({ username, token, onSuccess }: ForcePasswordModalProps) {
+export type VerifiedPasswordSession = { user: ValidatedAuthenticatedUser; token: string; csrfToken: string };
+type StatusResult = { kind: 'complete'; session: VerifiedPasswordSession } |
+  { kind: 'different'; session: VerifiedPasswordSession } |
+  { kind: 'required' | 'invalid' | 'unavailable' };
+const UNCERTAIN_MESSAGE = "We couldn't confirm whether your password changed. Please check its status before trying again.";
+const SIGN_IN_MESSAGE = 'Your password may have changed. Please sign in again using your new password.';
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function PuzzleMark() {
+  return <svg viewBox="0 0 48 48" fill="none" aria-hidden="true"><path d="M4 4h17v7c0 2 1 3 3 3s3-1 3-3V4h17v17h-7c-2 0-3 1-3 3s1 3 3 3h7v17H27v-7c0-2-1-3-3-3s-3 1-3 3v7H4V27h7c2 0 3-1 3-3s-1-3-3-3H4V4Z" fill="currentColor"/><circle cx="24" cy="24" r="5" fill="#F8D56B"/></svg>;
+}
+
+export function ForcePasswordModal({ userId, role, username, token, onSuccess, onDifferentAccount, onReturnToSignIn }: ForcePasswordModalProps) {
+  const { theme, setTheme } = useTheme();
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [recovery, setRecovery] = useState<'none' | 'uncertain' | 'invalid' | 'different'>('none');
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const submitting = useRef(false);
+  const checkingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const operationRef = useRef(0);
+  const activeControllerRef = useRef<AbortController | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const firstInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const siblings = Array.from(dialog.parentElement?.children ?? []).filter(
+      (item): item is HTMLElement => item !== dialog && item instanceof HTMLElement,
+    ).map((element) => ({ element, wasInert: element.inert }));
+    siblings.forEach(({ element }) => { element.inert = true; });
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    firstInputRef.current?.focus();
+    const keepFocus = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); return; }
+      if (event.key !== 'Tab') return;
+      const focusable = Array.from(dialog.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled])'));
+      if (focusable.length === 0) { event.preventDefault(); dialog.focus(); return; }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (!dialog.contains(document.activeElement)) { event.preventDefault(); (event.shiftKey ? last : first).focus(); }
+      else if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    };
+    document.addEventListener('keydown', keepFocus, true);
+    return () => {
+      mountedRef.current = false;
+      operationRef.current++;
+      activeControllerRef.current?.abort();
+      activeControllerRef.current = null;
+      submitting.current = false;
+      checkingRef.current = false;
+      document.removeEventListener('keydown', keepFocus, true);
+      siblings.forEach(({ element, wasInert }) => { element.inert = wasInert; });
+      document.body.style.overflow = previousOverflow;
+      if (previousFocus?.isConnected) previousFocus.focus();
+    };
+  }, []);
+
+  const isCurrent = (generation: number) => mountedRef.current && operationRef.current === generation;
+  const markUncertain = () => {
+    setNewPassword('');
+    setConfirmPassword('');
+    setRecovery('uncertain');
+    setError(UNCERTAIN_MESSAGE);
+    setStatusError(null);
+  };
+
+  const reconcileSession = async (): Promise<StatusResult> => {
+    const controller = new AbortController();
+    activeControllerRef.current = controller;
+    const timeout = setTimeout(() => controller.abort(), 10000);
+    let refreshStarted = false;
+    const readMe = () => fetchJsonWithTimeout(fetch, '/api/auth/me',
+      { credentials: 'same-origin', cache: 'no-store' }, 10000, controller.signal);
+    try {
+      let response = await readMe();
+      if (response.status === 401 && isRecord(response.body) && response.body.code === 'ACCESS_TOKEN_EXPIRED') {
+        // The old refresh token is invalid after a committed password change.
+        // Refresh is useful only for an access token that expired normally.
+        refreshStarted = true;
+        const refreshed = await new Promise<Awaited<ReturnType<typeof authClient.refresh>>>((resolve, reject) => {
+          const onAbort = () => reject(new DOMException('Status check timed out', 'AbortError'));
+          if (controller.signal.aborted) { onAbort(); return; }
+          controller.signal.addEventListener('abort', onAbort, { once: true });
+          void authClient.refresh().then(
+            (value) => { controller.signal.removeEventListener('abort', onAbort); resolve(value); },
+            (error) => { controller.signal.removeEventListener('abort', onAbort); reject(error); },
+          );
+        });
+        if (refreshed.status === 'anonymous') return { kind: 'invalid' };
+        if (refreshed.status !== 'authenticated') return { kind: 'unavailable' };
+        response = await readMe();
+      }
+      if (response.status === 401 || response.status === 403) return { kind: 'invalid' };
+      if (!response.ok || response.parseFailed || !isRecord(response.body)) return { kind: 'unavailable' };
+      const data = response.body;
+      if (typeof data.id !== 'string' || (data.role !== 'student' && data.role !== 'super_admin')) return { kind: 'unavailable' };
+      if (typeof data.username !== 'string' || typeof data.mustChangePassword !== 'boolean' ||
+          typeof data.token !== 'string' || !data.token || typeof data.csrfToken !== 'string' || !data.csrfToken) {
+        return { kind: 'unavailable' };
+      }
+      const session = { user: data as unknown as ValidatedAuthenticatedUser,
+        token: data.token, csrfToken: data.csrfToken };
+      if (data.id !== userId || data.role !== role) return { kind: 'different', session };
+      if (data.mustChangePassword) return { kind: 'required' };
+      return { kind: 'complete', session };
+    } catch {
+      return { kind: 'unavailable' };
+    } finally {
+      clearTimeout(timeout);
+      if (controller.signal.aborted && refreshStarted) authClient.invalidate();
+      if (activeControllerRef.current === controller) activeControllerRef.current = null;
+    }
+  };
+
+  const applyStatus = (result: StatusResult) => {
+    if (result.kind === 'complete') {
+      setNewPassword('');
+      setConfirmPassword('');
+      if (onSuccess(result.session)) return;
+      setRecovery('different');
+      setError('A different account is signed in. Return to sign in before continuing.');
+      return;
+    }
+    if (result.kind === 'different') {
+      setNewPassword('');
+      setConfirmPassword('');
+      if (onDifferentAccount(result.session)) return;
+      setRecovery('different');
+      setError('A different account is signed in. Return to sign in before continuing.');
+      return;
+    }
+    setNewPassword('');
+    setConfirmPassword('');
+    if (result.kind === 'invalid') {
+      setRecovery('invalid');
+      setError(SIGN_IN_MESSAGE);
+      setStatusError(null);
+    } else {
+      setRecovery('uncertain');
+      setError(UNCERTAIN_MESSAGE);
+      setStatusError(result.kind === 'required'
+        ? 'Password change is still required. The earlier request may still finish. Check again or return to sign in.'
+        : "We couldn't check your status. Check your connection and try again.");
+    }
+  };
+
+  const handleCheckStatus = async () => {
+    if (checkingRef.current || submitting.current) return;
+    checkingRef.current = true;
+    const generation = ++operationRef.current;
+    setChecking(true);
+    setStatusError(null);
+    try {
+      const result = await reconcileSession();
+      if (isCurrent(generation)) applyStatus(result);
+    } finally {
+      if (isCurrent(generation)) {
+        checkingRef.current = false;
+        setChecking(false);
+      }
+    }
+  };
+
+  const handleReturnToSignIn = () => {
+    ++operationRef.current;
+    activeControllerRef.current?.abort();
+    setNewPassword('');
+    setConfirmPassword('');
+    void onReturnToSignIn();
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting.current || recovery !== 'none') return;
     setError(null);
 
     const passwordValidation = validatePassword(newPassword);
@@ -26,146 +217,111 @@ export function ForcePasswordModal({ username, token, onSuccess }: ForcePassword
       setError(passwordValidation.error || PASSWORD_MIN_LENGTH_ERROR);
       return;
     }
-
     if (newPassword !== confirmPassword) {
       setError('Passwords do not match.');
       return;
     }
-
     if (newPassword.toLowerCase() === username.toLowerCase()) {
       setError('Please choose a password different from your username or ID.');
       return;
     }
 
+    submitting.current = true;
+    const generation = ++operationRef.current;
+    const controller = new AbortController();
+    activeControllerRef.current = controller;
     setLoading(true);
     try {
-      const headers = getAuthHeaders(token);
-
-      const res = await fetch('/api/auth/change-password', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers,
+      const response = await fetchJsonWithTimeout(fetch, '/api/auth/change-password', {
+        method: 'POST', credentials: 'same-origin', headers: getAuthHeaders(token),
         body: JSON.stringify({ newPassword }),
-      });
-
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Unable to update password. Please try again.');
+      }, 15000, controller.signal);
+      if (!isCurrent(generation)) return;
+      const body = isRecord(response.body) ? response.body : null;
+      if (response.status === 400 && !response.parseFailed) {
+        setError(typeof body?.error === 'string' ? body.error : 'Unable to update password. Please try again.');
+      } else if (response.status === 401 || response.status === 403) {
+        applyStatus({ kind: 'invalid' });
+      } else if (response.status === 200 && !response.parseFailed && body?.success === true &&
+          typeof body.token === 'string' && body.token && typeof body.csrfToken === 'string' && body.csrfToken) {
+        const status = await reconcileSession();
+        if (isCurrent(generation)) applyStatus(status);
+      } else {
+        markUncertain();
       }
-
-      onSuccess(data.token, data.csrfToken);
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Something went wrong. Please try again.');
+    } catch {
+      if (isCurrent(generation)) markUncertain();
     } finally {
-      setLoading(false);
+      if (activeControllerRef.current === controller) activeControllerRef.current = null;
+      if (isCurrent(generation)) {
+        submitting.current = false;
+        setLoading(false);
+      }
     }
   };
 
-  return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="force-password-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 dark:bg-black/80 backdrop-blur-xs p-4"
-    >
-      <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-7 shadow-xl text-slate-900 dark:text-white">
-        <div className="w-11 h-11 rounded-xl bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 flex items-center justify-center mb-4 border border-amber-200 dark:border-amber-800/60 shadow-2xs">
-          <KeyRound className="w-5 h-5" />
+  return <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="force-password-modal-title"
+    className="login-page force-password-page" tabIndex={-1}>
+    <div className="login-shell force-password-shell">
+      <div className="login-topbar">
+        <div className="login-brand"><span className="login-mark-wrap"><PuzzleMark /></span><span>Puzzles</span></div>
+        <div className="login-themes" role="group" aria-label="Appearance">
+          {([['light', Sun], ['dark', Moon], ['system', Monitor]] as const).map(([mode, Icon]) =>
+            <button key={mode} type="button" onClick={() => setTheme(mode)} className={theme === mode ? 'selected' : ''}
+              aria-label={`${mode} theme`} aria-pressed={theme === mode} title={`${mode} theme`}><Icon size={16} aria-hidden="true" /></button>)}
         </div>
-
-        <h2 id="force-password-modal-title" className="text-xl font-bold tracking-tight text-slate-900 dark:text-white text-balance">
-          Please Set a New Password
-        </h2>
-        <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-1 mb-5 leading-relaxed">
-          To keep your account safe, please create a new password before you continue.
-        </p>
-
-        {error && (
-          <div
-            role="alert"
-            aria-live="assertive"
-            className="mb-4 p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-rose-800 dark:text-rose-200 text-xs flex items-center gap-2"
-          >
-            <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
-            <span>{error}</span>
+      </div>
+      <div className="login-content force-password-content">
+        <section className="login-welcome force-password-welcome" aria-label="A safe start with Puzzles">
+          <div className="force-password-art" aria-hidden="true"><picture><source srcSet={securityImage} type="image/webp" /><img src={securityFallbackImage} width="1536" height="1024" alt="" decoding="async" /></picture></div>
+          <div className="login-welcome-copy force-password-welcome-copy">
+            <span className="login-eyebrow">SECURE · LEARN · GROW</span>
+            <h2>Set a New <span>Password</span></h2>
+            <p>Keep your account safe and continue your learning journey.</p>
           </div>
-        )}
-
-        <form onSubmit={handleSubmit} noValidate className="space-y-4">
-          <div>
-            <label htmlFor="new-password" className="block text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-              New Password
-            </label>
-            <div className="relative">
-              <input
-                id="new-password"
-                autoFocus
-                type={showNewPassword ? 'text' : 'password'}
-                required
-                aria-describedby="new-password-help"
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="Enter new password"
-                className="w-full pl-3.5 pr-10 py-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 text-sm transition-all"
-              />
-              <button
-                type="button"
-                onClick={() => setShowNewPassword((prev) => !prev)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors p-1 focus:outline-none cursor-pointer"
-                aria-label={showNewPassword ? 'Hide password' : 'Show password'}
-                title={showNewPassword ? 'Hide password' : 'Show password'}
-              >
-                {showNewPassword ? (
-                  <EyeOff className="w-4 h-4" />
-                ) : (
-                  <Eye className="w-4 h-4" />
-                )}
-              </button>
+        </section>
+        <div className="login-card force-password-card">
+          <header className="login-heading"><h1 id="force-password-modal-title">Please Set a New Password</h1>
+            <p>To keep your account safe, please create a new password before you continue.</p></header>
+          {error && <div id="force-password-error" role="alert" aria-live="assertive" className="login-alert">
+            <AlertCircle aria-hidden="true" size={18} /><span>{error}</span></div>}
+          <form onSubmit={handleSubmit} noValidate className="login-form">
+            <div className="login-field"><label htmlFor="new-password">New Password</label>
+              <div className="login-input-wrap force-password-input-wrap"><LockKeyhole aria-hidden="true" size={18} />
+                <input ref={firstInputRef} id="new-password" type={showNewPassword ? 'text' : 'password'} required
+                  disabled={recovery !== 'none' || loading}
+                  autoComplete="new-password" aria-describedby={`new-password-help${error ? ' force-password-error' : ''}`}
+                  aria-invalid={!!error} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="Enter new password" />
+                <button type="button" className="force-password-show" onClick={() => setShowNewPassword((prev) => !prev)}
+                  aria-label={showNewPassword ? 'Hide new password' : 'Show new password'} aria-pressed={showNewPassword}
+                  title={showNewPassword ? 'Hide new password' : 'Show new password'}>
+                  {showNewPassword ? <EyeOff size={19} aria-hidden="true" /> : <Eye size={19} aria-hidden="true" />}</button>
+              </div>
+              <p id="new-password-help" className="force-password-help">Minimum 8 characters. Uppercase, lowercase, numbers, and symbols are optional.</p>
             </div>
-            <p id="new-password-help" className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-              Minimum 8 characters. Uppercase, lowercase, numbers, and symbols are optional.
-            </p>
-          </div>
-
-          <div>
-            <label htmlFor="confirm-password" className="block text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-              Confirm New Password
-            </label>
-            <div className="relative">
-              <input
-                id="confirm-password"
-                type={showConfirmPassword ? 'text' : 'password'}
-                required
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                placeholder="Type new password again"
-                className="w-full pl-3.5 pr-10 py-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 text-sm transition-all"
-              />
-              <button
-                type="button"
-                onClick={() => setShowConfirmPassword((prev) => !prev)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors p-1 focus:outline-none cursor-pointer"
-                aria-label={showConfirmPassword ? 'Hide password' : 'Show password'}
-                title={showConfirmPassword ? 'Hide password' : 'Show password'}
-              >
-                {showConfirmPassword ? (
-                  <EyeOff className="w-4 h-4" />
-                ) : (
-                  <Eye className="w-4 h-4" />
-                )}
-              </button>
+            <div className="login-field"><label htmlFor="confirm-password">Confirm New Password</label>
+              <div className="login-input-wrap force-password-input-wrap"><LockKeyhole aria-hidden="true" size={18} />
+                <input id="confirm-password" type={showConfirmPassword ? 'text' : 'password'} required
+                  disabled={recovery !== 'none' || loading}
+                  autoComplete="new-password" aria-invalid={!!error} aria-describedby={error ? 'force-password-error' : undefined}
+                  value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} placeholder="Type new password again" />
+                <button type="button" className="force-password-show" onClick={() => setShowConfirmPassword((prev) => !prev)}
+                  aria-label={showConfirmPassword ? 'Hide confirmation password' : 'Show confirmation password'} aria-pressed={showConfirmPassword}
+                  title={showConfirmPassword ? 'Hide confirmation password' : 'Show confirmation password'}>
+                  {showConfirmPassword ? <EyeOff size={19} aria-hidden="true" /> : <Eye size={19} aria-hidden="true" />}</button>
+              </div>
             </div>
-          </div>
-
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full mt-2 py-2.5 rounded-lg font-semibold bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white shadow-xs transition-all disabled:opacity-50 cursor-pointer text-sm"
-          >
-            {loading ? 'Creating new password...' : 'Create New Password'}
-          </button>
-        </form>
+            <button type="submit" disabled={loading || recovery !== 'none'} aria-busy={loading} className="login-primary force-password-submit">
+              <LockKeyhole size={18} aria-hidden="true" />{loading ? 'Creating new password...' : 'Create New Password'}</button>
+          </form>
+          {recovery !== 'none' && <div className="force-password-recovery" aria-live="polite">
+            {statusError && <p role="status" className="force-password-recovery-note">{statusError}</p>}
+            {recovery === 'uncertain' && <button type="button" className="login-primary" disabled={checking || loading}
+              aria-busy={checking} onClick={() => void handleCheckStatus()}>{checking ? 'Checking status...' : 'Check Status'}</button>}
+            <button type="button" className="login-back" disabled={checking || loading} onClick={handleReturnToSignIn}>Return to Sign In</button>
+          </div>}
+        </div>
       </div>
     </div>
-  );
+  </div>;
 }
