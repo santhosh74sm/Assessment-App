@@ -956,6 +956,10 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
     if (assessmentList.status === 'success') hasPresentedAssessmentList.current = true;
   }, [assessmentList]);
 
+  if ((showOnboarding || keepOnboardingDuringRefresh) && canonicalProfile) {
+    return <StudentOnboarding key={user.id} name={displayStudentName} token={token} profile={canonicalProfile} assessmentCheckFailed={assessmentList.status === 'error'} assessmentReady={assessmentList.status === 'success'} onRetryAssessments={loadStudentTests} onSaved={(profile) => setStudentProfile((prev) => ({ ...prev, studentProfile: profile }))} />;
+  }
+
   return (
     <div className={`min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col student-portal ${isDashboard ? 'student-dashboard' : 'student-assessment'}`}>
       {/* Top Navbar */}
@@ -993,7 +997,6 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
 
       {/* Main Body */}
       <main className="flex-1 p-4 sm:p-6 md:p-8 max-w-5xl mx-auto w-full student-portal-main">
-        {(showOnboarding || keepOnboardingDuringRefresh) && canonicalProfile ? <StudentOnboarding key={user.id} name={displayStudentName} token={token} profile={canonicalProfile} assessmentCheckFailed={assessmentList.status === 'error'} assessmentReady={assessmentList.status === 'success'} onRetryAssessments={loadStudentTests} onSaved={(profile) => setStudentProfile((prev) => ({ ...prev, studentProfile: profile }))} /> : <>
         {errorMsg && (
           <div
             role="alert"
@@ -1266,7 +1269,6 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
             </div>
           </div>
         )}
-        </>}
       </main>
     </div>
   );
