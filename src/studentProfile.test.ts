@@ -23,6 +23,7 @@ test('completed and missing profiles bypass onboarding', () => {
 });
 
 test('calendar validation follows backend UTC date contract', () => {
+  assert.equal(validDateOfBirth('', '2025-01-01'), false);
   assert.equal(validDateOfBirth('2024-02-29', '2025-01-01'), true);
   assert.equal(validDateOfBirth('2023-02-29', '2025-01-01'), false);
   assert.equal(validDateOfBirth('2024-04-31', '2025-01-01'), false);
@@ -36,9 +37,10 @@ test('approved talents and custom duplicate and length rules', () => {
   assert.equal(customTalentError('MUSIC', []), 'That talent is already listed.');
   assert.equal(customTalentError('Problem_Solving', []), 'That talent is already listed.');
   assert.equal(customTalentError('Poetry', ['poetry']), 'That talent is already listed.');
-  assert.equal(customTalentError('x'.repeat(51), []), 'Enter 1–50 characters (up to 100 UTF-16 units and 200 bytes), without control characters.');
-  assert.equal(customTalentError(`${' '.repeat(49)}Art`, []), 'Enter 1–50 characters (up to 100 UTF-16 units and 200 bytes), without control characters.');
-  assert.equal(customTalentError('Paint\u0000', []), 'Enter 1–50 characters (up to 100 UTF-16 units and 200 bytes), without control characters.');
+  assert.equal(customTalentError('   ', []), 'Type a talent to add.');
+  assert.equal(customTalentError('x'.repeat(51), []), 'Keep your talent name to 50 characters or fewer.');
+  assert.equal(customTalentError(`${' '.repeat(49)}Art`, []), 'Keep your talent name to 50 characters or fewer.');
+  assert.equal(customTalentError('Paint\u0000', []), 'Remove invisible or unsupported characters and try again.');
   assert.equal(customTalentError('Poetry', []), null);
 });
 

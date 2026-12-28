@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, CalendarDays, Check, Monitor, Moon, SkipForward, Sun } from 'lucide-react';
+import { ArrowLeft, ArrowRight, CalendarDays, Check, Monitor, Moon, Pencil, SkipForward, Sparkles, Sun } from 'lucide-react';
 import { authenticatedFetch } from '../auth/authClient.ts';
 import { getAuthHeaders } from '../utils/csrf.ts';
 import { useTheme } from '../context/ThemeContext.tsx';
@@ -10,11 +10,18 @@ import maleArt from '../assets/images/onboarding/avatar-male.webp';
 import femaleArt from '../assets/images/onboarding/avatar-female.webp';
 import defaultArt from '../assets/images/onboarding/avatar-default.webp';
 import birthdayArt from '../assets/images/onboarding/birthday-cake.webp';
-import talentArt from '../assets/images/student-onboarding/student-onboarding/talent-discovery.webp';
+import talentArt from '../assets/images/onboarding/talent-mascot.webp';
 import readyArt from '../assets/images/student-onboarding/student-onboarding/journey-ready.webp';
 import './StudentOnboarding.css';
 
 const steps = ['Welcome', 'Avatar', 'Birthday', 'Talent', 'Review'];
+const talentIcons: Record<(typeof TALENTS)[number], string> = {
+  drawing: '🎨', music: '🎵', singing: '🎤', dancing: '💃', sports: '⚽', acting: '🎭',
+  coding: '💻', mathematics: '🔢', science: '🔬', problem_solving: '🧩',
+  logical_thinking: '🧠', creativity: '✨', reading: '📚', writing: '✏️',
+  storytelling: '📖', public_speaking: '🎙️', leadership: '🌟', teamwork: '🤝',
+  photography: '📷', crafts: '🧵', chess: '♟️', gardening: '🌱', cooking: '🍳', designing: '🖌️',
+};
 const button = 'min-h-11 rounded-xl px-5 py-2.5 font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500 disabled:opacity-50';
 const secondary = `${button} border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700`;
 const primary = `${button} bg-indigo-600 text-white hover:bg-indigo-700`;
@@ -98,7 +105,7 @@ export function StudentOnboarding({ name, token, profile, onSaved, assessmentChe
       </nav>
       <svg className="student-onboarding-puzzle student-onboarding-puzzle-left" viewBox="0 0 48 48" aria-hidden="true"><path d="M4 4h17v7c0 2 1 3 3 3s3-1 3-3V4h17v17h-7c-2 0-3 1-3 3s1 3 3 3h7v17H27v-7c0-2-1-3-3-3s-3 1-3 3v7H4V27h7c2 0 3-1 3-3s-1-3-3-3H4V4Z" /></svg>
       <svg className="student-onboarding-puzzle student-onboarding-puzzle-right" viewBox="0 0 48 48" aria-hidden="true"><path d="M4 4h17v7c0 2 1 3 3 3s3-1 3-3V4h17v17h-7c-2 0-3 1-3 3s1 3 3 3h7v17H27v-7c0-2-1-3-3-3s-3 1-3 3v7H4V27h7c2 0 3-1 3-3s-1-3-3-3H4V4Z" /></svg>
-      <div className={`student-onboarding-stage ${step === 0 ? 'student-onboarding-welcome' : step === 1 ? 'student-onboarding-avatar' : step === 2 ? 'student-onboarding-birthday' : 'student-onboarding-legacy'}`}>
+      <div className={`student-onboarding-stage ${step === 0 ? 'student-onboarding-welcome' : step === 1 ? 'student-onboarding-avatar' : step === 2 ? 'student-onboarding-birthday' : step === 3 ? 'student-onboarding-talent' : 'student-onboarding-legacy'}`}>
         <div className="student-onboarding-art"><img src={step < 2 ? welcomeMascot : [birthdayArt, talentArt, readyArt][step - 2]} alt="" decoding="async" /></div>
         <div className="student-onboarding-copy" key={step}>
         {step === 0 && <><h1>Welcome!</h1><h2>Let’s get to know you!</h2><p className="student-onboarding-greeting">Welcome, {name}.</p><p>Complete a few simple steps to set up your profile and start your assessment journey.</p><p className="student-onboarding-optional">These details are optional and used for your student profile. You can skip any of them.</p></>}
@@ -114,13 +121,46 @@ export function StudentOnboarding({ name, token, profile, onSaved, assessmentChe
           </div>
           {dateOfBirth && !validDateOfBirth(dateOfBirth, today) && <p role="alert" className="student-onboarding-birthday-error">Enter a valid date that is not in the future.</p>}
         </>}
-        {step === 3 && <><h1 className="text-2xl font-bold">What do you enjoy?</h1><p className="text-sm text-slate-600 dark:text-slate-300">Pick any talents you like, add your own, or leave this blank.</p><div className="max-h-56 overflow-y-auto rounded-xl border border-slate-200 p-2 dark:border-slate-700"><div className="flex flex-wrap gap-2">{TALENTS.map((id) => <button type="button" key={id} aria-pressed={selectedTalents.includes(id)} onClick={() => setSelectedTalents((items) => items.includes(id) ? items.filter((item) => item !== id) : [...items, id])} className={`rounded-full border px-3 py-1.5 text-sm focus-visible:outline-2 focus-visible:outline-indigo-500 ${selectedTalents.includes(id) ? 'border-indigo-600 bg-indigo-600 text-white' : 'border-slate-300 text-slate-800 dark:border-slate-600 dark:text-slate-100'}`}>{id.replaceAll('_', ' ')}</button>)}</div></div><div><label htmlFor="custom-talent" className="block text-sm font-semibold">Add a talent</label><div className="mt-1 flex flex-wrap gap-2"><input id="custom-talent" value={customInput} onChange={(event) => { setCustomInput(event.target.value); setCustomError(null); }} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); addCustom(); } }} className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-slate-900 dark:border-slate-600 dark:bg-slate-800 dark:text-white" /><button type="button" onClick={addCustom} className={secondary}>Add</button></div>{customError && <p role="alert" className="mt-1 text-sm text-rose-700 dark:text-rose-300">{customError}</p>}</div><ul className="flex flex-wrap gap-2">{customTalents.map((talent) => <li key={talent} className="flex items-center gap-1 rounded-full bg-indigo-50 px-3 py-1 text-sm text-indigo-900 dark:bg-indigo-950 dark:text-indigo-100">{talent}<button type="button" aria-label={`Remove ${talent}`} onClick={() => setCustomTalents((items) => items.filter((item) => item !== talent))} className="rounded-full px-1 focus-visible:outline-2 focus-visible:outline-indigo-500">×</button></li>)}</ul></>}
+        {step === 3 && <>
+          <h1 className="student-onboarding-talent-title">Discover your <span>talents!</span></h1>
+          <p className="student-onboarding-talent-intro">Pick any talents you like, add your own, or leave this blank.</p>
+          <div className="student-onboarding-talent-options" role="group" aria-label="Talents">
+            {TALENTS.map((id) => {
+              const selected = selectedTalents.includes(id);
+              return <button type="button" key={id} aria-pressed={selected}
+                onClick={() => setSelectedTalents((items) => items.includes(id) ? items.filter((item) => item !== id) : [...items, id])}
+                className={`student-onboarding-talent-chip ${selected ? 'selected' : ''}`}>
+                <span className="student-onboarding-talent-icon" aria-hidden="true">{talentIcons[id]}</span>
+                <span>{id.replaceAll('_', ' ')}</span>
+                {selected && <Check size={16} aria-hidden="true" />}
+              </button>;
+            })}
+          </div>
+          <div className="student-onboarding-talent-custom">
+            <label htmlFor="custom-talent">Add a talent</label>
+            <div className="student-onboarding-talent-input-row">
+              <Pencil size={18} aria-hidden="true" />
+              <input id="custom-talent" value={customInput} placeholder="Type a talent"
+                onChange={(event) => { setCustomInput(event.target.value); setCustomError(null); }}
+                onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); if (customInput.trim()) addCustom(); } }} />
+              <button type="button" onClick={addCustom} disabled={!customInput.trim()} className="student-onboarding-talent-add">+ Add</button>
+            </div>
+            {customError && <p role="alert" className="student-onboarding-talent-error">{customError}</p>}
+          </div>
+          {customTalents.length > 0 && <div className="student-onboarding-talent-added">
+            <p className="student-onboarding-talent-added-label">Added talents</p>
+            <ul className="student-onboarding-talent-custom-list">{customTalents.map((talent) =>
+              <li key={talent}><Sparkles size={15} aria-hidden="true" /><span>{talent}</span>
+                <button type="button" aria-label={`Remove ${talent}`}
+                  onClick={() => setCustomTalents((items) => items.filter((item) => item !== talent))}>×</button></li>)}</ul>
+          </div>}
+        </>}
         {step === 4 && <><h1 className="text-2xl font-bold">Ready for your journey?</h1><p className="text-slate-600 dark:text-slate-300">Your Puzzles space is waiting. Review your choices or finish to save your profile.</p><dl className="space-y-2 rounded-xl bg-slate-50 p-4 text-sm dark:bg-slate-800"><div><dt className="font-semibold">Avatar</dt><dd>{gender ?? 'Default'}</dd></div><div><dt className="font-semibold">Birthday</dt><dd>{dateOfBirth || 'Not added'}</dd></div><div><dt className="font-semibold">Talents</dt><dd>{[...selectedTalents.map((id) => id.replaceAll('_', ' ')), ...customTalents].join(', ') || 'Not added'}</dd></div></dl></>}
         {error && <p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-800 dark:bg-rose-950 dark:text-rose-200">{error}</p>}
-        <div className={step < 3 ? 'student-onboarding-navigation' : 'flex flex-wrap gap-2 pt-2'}>
-          {step > 0 && <button type="button" disabled={busy} onClick={() => go(step - 1)} className={step < 3 ? 'student-onboarding-back' : secondary}>{step < 3 && <ArrowLeft size={19} aria-hidden="true" />}Back</button>}
+        <div className={step < 4 ? 'student-onboarding-navigation' : 'flex flex-wrap gap-2 pt-2'}>
+          {step > 0 && <button type="button" disabled={busy} onClick={() => go(step - 1)} className={step < 4 ? 'student-onboarding-back' : secondary}>{step < 4 && <ArrowLeft size={19} aria-hidden="true" />}Back</button>}
           {step === 2 && <button type="button" disabled={busy} onClick={() => { setDateOfBirth(''); go(3); }} className="student-onboarding-back">Skip<SkipForward size={19} aria-hidden="true" /></button>}
-          <button type="button" disabled={busy || (!assessmentReady && step === 4) || (!!completedElsewhere && step === 4) || (step === 2 && !!dateOfBirth && !validDateOfBirth(dateOfBirth, today))} onClick={() => step === 4 ? void finish() : go(step + 1)} className={step < 3 ? 'student-onboarding-next' : primary}>{busy ? 'Saving…' : step === 0 ? 'Let’s Begin' : step === 4 ? 'Finish' : 'Continue'}{step < 3 && <ArrowRight size={20} aria-hidden="true" />}</button>
+          <button type="button" disabled={busy || (!assessmentReady && step === 4) || (!!completedElsewhere && step === 4) || (step === 2 && !validDateOfBirth(dateOfBirth, today))} onClick={() => step === 4 ? void finish() : go(step + 1)} className={step < 4 ? 'student-onboarding-next' : primary}>{busy ? 'Saving…' : step === 0 ? 'Let’s Begin' : step === 4 ? 'Finish' : 'Continue'}{step < 4 && <ArrowRight size={20} aria-hidden="true" />}</button>
           {completedElsewhere && <button type="button" onClick={() => onSaved(completedElsewhere)} className={secondary}>Continue with saved profile</button>}
         </div>
       </div>

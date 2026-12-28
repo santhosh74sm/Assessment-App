@@ -33,9 +33,12 @@ export function normalizeCustomTalent(value: string): string {
 export function customTalentError(value: string, existing: string[]): string | null {
   const normalized = normalizeCustomTalent(value);
   const utf8Bytes = new TextEncoder().encode(value).length;
-  if (!value.trim() || value.length > 100 || [...value].length > 50 || utf8Bytes > 200 ||
-      /[\p{Cc}\p{Cs}\p{Cf}]/u.test(value)) {
-    return 'Enter 1–50 characters (up to 100 UTF-16 units and 200 bytes), without control characters.';
+  if (!value.trim()) return 'Type a talent to add.';
+  if (value.length > 100 || [...value].length > 50 || utf8Bytes > 200) {
+    return 'Keep your talent name to 50 characters or fewer.';
+  }
+  if (/[\p{Cc}\p{Cs}\p{Cf}]/u.test(value)) {
+    return 'Remove invisible or unsupported characters and try again.';
   }
   const folded = normalized.toLocaleLowerCase();
   if (talentNames.has(folded.replaceAll('_', ' ')) || existing.some((item) => item.toLocaleLowerCase() === folded)) {
