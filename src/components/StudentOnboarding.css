@@ -102,6 +102,29 @@
 .student-onboarding-wave-front { fill: #cd9ff1; }
 .student-onboarding[data-theme='dark'] .student-onboarding-wave-back { fill: #5e128f; }
 .student-onboarding[data-theme='dark'] .student-onboarding-wave-front { fill: #41076f; }
+.student-onboarding-birthday .student-onboarding-art { height: min(64vh, 500px); }
+.student-onboarding-birthday .student-onboarding-art img { width: min(100%, 530px); }
+.student-onboarding-birthday .student-onboarding-copy { width: 100%; padding: 2.5rem clamp(1.5rem, 3vw, 2.5rem) 1.75rem; border: 2px solid #d7b1f7; border-radius: 1.9rem; background: #ffffff5c; box-shadow: 0 12px 28px #7413bd12; text-align: center; }
+.student-onboarding[data-theme='dark'] .student-onboarding-birthday .student-onboarding-copy { border-color: #923bac; background: #410b595c; box-shadow: 0 12px 28px #08011342; }
+.student-onboarding-birthday-badge { position: absolute; top: 0; left: 50%; display: grid; place-items: center; width: 4.5rem; height: 4.5rem; border: 2px solid #d7b1f7; border-radius: 50%; color: #750ab9; background: linear-gradient(145deg, #faf0ff, #e8c5ff); box-shadow: 0 6px 16px #7614b32e; transform: translate(-50%, -50%); pointer-events: none; }
+.student-onboarding-birthday-badge svg { width: 2.4rem; height: 2.4rem; }
+.student-onboarding[data-theme='dark'] .student-onboarding-birthday-badge { border-color: #a747c7; color: #fff; background: linear-gradient(145deg, #9a30bc, #4e0a74); }
+.student-onboarding-birthday .student-onboarding-copy h1 { max-width: 14ch; margin: 0 auto; font-size: clamp(2.3rem, 3.6vw, 3.5rem); line-height: 1.04; }
+.student-onboarding-birthday .student-onboarding-copy h1 span { display: block; color: #8509cd; }
+.student-onboarding[data-theme='dark'] .student-onboarding-birthday .student-onboarding-copy h1 span { color: #e69bff; }
+.student-onboarding-birthday .student-onboarding-copy > p:not([role='alert']) { max-width: none; margin: 1rem auto 1.35rem; font-size: clamp(.95rem, 1.25vw, 1.15rem); }
+.student-onboarding-birthday-label { display: block; margin-bottom: .35rem; font-size: 1rem; font-weight: 750; text-align: left; }
+.student-onboarding-birthday-input { position: relative; }
+.student-onboarding-birthday-input input { display: block; width: 100%; min-width: 0; min-height: 3.5rem; padding: .7rem 3.4rem .7rem 1rem; border: 2px solid #cb9cf0; border-radius: .9rem; outline: none; color: var(--onboard-ink); background: #f5e7ff9c; font: inherit; font-size: 1.1rem; color-scheme: light; }
+.student-onboarding-birthday-input input:focus-visible { border-color: #9b24df; box-shadow: 0 0 0 3px #c84df344; }
+.student-onboarding-birthday-input input::-webkit-calendar-picker-indicator { width: 2rem; height: 2rem; opacity: 0; cursor: pointer; }
+.student-onboarding-birthday-input > svg { position: absolute; top: 50%; right: 1rem; width: 1.6rem; height: 1.6rem; color: #421067; transform: translateY(-50%); pointer-events: none; }
+.student-onboarding[data-theme='dark'] .student-onboarding-birthday-input input { border-color: #9852b1; background: #5722697a; color-scheme: dark; }
+.student-onboarding[data-theme='dark'] .student-onboarding-birthday-input > svg { color: #fff; }
+.student-onboarding-birthday .student-onboarding-copy .student-onboarding-birthday-error { margin: .5rem 0 0; color: #b42340; font-size: .9rem; text-align: left; }
+.student-onboarding[data-theme='dark'] .student-onboarding-birthday-error { color: #ffb6c5; }
+.student-onboarding-birthday .student-onboarding-navigation { display: grid; grid-template-columns: 1fr 1fr 1.4fr; gap: .75rem; margin-top: 1.35rem; }
+.student-onboarding-birthday .student-onboarding-navigation button { width: 100%; min-width: 0; max-width: none; }
 .student-onboarding-legacy { padding: clamp(1.7rem, 4vw, 3rem) 0; }
 .student-onboarding-legacy .student-onboarding-art { height: auto; }
 .student-onboarding-legacy .student-onboarding-art img { position: static; width: min(100%, 340px); max-width: 100%; max-height: 300px; transform: none; }
@@ -133,9 +156,12 @@
   .student-onboarding-puzzle { opacity: .45; }
   .student-onboarding-legacy .student-onboarding-art { height: auto; }
   .student-onboarding-legacy .student-onboarding-art img { position: static; width: min(100%, 340px); max-width: 100%; transform: none; }
+  .student-onboarding-birthday .student-onboarding-art { height: clamp(310px, 57vw, 390px); }
+  .student-onboarding-birthday .student-onboarding-art img { width: min(62vw, 420px); }
+  .student-onboarding-birthday .student-onboarding-copy { width: min(100%, 550px); margin: 1.5rem auto 0; }
 }
 @media (max-width: 520px) {
-  .student-onboarding:has(:is(.student-onboarding-welcome, .student-onboarding-avatar)) { min-height: max(100vh, 100dvh); }
+  .student-onboarding:has(:is(.student-onboarding-welcome, .student-onboarding-avatar, .student-onboarding-birthday)) { min-height: max(100vh, 100dvh); }
   .student-onboarding-shell { padding: max(.9rem, env(safe-area-inset-top)) max(.75rem, env(safe-area-inset-right)) max(4rem, env(safe-area-inset-bottom)) max(.75rem, env(safe-area-inset-left)); }
   .student-onboarding-logo { width: 2.45rem; height: 2.45rem; }
   .student-onboarding-logo svg { width: 1.8rem; height: 1.8rem; }
@@ -165,6 +191,17 @@
   .student-onboarding-navigation button { min-height: 3rem; padding-inline: 1rem; font-size: .9rem; }
   .student-onboarding-welcome .student-onboarding-next { max-width: 100%; }
   .student-onboarding-legacy .student-onboarding-copy { text-align: left; }
+  .student-onboarding-birthday .student-onboarding-art { height: clamp(210px, 65vw, 280px); }
+  .student-onboarding-birthday .student-onboarding-art img { width: min(70vw, 300px); }
+  .student-onboarding-birthday .student-onboarding-copy { margin-top: 1.25rem; padding: 2.2rem 1rem 1rem; border-radius: 1.5rem; }
+  .student-onboarding-birthday-badge { width: 3.6rem; height: 3.6rem; }
+  .student-onboarding-birthday-badge svg { width: 2rem; height: 2rem; }
+  .student-onboarding-birthday .student-onboarding-copy h1 { font-size: clamp(1.75rem, 7vw, 2.35rem); }
+  .student-onboarding-birthday .student-onboarding-copy > p:not([role='alert']) { margin: .7rem auto 1rem; font-size: .9rem; }
+  .student-onboarding-birthday-label { font-size: .9rem; }
+  .student-onboarding-birthday-input input { min-height: 3rem; font-size: 1rem; }
+  .student-onboarding-birthday .student-onboarding-navigation { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem; margin-top: 1rem; }
+  .student-onboarding-birthday .student-onboarding-navigation .student-onboarding-next { grid-column: 1 / -1; }
 }
 @media (prefers-reduced-motion: reduce) {
   .student-onboarding * { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; }
