@@ -264,13 +264,15 @@ export function ForcePasswordModal({ userId, role, username, token, onSuccess, o
     className="login-page force-password-page" tabIndex={-1}>
     <div className="login-shell force-password-shell">
       <div className="login-topbar">
-        <div className="login-brand"><span className="login-mark-wrap"><PuzzleMark /></span><span>Puzzles</span></div>
+        <div className="login-brand"><span className="login-mark-wrap"><PuzzleMark /></span><span>Puzzles<small>Assessment App</small></span></div>
         <div className="login-themes" role="group" aria-label="Appearance">
           {([['light', Sun], ['dark', Moon], ['system', Monitor]] as const).map(([mode, Icon]) =>
             <button key={mode} type="button" onClick={() => setTheme(mode)} className={theme === mode ? 'selected' : ''}
               aria-label={`${mode} theme`} aria-pressed={theme === mode} title={`${mode} theme`}><Icon size={16} aria-hidden="true" /></button>)}
         </div>
       </div>
+      <svg className="login-puzzle login-puzzle-left" viewBox="0 0 48 48" aria-hidden="true"><path d="M4 4h17v7c0 2 1 3 3 3s3-1 3-3V4h17v17h-7c-2 0-3 1-3 3s1 3 3 3h7v17H27v-7c0-2-1-3-3-3s-3 1-3 3v7H4V27h7c2 0 3-1 3-3s-1-3-3-3H4V4Z" /></svg>
+      <svg className="login-puzzle login-puzzle-right" viewBox="0 0 48 48" aria-hidden="true"><path d="M4 4h17v7c0 2 1 3 3 3s3-1 3-3V4h17v17h-7c-2 0-3 1-3 3s1 3 3 3h7v17H27v-7c0-2-1-3-3-3s-3 1-3 3v7H4V27h7c2 0 3-1 3-3s-1-3-3-3H4V4Z" /></svg>
       <div className="login-content force-password-content">
         <section className="login-welcome force-password-welcome" aria-label="A safe start with Puzzles">
           <div className="force-password-art" aria-hidden="true"><picture><source srcSet={securityImage} type="image/webp" /><img src={securityFallbackImage} width="1536" height="1024" alt="" decoding="async" /></picture></div>
@@ -322,6 +324,7 @@ export function ForcePasswordModal({ userId, role, username, token, onSuccess, o
           </div>}
         </div>
       </div>
+      <svg className="login-waves" viewBox="0 0 1440 150" preserveAspectRatio="none" aria-hidden="true"><path className="login-wave-back" d="M0 45C170-15 244 150 451 83S716 20 907 89s280-90 533-43v104H0Z"/><path className="login-wave-front" d="M0 93c172-55 211 90 431 25s264-64 466 5 329-88 543-12v39H0Z"/></svg>
     </div>
   </div>;
 }
