@@ -29,6 +29,11 @@ test('calendar validation follows backend UTC date contract', () => {
   assert.equal(validDateOfBirth('2024-04-31', '2025-01-01'), false);
   assert.equal(validDateOfBirth('2025-01-02', '2025-01-01'), false);
   assert.equal(validDateOfBirth('0000-01-01', '2025-01-01'), false);
+  assert.equal(validDateOfBirth('0555-05-04', '2025-05-04'), false);
+  assert.equal(validDateOfBirth('1800-01-01', '2025-05-04'), false);
+  assert.equal(validDateOfBirth('1905-05-04', '2025-05-04'), true);
+  assert.equal(validDateOfBirth('1905-05-03', '2025-05-04'), false);
+  assert.equal(validDateOfBirth('2025-05-04', '2025-05-04'), true);
 });
 
 test('approved talents and custom duplicate and length rules', () => {
@@ -61,6 +66,18 @@ test('Finish sends only the approved fields and accepts canonical completion', a
     gender: null, dateOfBirth: null, selectedTalents: [], customTalents: [], expectedRevision: 0, complete: true,
   });
   assert.equal((requests[0].init?.headers as Record<string, string>)['X-CSRF-Token'], 'csrf');
+});
+
+test('Finish includes the acknowledged draft revision without changing existing profile fields', async () => {
+  let body: Record<string, unknown> | null = null;
+  const saved = { ...profile, completed: true, revision: 1 };
+  const result = await saveStudentOnboarding(choices, 0, async (_url, init) => {
+    body = JSON.parse(String(init?.body));
+    return response(200, { studentProfile: saved });
+  }, {}, 3);
+  assert.equal(result.kind, 'saved');
+  assert.equal((body as Record<string, unknown> | null)?.expectedDraftRevision, 3);
+  assert.equal((body as Record<string, unknown> | null)?.complete, true);
 });
 
 test('validation and auth errors preserve the attempted choices without reconciliation', async () => {

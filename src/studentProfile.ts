@@ -1,5 +1,6 @@
 import type { StudentProfile } from './types.ts';
 import { fetchJsonWithTimeout } from './utils/studentAnswerSave.ts';
+import { validStudentBirthday } from '../shared/studentBirthday.ts';
 
 export const TALENTS = [
   'drawing', 'music', 'singing', 'dancing', 'sports', 'acting', 'coding', 'mathematics',
@@ -19,11 +20,7 @@ export function isStudentProfile(value: unknown): value is StudentProfile {
 }
 
 export function validDateOfBirth(value: string, today = new Date().toISOString().slice(0, 10)): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const [year, month, day] = value.split('-').map(Number);
-  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-  return year >= 1 && month >= 1 && month <= 12 && day >= 1 && day <= days[month - 1] && value <= today;
+  return validStudentBirthday(value, new Date(`${today}T00:00:00.000Z`));
 }
 
 export function normalizeCustomTalent(value: string): string {
@@ -75,6 +72,7 @@ export async function saveStudentOnboarding(
   revision: number,
   fetcher: (url: string, init?: RequestInit) => Promise<Response>,
   headers: Record<string, string>,
+  expectedDraftRevision?: number,
 ): Promise<OnboardingSaveResult> {
   const matches = (profile: StudentProfile) => profile.completed &&
     profile.gender === choices.gender && profile.dateOfBirth === choices.dateOfBirth &&
@@ -99,6 +97,7 @@ export async function saveStudentOnboarding(
         selectedTalents: choices.selectedTalents,
         customTalents: choices.customTalents,
         expectedRevision: revision,
+        ...(expectedDraftRevision === undefined ? {} : { expectedDraftRevision }),
         complete: true,
       }),
     }, 15000);

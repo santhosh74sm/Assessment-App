@@ -8,6 +8,7 @@ import { createQuestionsRouter } from './questions.ts';
 import { createPublishingRouter } from './publishing.ts';
 import { createStudentAssessmentsRouter } from './studentAssessments.ts';
 import { createStudentProfileRouter } from './studentProfile.ts';
+import { createStudentOnboardingDraftRouter } from './studentOnboardingDraft.ts';
 import {
   answerRateLimiter,
   canonicalizeRequestValue,
@@ -40,6 +41,7 @@ router.use(cookieParsingFallback);
 // ==========================================
 router.use(createAuthenticationRouter({ parseJson1MiB, loginRateLimiter, refreshRateLimiter, forgotPasswordRateLimiter, escapeRegExp }));
 router.use(createStudentProfileRouter());
+router.use(createStudentOnboardingDraftRouter());
 
 // ==========================================
 // 2. SUPER ADMIN: SCHOOL WORKSPACE MANAGEMENT

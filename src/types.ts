@@ -34,6 +34,18 @@ export interface StudentProfile {
   completedAt?: string;
 }
 
+export interface StudentOnboardingDraft {
+  schemaVersion: 1;
+  step: number;
+  gender?: 'male' | 'female';
+  dateOfBirth?: string;
+  selectedTalents: string[];
+  customTalents: string[];
+  revision: number;
+  updatedAt: string;
+  writeId: string;
+}
+
 export type ValidatedAuthenticatedUser = AuthenticatedUser & { id: string };
 
 export interface StudentAssessmentQuestion extends QuestionAttemptLog {

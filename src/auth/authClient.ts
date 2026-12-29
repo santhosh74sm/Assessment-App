@@ -1,5 +1,6 @@
 import type { ValidatedAuthenticatedUser } from '../types.ts';
 import { getCsrfToken, setCsrfToken } from '../utils/csrf.ts';
+import { createSecureUuid } from '../utils/secureUuid.ts';
 
 type Authenticated = { status: 'authenticated'; user: ValidatedAuthenticatedUser; token?: string; csrfToken?: string };
 export type AuthResult = Authenticated | { status: 'anonymous' | 'unavailable' | 'stale' };
@@ -18,17 +19,7 @@ function isLogoutEvent(value: unknown): value is LogoutEvent {
 
 export function publishConfirmedLogout(): void {
   let id: string;
-  try {
-    id = crypto.randomUUID();
-  } catch {
-    try {
-      const bytes = crypto.getRandomValues(new Uint8Array(16));
-      bytes[6] = (bytes[6] & 0x0f) | 0x40;
-      bytes[8] = (bytes[8] & 0x3f) | 0x80;
-      const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
-      id = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-    } catch { return; }
-  }
+  try { id = createSecureUuid(); } catch { return; }
   const event: LogoutEvent = { type: 'confirmed-logout', id };
   try {
     const channel = new BroadcastChannel(CONFIRMED_LOGOUT_CHANNEL);
