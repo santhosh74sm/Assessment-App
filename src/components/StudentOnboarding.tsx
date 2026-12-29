@@ -18,10 +18,9 @@ import femaleArt from '../assets/images/onboarding/avatar-female.webp';
 import defaultArt from '../assets/images/onboarding/avatar-default.webp';
 import birthdayArt from '../assets/images/onboarding/birthday-cake.webp';
 import talentArt from '../assets/images/onboarding/talent-mascot.webp';
-import readyArt from '../assets/images/student-onboarding/student-onboarding/journey-ready.webp';
 import './StudentOnboarding.css';
 
-const steps = ['Welcome', 'Avatar', 'Birthday', 'Talent', 'Review'];
+const steps = ['Welcome', 'Avatar', 'Birthday', 'Talent'];
 const monthNames = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const talentIcons: Record<(typeof TALENTS)[number], string> = {
   drawing: '🎨', music: '🎵', singing: '🎤', dancing: '💃', sports: '⚽', acting: '🎭',
@@ -274,7 +273,7 @@ export function StudentOnboarding({ name, token, profile, onSaved, assessmentChe
   };
 
   const finish = async () => {
-    if (busyRef.current) return;
+    if (busyRef.current || !assessmentReady) return;
     if (dateOfBirth && !validDateOfBirth(dateOfBirth, today)) {
       setError('Choose a real date from the last 120 years, up to today, or select Skip.'); setStep(2); return;
     }
@@ -299,8 +298,8 @@ export function StudentOnboarding({ name, token, profile, onSaved, assessmentChe
         setError(result.kind === 'completed_elsewhere'
           ? 'This profile was completed with different choices in another session. Your choices are still here. Continue with the saved profile when ready.'
           : result.kind === 'conflict'
-          ? 'Your profile changed in another session. Review your choices and select Finish again to save them with the latest revision.'
-          : 'We could not confirm the save. Your choices are here. Review them, then select Finish to retry.');
+          ? 'Your profile changed in another session. Check your choices and select Finish again to save them with the latest revision.'
+          : 'We could not confirm the save. Your choices are here. Check them, then select Finish to retry.');
       }
     } catch (error) {
       if (!draftSaved) showRecoverableSaveError(error);
@@ -313,7 +312,7 @@ export function StudentOnboarding({ name, token, profile, onSaved, assessmentChe
 
   useEffect(() => {
     if (visibleRecovery === 'none') {
-      if (lastVisibleRecovery.current === 'assessment' && (assessmentReady || step !== 4)) lastVisibleRecovery.current = 'none';
+      if (lastVisibleRecovery.current === 'assessment' && (assessmentReady || step !== 3)) lastVisibleRecovery.current = 'none';
       if (lastVisibleRecovery.current === 'draft' && saveStatus === 'idle' && !busy && !retryBusy) lastVisibleRecovery.current = 'none';
       if (lastVisibleRecovery.current === 'conflict' && !draftConflict && saveStatus === 'idle') lastVisibleRecovery.current = 'none';
       return;
@@ -343,7 +342,7 @@ export function StudentOnboarding({ name, token, profile, onSaved, assessmentChe
           <li key={label} className={index === step ? 'current' : index < step ? 'complete' : ''} aria-current={step === index ? 'step' : undefined}>
             <span className="student-onboarding-progress-number">{index + 1}</span><span className="student-onboarding-progress-label">{label}</span>
           </li>)}</ol>
-        <p className="student-onboarding-step-count">Step {step + 1} of 5</p>
+        <p className="student-onboarding-step-count">Step {step + 1} of 4</p>
       </nav>
       <span className="student-onboarding-save-status" role="status" aria-live="polite">{saveStatus === 'saving' ? 'Saving progress' : ''}</span>
       {visibleRecovery !== 'none' && <div ref={recoveryRef} className="student-onboarding-recovery-slot">
@@ -365,8 +364,8 @@ export function StudentOnboarding({ name, token, profile, onSaved, assessmentChe
       </div>}
       <svg className="student-onboarding-puzzle student-onboarding-puzzle-left" viewBox="0 0 48 48" aria-hidden="true"><path d="M4 4h17v7c0 2 1 3 3 3s3-1 3-3V4h17v17h-7c-2 0-3 1-3 3s1 3 3 3h7v17H27v-7c0-2-1-3-3-3s-3 1-3 3v7H4V27h7c2 0 3-1 3-3s-1-3-3-3H4V4Z" /></svg>
       <svg className="student-onboarding-puzzle student-onboarding-puzzle-right" viewBox="0 0 48 48" aria-hidden="true"><path d="M4 4h17v7c0 2 1 3 3 3s3-1 3-3V4h17v17h-7c-2 0-3 1-3 3s1 3 3 3h7v17H27v-7c0-2-1-3-3-3s-3 1-3 3v7H4V27h7c2 0 3-1 3-3s-1-3-3-3H4V4Z" /></svg>
-      {restoreStatus !== 'ready' ? <div className="student-onboarding-stage student-onboarding-legacy" role="status"><div className="student-onboarding-copy"><h1>{restoreStatus === 'loading' ? 'Loading your progress…' : 'Could not load your progress'}</h1><p>{restoreStatus === 'auth' ? 'Your session has expired. Please sign in again.' : restoreStatus === 'error' ? 'We could not check your saved progress. Check your connection and retry.' : 'Checking your saved onboarding choices.'}</p>{restoreStatus === 'error' && <button type="button" className={primary} onClick={() => void restore()}>Retry</button>}</div></div> : <div className={`student-onboarding-stage ${step === 0 ? 'student-onboarding-welcome' : step === 1 ? 'student-onboarding-avatar' : step === 2 ? 'student-onboarding-birthday' : step === 3 ? 'student-onboarding-talent' : 'student-onboarding-legacy'}`}>
-        <div className="student-onboarding-art"><img src={step < 2 ? welcomeMascot : [birthdayArt, talentArt, readyArt][step - 2]} alt="" decoding="async" /></div>
+      {restoreStatus !== 'ready' ? <div className="student-onboarding-stage student-onboarding-legacy" role="status"><div className="student-onboarding-copy"><h1>{restoreStatus === 'loading' ? 'Loading your progress…' : 'Could not load your progress'}</h1><p>{restoreStatus === 'auth' ? 'Your session has expired. Please sign in again.' : restoreStatus === 'error' ? 'We could not check your saved progress. Check your connection and retry.' : 'Checking your saved onboarding choices.'}</p>{restoreStatus === 'error' && <button type="button" className={primary} onClick={() => void restore()}>Retry</button>}</div></div> : <div className={`student-onboarding-stage ${step === 0 ? 'student-onboarding-welcome' : step === 1 ? 'student-onboarding-avatar' : step === 2 ? 'student-onboarding-birthday' : 'student-onboarding-talent'}`}>
+        <div className="student-onboarding-art"><img src={step < 2 ? welcomeMascot : step === 2 ? birthdayArt : talentArt} alt="" decoding="async" /></div>
         <div className="student-onboarding-copy" key={step}>
         {step === 0 && <><h1>Welcome!</h1><h2>Let’s get to know you!</h2><p className="student-onboarding-greeting">Welcome, {name}.</p><p>Complete a few simple steps to set up your profile and start your assessment journey.</p><p className="student-onboarding-optional">These details are optional and used for your student profile. You can skip any of them.</p></>}
         {step === 1 && <><h1>Choose your avatar!</h1><p>Pick an avatar or skip it. Your profile will use the default avatar when no option is selected.</p><div className="student-onboarding-avatar-options">{([['male', maleArt, 'Male'], ['female', femaleArt, 'Female'], ['skip', defaultArt, 'Skip']] as const).map(([value, image, label]) => { const selected = value === 'skip' ? !gender : gender === value; return <button key={value} type="button" disabled={busy} aria-pressed={selected} onClick={() => setGender(value === 'skip' ? undefined : value)} className={`student-onboarding-avatar-option ${selected ? 'selected' : ''}`}><span className="student-onboarding-avatar-image"><img src={image} alt="" /></span><span className="student-onboarding-avatar-label">{label}</span>{selected && <Check className="student-onboarding-avatar-check" size={17} aria-hidden="true" />}</button>; })}</div></>}
@@ -433,12 +432,11 @@ export function StudentOnboarding({ name, token, profile, onSaved, assessmentChe
                   onClick={() => setCustomTalents((items) => items.filter((item) => item !== talent))}>×</button></li>)}</ul>
           </div>}
         </>}
-        {step === 4 && <><h1 className="text-2xl font-bold">Ready for your journey?</h1><p className="text-slate-600 dark:text-slate-300">Your Puzzles space is waiting. Review your choices or finish to save your profile.</p><dl className="space-y-2 rounded-xl bg-slate-50 p-4 text-sm dark:bg-slate-800"><div><dt className="font-semibold">Avatar</dt><dd>{gender ?? 'Default'}</dd></div><div><dt className="font-semibold">Birthday</dt><dd>{dateOfBirth || 'Not added'}</dd></div><div><dt className="font-semibold">Talents</dt><dd>{[...selectedTalents.map((id) => id.replaceAll('_', ' ')), ...customTalents].join(', ') || 'Not added'}</dd></div></dl></>}
         {error && !draftConflict && recoveryPanel !== 'draft' && <p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-800 dark:bg-rose-950 dark:text-rose-200">{error}</p>}
-        <div className={step < 4 ? 'student-onboarding-navigation' : 'flex flex-wrap gap-2 pt-2'}>
-          {step > 0 && <button type="button" disabled={busy || retryBusy || !!draftConflict || saveStatus === 'auth'} onClick={() => void go(step - 1, dateOfBirth, 'back')} className={`${step < 4 ? 'student-onboarding-back' : secondary} student-onboarding-nav-button`} aria-label={loadingAction === 'back' ? 'Saving progress' : undefined}><span className={`student-onboarding-nav-content${loadingAction === 'back' ? ' is-loading' : ''}`}>{step < 4 && <ArrowLeft size={19} aria-hidden="true" />}Back</span>{loadingAction === 'back' && <LoaderCircle className="student-onboarding-nav-spinner" aria-hidden="true" />}</button>}
+        <div className="student-onboarding-navigation">
+          {step > 0 && <button type="button" disabled={busy || retryBusy || !!draftConflict || saveStatus === 'auth'} onClick={() => void go(step - 1, dateOfBirth, 'back')} className="student-onboarding-back student-onboarding-nav-button" aria-label={loadingAction === 'back' ? 'Saving progress' : undefined}><span className={`student-onboarding-nav-content${loadingAction === 'back' ? ' is-loading' : ''}`}><ArrowLeft size={19} aria-hidden="true" />Back</span>{loadingAction === 'back' && <LoaderCircle className="student-onboarding-nav-spinner" aria-hidden="true" />}</button>}
           {step === 2 && <button type="button" disabled={busy || retryBusy || !!draftConflict || saveStatus === 'auth'} onClick={() => void go(3, '', 'skip')} className="student-onboarding-back student-onboarding-nav-button" aria-label={loadingAction === 'skip' ? 'Saving progress' : undefined}><span className={`student-onboarding-nav-content${loadingAction === 'skip' ? ' is-loading' : ''}`}>Skip<SkipForward size={19} aria-hidden="true" /></span>{loadingAction === 'skip' && <LoaderCircle className="student-onboarding-nav-spinner" aria-hidden="true" />}</button>}
-          <button type="button" disabled={busy || retryBusy || !!draftConflict || saveStatus === 'auth' || (!assessmentReady && step === 4) || (!!completedElsewhere && step === 4) || (step === 2 && !selectedBirthday)} onClick={() => step === 4 ? void finish() : void go(step + 1, step === 2 ? selectedBirthday : dateOfBirth)} className={`${step < 4 ? 'student-onboarding-next' : primary} student-onboarding-nav-button`} aria-label={loadingAction === 'primary' ? 'Saving progress' : undefined}><span className={`student-onboarding-nav-content${loadingAction === 'primary' ? ' is-loading' : ''}`}>{step === 0 ? 'Let’s Begin' : step === 4 ? 'Finish' : 'Continue'}{step < 4 && <ArrowRight size={20} aria-hidden="true" />}</span>{loadingAction === 'primary' && <LoaderCircle className="student-onboarding-nav-spinner" aria-hidden="true" />}</button>
+          <button type="button" disabled={busy || retryBusy || !!draftConflict || saveStatus === 'auth' || (!assessmentReady && step === 3) || (!!completedElsewhere && step === 3) || (step === 2 && !selectedBirthday)} onClick={() => step === 3 ? void finish() : void go(step + 1, step === 2 ? selectedBirthday : dateOfBirth)} className="student-onboarding-next student-onboarding-nav-button" aria-label={loadingAction === 'primary' ? 'Saving progress' : undefined}><span className={`student-onboarding-nav-content${loadingAction === 'primary' ? ' is-loading' : ''}`}>{step === 0 ? 'Let’s Begin' : step === 3 ? 'Finish' : 'Continue'}{step === 3 ? <Check size={20} aria-hidden="true" /> : <ArrowRight size={20} aria-hidden="true" />}</span>{loadingAction === 'primary' && <LoaderCircle className="student-onboarding-nav-spinner" aria-hidden="true" />}</button>
           {completedElsewhere && <button type="button" onClick={() => onSaved(completedElsewhere)} className={secondary}>Continue with saved profile</button>}
         </div>
       </div>

@@ -11,7 +11,7 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 export function parseOnboardingDraftBody(body: unknown) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
   const value = body as Record<string, unknown>;
-  if (Object.keys(value).some(key => !keys.has(key)) || !Number.isSafeInteger(value.step) || (value.step as number) < 0 || (value.step as number) > 4 || typeof value.writeId !== 'string' || !uuid.test(value.writeId)) return null;
+  if (Object.keys(value).some(key => !keys.has(key)) || !Number.isSafeInteger(value.step) || (value.step as number) < 0 || (value.step as number) > 3 || typeof value.writeId !== 'string' || !uuid.test(value.writeId)) return null;
   const profile = parseStudentProfileBody({ gender: value.gender, dateOfBirth: value.dateOfBirth, selectedTalents: value.selectedTalents, customTalents: value.customTalents, expectedRevision: value.expectedRevision, complete: false });
   return profile && { ...profile, step: value.step as number, writeId: value.writeId };
 }
@@ -20,7 +20,7 @@ export function canonicalOnboardingDraft(value: unknown) {
   const plain = value && typeof value === 'object' && 'toObject' in value && typeof value.toObject === 'function'
     ? value.toObject({ transform: false }) : value;
   const draft = plain && typeof plain === 'object' && !Array.isArray(plain) ? plain as Record<string, unknown> : null;
-  if (!draft || draft.schemaVersion !== 1 || !Number.isSafeInteger(draft.step) || (draft.step as number) < 0 || (draft.step as number) > 4 || !Number.isSafeInteger(draft.revision) || (draft.revision as number) < 1 || typeof draft.writeId !== 'string' || !uuid.test(draft.writeId) || !(draft.updatedAt instanceof Date) || !Number.isFinite(draft.updatedAt.getTime())) return null;
+  if (!draft || draft.schemaVersion !== 1 || !Number.isSafeInteger(draft.step) || (draft.step as number) < 0 || (draft.step as number) > 3 || !Number.isSafeInteger(draft.revision) || (draft.revision as number) < 1 || typeof draft.writeId !== 'string' || !uuid.test(draft.writeId) || !(draft.updatedAt instanceof Date) || !Number.isFinite(draft.updatedAt.getTime())) return null;
   // Legacy birthdays outside the new range must remain readable so the student can correct or skip them.
   if (draft.dateOfBirth !== undefined && typeof draft.dateOfBirth !== 'string') return null;
   const parsed = parseStudentProfileBody({ gender: draft.gender, dateOfBirth: null, selectedTalents: draft.selectedTalents, customTalents: draft.customTalents, expectedRevision: 0, complete: false });

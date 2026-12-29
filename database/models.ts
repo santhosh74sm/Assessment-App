@@ -87,7 +87,7 @@ export const UserSchema = new Schema<IUserDocument>(
     studentOnboardingDraft: {
       type: new Schema({
         schemaVersion: { type: Number, required: true, enum: [1] },
-        step: { type: Number, required: true, min: 0, max: 4, validate: Number.isSafeInteger },
+        step: { type: Number, required: true, min: 0, max: 3, validate: Number.isSafeInteger },
         gender: { type: String, enum: ['male', 'female'] },
         dateOfBirth: { type: String, validate: validStudentDate },
         selectedTalents: { type: [String], default: [], validate: (v: string[]) => v.length <= 24 && v.every(id => studentTalentSet.has(id)) && new Set(v).size === v.length },

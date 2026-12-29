@@ -66,7 +66,7 @@ export function createStudentProfileRouter() {
       ? { $eq: [{ $type: '$studentOnboardingDraft' }, 'missing'] }
       : { $and: [
         { $eq: ['$studentOnboardingDraft.revision', input.expectedDraftRevision] },
-        { $eq: ['$studentOnboardingDraft.step', 4] },
+        { $eq: ['$studentOnboardingDraft.step', 3] },
         { $eq: [{ $ifNull: ['$studentOnboardingDraft.gender', null] }, input.gender ?? null] },
         { $eq: [{ $ifNull: ['$studentOnboardingDraft.dateOfBirth', null] }, input.dateOfBirth ?? null] },
         { $eq: ['$studentOnboardingDraft.selectedTalents', { $literal: input.selectedTalents }] },

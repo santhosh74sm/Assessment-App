@@ -36,13 +36,13 @@ export function onboardingRecoveryPanel(
   if (hasDraftConflict) return 'conflict';
   if (saveStatus === 'error' || saveStatus === 'unconfirmed') return 'draft';
   if (saveStatus === 'auth' || saveStatus === 'saving') return 'none';
-  return step === 4 && assessmentCheckFailed ? 'assessment' : 'none';
+  return step === 3 && assessmentCheckFailed ? 'assessment' : 'none';
 }
 
 export function isOnboardingDraft(value: unknown): value is StudentOnboardingDraft {
   if (!value || typeof value !== 'object') return false;
   const draft = value as Partial<StudentOnboardingDraft>;
-  return draft.schemaVersion === 1 && Number.isSafeInteger(draft.step) && draft.step! >= 0 && draft.step! <= 4 &&
+  return draft.schemaVersion === 1 && Number.isSafeInteger(draft.step) && draft.step! >= 0 && draft.step! <= 3 &&
     Number.isSafeInteger(draft.revision) && draft.revision! >= 1 && typeof draft.updatedAt === 'string' &&
     typeof draft.writeId === 'string' && Array.isArray(draft.selectedTalents) && Array.isArray(draft.customTalents) &&
     (draft.gender === undefined || draft.gender === 'male' || draft.gender === 'female') &&

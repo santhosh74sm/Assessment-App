@@ -45,7 +45,7 @@
 .student-onboarding[data-theme='dark'] .student-onboarding-themes button { color: #d9b9ef; }
 .student-onboarding[data-theme='dark'] .student-onboarding-themes button.selected { color: #fff; }
 .student-onboarding-progress { position: relative; z-index: 1; width: min(100%, 820px); margin: clamp(.75rem, 1.6vw, 1.4rem) auto 0; }
-.student-onboarding-progress ol { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); padding: 0; margin: 0; list-style: none; }
+.student-onboarding-progress ol { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 0; margin: 0; list-style: none; }
 .student-onboarding-progress li { position: relative; display: grid; justify-items: center; gap: .35rem; min-width: 0; color: var(--onboard-ink); font-size: clamp(.75rem, 1.3vw, 1rem); font-weight: 750; text-align: center; }
 .student-onboarding-progress li:not(:last-child)::before { position: absolute; top: 1.3rem; left: calc(50% + 1.45rem); width: calc(100% - 2.9rem); height: 3px; background: var(--onboard-line); content: ''; }
 .student-onboarding-progress li.complete::before { background: #a019e5; }

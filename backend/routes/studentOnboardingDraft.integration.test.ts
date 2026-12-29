@@ -60,11 +60,13 @@ test('isolated database draft ownership, revisions and atomic completion', { tim
     const stepThree = { ...stepTwo, step: 3, writeId: crypto.randomUUID() };
     const race = await Promise.all([request(path, owner.token, 'PUT', stepTwo), request(path, owner.token, 'PUT', stepThree)]);
     assert.deepEqual(race.map(item => item.status).sort(), [200, 409]);
-    const review = { ...draft, step: 4, expectedRevision: 2, writeId: crypto.randomUUID() };
-    assert.equal((await request(path, owner.token, 'PUT', review)).status, 200);
+    assert.equal((await request(path, owner.token, 'PUT', { ...draft, step: 4, expectedRevision: 2, writeId: crypto.randomUUID() })).status, 400);
+    const talent = { ...draft, step: 3, selectedTalents: ['drawing'], customTalents: ['Robotics'], expectedRevision: 2, writeId: crypto.randomUUID() };
+    assert.equal((await request(path, owner.token, 'PUT', talent)).status, 200);
     const savedDraft = (await request(path, owner.token)).body.draft;
+    assert.equal(savedDraft.step, 3);
     assert.equal(savedDraft.revision, 3);
-    const finish = { gender: savedDraft.gender ?? null, dateOfBirth: null, selectedTalents: [], customTalents: [], expectedRevision: 0, expectedDraftRevision: savedDraft.revision, complete: true };
+    const finish = { gender: savedDraft.gender ?? null, dateOfBirth: null, selectedTalents: ['drawing'], customTalents: ['Robotics'], expectedRevision: 0, expectedDraftRevision: savedDraft.revision, complete: true };
     assert.equal((await request('/student/profile', owner.token, 'PUT', { ...finish, expectedDraftRevision: 1 })).status, 409);
     assert.equal((await request(path, owner.token)).body.draft.revision, 3);
     const completed = await request('/student/profile', owner.token, 'PUT', finish);
@@ -76,6 +78,13 @@ test('isolated database draft ownership, revisions and atomic completion', { tim
     assert.equal((await request(path, owner.token)).body.completed, true);
     assert.equal((await request(path, owner.token, 'PUT', { ...draft, writeId: crypto.randomUUID() })).status, 409);
     assert.equal('studentOnboardingDraft' in persisted!.toObject(), false);
+    const emptyDraft = { step: 3, gender: null, dateOfBirth: null, selectedTalents: [], customTalents: [], expectedRevision: 0, writeId: crypto.randomUUID() };
+    assert.equal((await request(path, other.token, 'PUT', emptyDraft)).status, 200);
+    const emptyFinish = { gender: null, dateOfBirth: null, selectedTalents: [], customTalents: [], expectedRevision: 0, expectedDraftRevision: 1, complete: true };
+    assert.equal((await request('/student/profile', other.token, 'PUT', emptyFinish)).status, 200);
+    const emptyProfile = await UserModel.findById(other.user._id);
+    assert.equal(emptyProfile?.studentProfile?.completedAt instanceof Date, true);
+    assert.equal(emptyProfile?.studentOnboardingDraft, undefined);
   } finally {
     if (server) await new Promise<void>(resolve => server!.close(() => resolve()));
     if (mongoose.connection.name === 'puzzles_assessment_local_test') {

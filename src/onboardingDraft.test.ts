@@ -44,10 +44,10 @@ test('draft save wrapper catches pre-request and asynchronous failures, then all
 });
 
 test('legacy out-of-range draft birthday returns to Birthday without losing other choices', () => {
-  const old = { ...draft, step: 4, selectedTalents: [...draft.selectedTalents], customTalents: [...draft.customTalents], dateOfBirth: '0555-05-04' };
+  const old = { ...draft, selectedTalents: [...draft.selectedTalents], customTalents: [...draft.customTalents], dateOfBirth: '0555-05-04' };
   assert.equal(restoredOnboardingStep(old, '2025-05-04'), 2);
-  assert.equal(restoredOnboardingStep({ ...old, dateOfBirth: '1905-05-04' }, '2025-05-04'), 4);
-  assert.equal(restoredOnboardingStep({ ...old, dateOfBirth: undefined }, '2025-05-04'), 4);
+  assert.equal(restoredOnboardingStep({ ...old, dateOfBirth: '1905-05-04' }, '2025-05-04'), 3);
+  assert.equal(restoredOnboardingStep({ ...old, dateOfBirth: undefined }, '2025-05-04'), 3);
   assert.deepEqual(old.selectedTalents, draft.selectedTalents);
 });
 
@@ -59,9 +59,9 @@ test('restores saved step and choices or starts from no draft; rejects failed re
   assert.deepEqual(await readOnboardingDraft(async () => Promise.reject(new Error('offline')), {}), { kind: 'error' });
 });
 
-test('refresh, re-login and another device receive the same saved step for all five pages', async () => {
-  for (let step = 0; step <= 4; step++) {
-    const saved = { ...draft, step, gender: step > 0 ? 'female' : undefined, selectedTalents: step > 2 ? ['drawing'] : [], customTalents: step > 3 ? ['Robotics'] : [] };
+test('refresh, re-login and another device receive the same saved step for all four pages', async () => {
+  for (let step = 0; step <= 3; step++) {
+    const saved = { ...draft, step, gender: step > 0 ? 'female' : undefined, selectedTalents: step > 2 ? ['drawing'] : [], customTalents: step > 2 ? ['Robotics'] : [] };
     const server = async () => response(200, { completed: false, draft: saved });
     for (const session of ['refresh', 're-login', 'other-device']) {
       const restored = await readOnboardingDraft(server, { 'X-Session-Test': session });
@@ -72,6 +72,10 @@ test('refresh, re-login and another device receive the same saved step for all f
       }
     }
   }
+});
+
+test('removed Review drafts are rejected by the client draft reader', async () => {
+  assert.deepEqual(await readOnboardingDraft(async () => response(200, { completed: false, draft: { ...draft, step: 4 } }), {}), { kind: 'error' });
 });
 
 test('writes destination step with full snapshot and no account identifier', async () => {
@@ -111,7 +115,7 @@ test('first and second offline Talent attempts show one draft recovery without r
     requests.push(`${init?.method ?? 'GET'} ${url}`);
     throw new Error('offline');
   };
-  assert.equal(onboardingRecoveryPanel(3, true, 'idle', false), 'none');
+  assert.equal(onboardingRecoveryPanel(3, true, 'idle', false), 'assessment');
   assert.equal(onboardingRecoveryPanel(3, true, 'saving', false), 'none');
   const first = await writeOnboardingDraft(attempt, offline, {});
   assert.equal(first.kind, 'unconfirmed');
@@ -126,18 +130,18 @@ test('first and second offline Talent attempts show one draft recovery without r
   ]);
 });
 
-test('assessment recovery is deferred to Review and follows draft recovery', () => {
-  for (let step = 0; step < 4; step++) {
+test('assessment recovery is deferred to Talent and follows draft recovery', () => {
+  for (let step = 0; step < 3; step++) {
     assert.equal(onboardingRecoveryPanel(step, true, 'idle', false), 'none');
     assert.equal(onboardingRecoveryPanel(step, true, 'error', false), 'draft');
   }
-  assert.equal(onboardingRecoveryPanel(4, true, 'idle', false), 'assessment');
-  assert.equal(onboardingRecoveryPanel(4, true, 'error', false), 'draft');
-  assert.equal(onboardingRecoveryPanel(4, true, 'unconfirmed', false), 'draft');
-  assert.equal(onboardingRecoveryPanel(4, true, 'idle', true), 'conflict');
-  assert.equal(onboardingRecoveryPanel(4, true, 'saving', false), 'none');
-  assert.equal(onboardingRecoveryPanel(4, true, 'auth', false), 'none');
-  assert.equal(onboardingRecoveryPanel(4, false, 'idle', false), 'none');
+  assert.equal(onboardingRecoveryPanel(3, true, 'idle', false), 'assessment');
+  assert.equal(onboardingRecoveryPanel(3, true, 'error', false), 'draft');
+  assert.equal(onboardingRecoveryPanel(3, true, 'unconfirmed', false), 'draft');
+  assert.equal(onboardingRecoveryPanel(3, true, 'idle', true), 'conflict');
+  assert.equal(onboardingRecoveryPanel(3, true, 'saving', false), 'none');
+  assert.equal(onboardingRecoveryPanel(3, true, 'auth', false), 'none');
+  assert.equal(onboardingRecoveryPanel(3, false, 'idle', false), 'none');
 });
 
 test('auth, validation, completion and conflicting tabs do not retry writes', async () => {

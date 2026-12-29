@@ -3,6 +3,20 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import postcss from 'postcss';
 
+test('onboarding renders four steps and Talent finishes with a check icon', () => {
+  const source = readFileSync(new URL('./StudentOnboarding.tsx', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('./StudentOnboarding.css', import.meta.url), 'utf8');
+  assert.match(source, /const steps = \['Welcome', 'Avatar', 'Birthday', 'Talent'\]/);
+  assert.match(source, /Step \{step \+ 1\} of 4/);
+  assert.match(css, /\.student-onboarding-progress ol \{[^}]*repeat\(4, minmax\(0, 1fr\)\)/);
+  assert.match(source, /step === 3 \? 'Finish' : 'Continue'/);
+  assert.match(source, /step === 3 \? <Check size=\{20\} aria-hidden="true" \/> : <ArrowRight/);
+  assert.doesNotMatch(source, /readyArt|step === 4|Step \{step \+ 1\} of 5/);
+  assert.match(css, /@media \(max-width: 800px\)/);
+  assert.match(css, /@media \(max-width: 520px\)/);
+  assert.match(css, /student-onboarding\[data-theme='dark'\]/);
+});
+
 test('all navigation and auto-save paths settle draft errors without advancing', () => {
   const source = readFileSync(new URL('./StudentOnboarding.tsx', import.meta.url), 'utf8');
   assert.match(source, /writeId: createSecureUuid\(\)/);
@@ -15,7 +29,7 @@ test('all navigation and auto-save paths settle draft errors without advancing',
   assert.match(source, /retryPending\.current = false;[\s\S]*?setRetryBusy\(false\)/);
   assert.match(source, /onClick=\{\(\) => void go\(step - 1, dateOfBirth, 'back'\)\}/);
   assert.match(source, /onClick=\{\(\) => void go\(3, '', 'skip'\)\}/);
-  assert.match(source, /step === 4 \? void finish\(\) : void go\(step \+ 1/);
+  assert.match(source, /step === 3 \? void finish\(\) : void go\(step \+ 1/);
 });
 
 test('recoverable draft error keeps Retry beside its message', () => {
@@ -67,12 +81,13 @@ test('common recovery slot preserves panel styles on mobile and in both themes',
   assert.doesNotMatch(css.toString(), /\.student-onboarding(?:\[data-theme='(?:dark|light)'\])? \.student-onboarding-save-recovery\s*\{[^}]*display:\s*none/);
 });
 
-test('assessment recovery uses the shared panel only on Review while Finish stays gated', () => {
+test('assessment recovery uses the shared panel only on Talent while Finish stays gated', () => {
   const source = readFileSync(new URL('./StudentOnboarding.tsx', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /student-onboarding-assessment-alert/);
   assert.match(source, /onboardingRecoveryPanel\(step, assessmentCheckFailed, saveStatus, !!draftConflict\)/);
   assert.match(source, /visibleRecovery === 'assessment'[\s\S]*?student-onboarding-assessment-recovery[\s\S]*?onClick=\{onRetryAssessments\}/);
-  assert.match(source, /!assessmentReady && step === 4/);
+  assert.match(source, /!assessmentReady && step === 3/);
+  assert.match(source, /if \(busyRef\.current \|\| !assessmentReady\) return/);
   const assessment = source.indexOf('className="student-onboarding-save-recovery student-onboarding-assessment-recovery"');
   const stage = source.indexOf('student-onboarding-stage', assessment);
   assert.ok(assessment > 0 && stage > assessment);
@@ -84,10 +99,10 @@ test('all recovery types use one conditional slot after progress and scroll only
   const progress = source.indexOf('<nav className="student-onboarding-progress"');
   const slot = source.indexOf("{visibleRecovery !== 'none' && <div ref={recoveryRef} className=\"student-onboarding-recovery-slot\">");
   const stage = source.indexOf('student-onboarding-stage', slot);
-  const navigation = source.indexOf("<div className={step < 4 ? 'student-onboarding-navigation'", stage);
+  const navigation = source.indexOf('<div className="student-onboarding-navigation">', stage);
   assert.ok(header >= 0 && header < progress && progress < slot && slot < stage && stage < navigation);
   assert.match(source.slice(slot, stage), /visibleRecovery === 'draft'[\s\S]*visibleRecovery === 'conflict'[\s\S]*visibleRecovery === 'assessment'/);
-  assert.match(source, /if \(visibleRecovery === 'none'\) \{[\s\S]*?lastVisibleRecovery\.current === 'assessment' && \(assessmentReady \|\| step !== 4\)/);
+  assert.match(source, /if \(visibleRecovery === 'none'\) \{[\s\S]*?lastVisibleRecovery\.current === 'assessment' && \(assessmentReady \|\| step !== 3\)/);
   assert.match(source, /lastVisibleRecovery\.current === 'draft' && saveStatus === 'idle' && !busy && !retryBusy/);
   assert.match(source, /if \(lastVisibleRecovery\.current === visibleRecovery\) return;/);
   assert.match(source, /bounds\.top < 0 \|\| bounds\.bottom > window\.innerHeight/);
