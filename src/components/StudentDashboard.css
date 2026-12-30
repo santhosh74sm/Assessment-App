@@ -111,7 +111,7 @@ html.dark .student-dashboard :is(button, a):focus-visible, html.dark .student-da
 .student-dashboard-profile-trigger { min-height: 2.9rem; border-color: #cfc9d8 !important; border-radius: .7rem !important; background: #fff !important; color: #241d35 !important; }
 .student-dashboard-profile-trigger:hover { background: #f4f2f8 !important; }
 .student-dashboard-profile-menu .bg-indigo-600 { background: #59358d !important; }
-.student-dashboard-profile-trigger span, .student-dashboard-profile-menu h4 { color: #241d35 !important; }
+.student-dashboard-profile-menu h4 { color: #241d35 !important; }
 .student-dashboard-profile-menu { border-color: #cfc9d8 !important; background: #fff !important; color: #241d35; animation: sd-menu-in .18s ease-out both; }
 .student-dashboard-profile-menu > div { border-color: #cfc9d8 !important; }
 .student-dashboard-profile-menu :is(p, .text-slate-500, .text-slate-600) { color: #655d70 !important; }
@@ -135,7 +135,7 @@ html.dark .student-dashboard :is(button, a):focus-visible, html.dark .student-da
 html.dark .student-dashboard-profile-trigger { background: #25202f !important; border-color: #5b5069 !important; color: #f5f1fa !important; }
 html.dark .student-dashboard-profile-trigger:hover { background: #332a3e !important; }
 html.dark .student-dashboard-profile-menu .bg-indigo-600 { background: #684599 !important; }
-html.dark .student-dashboard-profile-trigger span, html.dark .student-dashboard-profile-menu h4 { color: #f5f1fa !important; }
+html.dark .student-dashboard-profile-menu h4 { color: #f5f1fa !important; }
 html.dark .student-dashboard-profile-menu { background: #25202f !important; border-color: #5b5069 !important; color: #f5f1fa; }
 html.dark .student-dashboard-profile-menu > div, html.dark .student-dashboard-profile-menu .border-slate-200 { border-color: #5b5069 !important; }
 html.dark .student-dashboard-profile-menu :is(p, .text-slate-500, .text-slate-600) { color: #c9bfd2 !important; }
@@ -279,21 +279,28 @@ html.dark .student-assessment-mark { background: #684599; color: #fff; }
 
 /* Dashboard header mirrors the two-line onboarding brand and profile identity. */
 .student-dashboard .student-portal-header { min-height: 5.5rem; padding-block: .55rem; }
-.student-dashboard .student-dashboard-brand { gap: .85rem; font-size: 1.65rem; line-height: 1.05; }
+.student-dashboard .student-dashboard-brand { gap: .65rem; color: #25113f; font-family: 'Plus Jakarta Sans', system-ui, sans-serif; font-size: 1.55rem; font-weight: 800; letter-spacing: -.04em; line-height: 1.05; }
 .student-dashboard .student-dashboard-brand > span:last-child { display: flex; flex-direction: column; }
-.student-dashboard .student-dashboard-brand small { margin-top: .18rem; font-size: .64em; font-weight: 700; letter-spacing: 0; }
-.student-dashboard .student-dashboard-mark { width: 3.25rem; height: 3.25rem; background: linear-gradient(#d83cff, #8500d5); }
-.student-dashboard .student-dashboard-mark svg { width: 2rem; height: 2rem; }
+.student-dashboard .student-dashboard-brand small { margin-top: .12rem; font-size: .55em; font-weight: 750; letter-spacing: -.02em; }
+.student-dashboard .student-dashboard-mark { width: 3.1rem; height: 3.1rem; border-radius: .9rem; background: linear-gradient(140deg, #6732ba, #bd44ed); color: #fff; }
+.student-dashboard .student-dashboard-mark svg { width: 2.25rem; height: 2.25rem; }
 .student-dashboard .student-dashboard-profile-trigger { min-height: 3.55rem; max-width: min(46vw, 19rem); padding: .35rem .75rem !important; gap: .65rem !important; border-radius: 2rem !important; border-color: #c994f3 !important; background: #fff7ff !important; }
-.student-dashboard .student-dashboard-profile-trigger .student-dashboard-profile-avatar, .student-dashboard-profile-menu .student-dashboard-profile-avatar { width: 2.75rem; height: 2.75rem; flex: none; border-radius: 50%; object-fit: cover; border: 2px solid #c994f3; }
+.student-dashboard .student-dashboard-profile-trigger .student-dashboard-profile-avatar, .student-dashboard-profile-menu .student-dashboard-profile-avatar { width: 2.75rem; height: 2.75rem; flex: none; border-radius: 50%; object-fit: cover; border: 3px solid #b852ec; box-shadow: 0 0 0 2px #fff7ff, 0 2px 6px #7722a829; }
 .student-dashboard .student-dashboard-profile-trigger .student-dashboard-profile-labels { min-width: 0; }
 .student-dashboard .student-dashboard-profile-trigger .student-dashboard-profile-labels span { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.student-dashboard .student-dashboard-profile-trigger .student-dashboard-profile-labels span:first-child { font-size: .88rem; }
-.student-dashboard .student-dashboard-profile-trigger .student-dashboard-profile-labels span:last-child { font-size: .76rem; }
+.student-dashboard .student-dashboard-profile-trigger .student-dashboard-profile-labels span:first-child { color: #25113f; font-size: 1rem; font-weight: 800; letter-spacing: -.025em; }
+.student-dashboard .student-dashboard-profile-trigger .student-dashboard-profile-labels span:last-child { color: #56346e; font-size: .8rem; font-weight: 700; }
+.student-dashboard .student-dashboard-profile-trigger > svg:last-child { width: 1rem; height: 1rem; flex: none; color: #57237b; stroke-width: 2.6; }
 .student-dashboard-profile-menu { overflow-x: hidden !important; }
 .student-dashboard-profile-menu > div:first-child > div:first-child, .student-dashboard-profile-menu > div:first-child > div:first-child > div:last-child { min-width: 0; }
 .student-dashboard-profile-menu > div:first-child > div:first-child > div:last-child { flex: 1; }
 html.dark .student-dashboard .student-dashboard-profile-trigger { background: #280b37 !important; border-color: #9937ca !important; }
+html.dark .student-dashboard .student-dashboard-brand { color: #fff9ff; }
+html.dark .student-dashboard .student-dashboard-mark { background: linear-gradient(140deg, #6732ba, #bd44ed); }
+html.dark .student-dashboard .student-dashboard-profile-trigger .student-dashboard-profile-labels span:first-child { color: #fff9ff; }
+html.dark .student-dashboard .student-dashboard-profile-trigger .student-dashboard-profile-labels span:last-child { color: #ebcff4; }
+html.dark .student-dashboard .student-dashboard-profile-trigger .student-dashboard-profile-avatar { border-color: #d36af4; box-shadow: 0 0 0 2px #280b37, 0 2px 8px #d05af544; }
+html.dark .student-dashboard .student-dashboard-profile-trigger > svg:last-child { color: #efc9ff; }
 @media (max-width: 639px) {
   .student-dashboard .student-portal-header { min-height: 4.1rem; padding-block: .4rem; }
   .student-dashboard .student-dashboard-brand { gap: .55rem; font-size: 1.15rem; }
@@ -308,6 +315,7 @@ html.dark .student-dashboard .student-dashboard-profile-trigger { background: #2
   .student-dashboard .student-dashboard-mark { width: 2rem; height: 2rem; }
   .student-dashboard .student-dashboard-profile-trigger { max-width: 47vw; padding: .25rem .4rem !important; gap: .3rem !important; }
   .student-dashboard .student-dashboard-profile-trigger .student-dashboard-profile-avatar { width: 2rem; height: 2rem; }
-  .student-dashboard .student-dashboard-profile-trigger .student-dashboard-profile-labels span:first-child { font-size: .72rem; }
-  .student-dashboard .student-dashboard-profile-trigger .student-dashboard-profile-labels span:last-child { font-size: .65rem; }
+  .student-dashboard .student-dashboard-profile-trigger .student-dashboard-profile-labels span:first-child { font-size: .82rem; }
+  .student-dashboard .student-dashboard-profile-trigger .student-dashboard-profile-labels span:last-child { font-size: .72rem; }
+  .student-dashboard .student-dashboard-profile-trigger > svg:last-child { width: .9rem; height: .9rem; }
 }
