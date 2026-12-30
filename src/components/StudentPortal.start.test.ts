@@ -178,5 +178,5 @@ test('both dashboard buttons reflect pending state', () => {
   assert.match(source, /onStart=\{handleStartTest\}/);
   assert.match(listSource, /const action = displayStatus === 'ready' \|\| displayStatus === 'resume'/);
   assert.match(listSource, /onClick=\{\(\) => onStart\(assignmentId\)\}/);
-  assert.match(listSource, /disabled=\{pendingStartAssignmentId !== null\}/);
+  assert.match(listSource, /disabled=\{pendingStartAssignmentId !== null \|\| isRefreshing\}/);
 });

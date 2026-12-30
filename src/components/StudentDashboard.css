@@ -50,10 +50,6 @@ html.dark .student-dashboard, html.dark .student-assessment {
 .student-dashboard .student-dashboard-mark { display: grid; place-items: center; width: 2.5rem; height: 2.5rem; flex: none; border-radius: .75rem; background: var(--sd-accent); color: var(--sd-button-ink); }
 .student-dashboard .student-dashboard-mark svg { width: 1.65rem; height: 1.65rem; }
 html.dark .student-dashboard .student-dashboard-mark { background: #684599; color: #fff; }
-.student-dashboard .student-dashboard-header-identity { margin-left: clamp(.4rem, 2vw, 1.5rem); padding-left: clamp(.75rem, 2vw, 1.5rem); border-left: 1px solid var(--sd-border); }
-.student-dashboard .student-dashboard-student-name { display: block; max-width: min(28vw, 17rem); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--sd-ink); font-size: .85rem; font-weight: 700; }
-.student-dashboard .student-dashboard-header-identity p { max-width: min(28vw, 17rem); color: var(--sd-muted); font-family: inherit; }
-.student-dashboard .student-dashboard-header-id { display: none; }
 .student-dashboard main { width: min(100%, 74rem); padding: clamp(1.25rem, 3vw, 2.5rem) clamp(1rem, 4vw, 2rem) 4rem; }
 .student-dashboard-content { min-width: 0; }
 .student-dashboard-intro { margin-bottom: clamp(1.75rem, 4vw, 2.5rem); }
@@ -114,7 +110,7 @@ html.dark .student-dashboard :is(button, a):focus-visible, html.dark .student-da
 /* The menu and modal are portalled into body; their classes keep these rules student-only. */
 .student-dashboard-profile-trigger { min-height: 2.9rem; border-color: #cfc9d8 !important; border-radius: .7rem !important; background: #fff !important; color: #241d35 !important; }
 .student-dashboard-profile-trigger:hover { background: #f4f2f8 !important; }
-.student-dashboard-profile-trigger > div:first-child, .student-dashboard-profile-menu .bg-indigo-600 { background: #59358d !important; }
+.student-dashboard-profile-menu .bg-indigo-600 { background: #59358d !important; }
 .student-dashboard-profile-trigger span, .student-dashboard-profile-menu h4 { color: #241d35 !important; }
 .student-dashboard-profile-menu { border-color: #cfc9d8 !important; background: #fff !important; color: #241d35; animation: sd-menu-in .18s ease-out both; }
 .student-dashboard-profile-menu > div { border-color: #cfc9d8 !important; }
@@ -138,7 +134,7 @@ html.dark .student-dashboard :is(button, a):focus-visible, html.dark .student-da
 .student-dashboard-logout-modal button:last-child:hover { background: #732034 !important; }
 html.dark .student-dashboard-profile-trigger { background: #25202f !important; border-color: #5b5069 !important; color: #f5f1fa !important; }
 html.dark .student-dashboard-profile-trigger:hover { background: #332a3e !important; }
-html.dark .student-dashboard-profile-trigger > div:first-child, html.dark .student-dashboard-profile-menu .bg-indigo-600 { background: #684599 !important; }
+html.dark .student-dashboard-profile-menu .bg-indigo-600 { background: #684599 !important; }
 html.dark .student-dashboard-profile-trigger span, html.dark .student-dashboard-profile-menu h4 { color: #f5f1fa !important; }
 html.dark .student-dashboard-profile-menu { background: #25202f !important; border-color: #5b5069 !important; color: #f5f1fa; }
 html.dark .student-dashboard-profile-menu > div, html.dark .student-dashboard-profile-menu .border-slate-200 { border-color: #5b5069 !important; }
@@ -158,15 +154,11 @@ html.dark .student-dashboard-logout-modal button:last-child { background: #8c253
   .student-dashboard .student-portal-header { min-height: 4.1rem; padding-inline: 1rem; }
   .student-dashboard .student-dashboard-brand { font-size: 1.15rem; }
   .student-dashboard .student-dashboard-mark { width: 2.25rem; height: 2.25rem; }
-  .student-dashboard .student-dashboard-header-identity { margin-left: .15rem; padding-left: .7rem; }
-  .student-dashboard .student-dashboard-student-name { max-width: 24vw; font-size: .75rem; }
-  .student-dashboard .student-dashboard-header-identity p { display: none; }
   .student-dashboard .student-dashboard-intro { margin-bottom: 1.75rem; }
   .student-dashboard .student-assessment-section + .student-assessment-section { margin-top: 2rem; }
   .student-dashboard-state { padding: 1.5rem 1rem; }
   .student-dashboard-profile-trigger { min-width: 2.9rem; justify-content: center; }
 }
-@media (max-width: 380px) { .student-dashboard .student-dashboard-header-identity { display: none; } }
 @media (prefers-reduced-motion: reduce) {
   .student-dashboard .student-portal-header, .student-dashboard-content[data-animate-cards] .student-assessment-card, .student-dashboard-profile-menu, .student-dashboard-logout-modal, .student-dashboard-logout-modal > div, .student-dashboard-skeleton span { animation: none !important; }
   .student-assessment-card, .student-dashboard-button { transition: none !important; }
@@ -283,4 +275,39 @@ html.dark .student-assessment-mark { background: #684599; color: #fff; }
 }
 @media (prefers-reduced-motion: reduce) {
   .student-assessment *, .student-assessment *::before, .student-assessment *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}
+
+/* Dashboard header mirrors the two-line onboarding brand and profile identity. */
+.student-dashboard .student-portal-header { min-height: 5.5rem; padding-block: .55rem; }
+.student-dashboard .student-dashboard-brand { gap: .85rem; font-size: 1.65rem; line-height: 1.05; }
+.student-dashboard .student-dashboard-brand > span:last-child { display: flex; flex-direction: column; }
+.student-dashboard .student-dashboard-brand small { margin-top: .18rem; font-size: .64em; font-weight: 700; letter-spacing: 0; }
+.student-dashboard .student-dashboard-mark { width: 3.25rem; height: 3.25rem; background: linear-gradient(#d83cff, #8500d5); }
+.student-dashboard .student-dashboard-mark svg { width: 2rem; height: 2rem; }
+.student-dashboard .student-dashboard-profile-trigger { min-height: 3.55rem; max-width: min(46vw, 19rem); padding: .35rem .75rem !important; gap: .65rem !important; border-radius: 2rem !important; border-color: #c994f3 !important; background: #fff7ff !important; }
+.student-dashboard .student-dashboard-profile-trigger .student-dashboard-profile-avatar, .student-dashboard-profile-menu .student-dashboard-profile-avatar { width: 2.75rem; height: 2.75rem; flex: none; border-radius: 50%; object-fit: cover; border: 2px solid #c994f3; }
+.student-dashboard .student-dashboard-profile-trigger .student-dashboard-profile-labels { min-width: 0; }
+.student-dashboard .student-dashboard-profile-trigger .student-dashboard-profile-labels span { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.student-dashboard .student-dashboard-profile-trigger .student-dashboard-profile-labels span:first-child { font-size: .88rem; }
+.student-dashboard .student-dashboard-profile-trigger .student-dashboard-profile-labels span:last-child { font-size: .76rem; }
+.student-dashboard-profile-menu { overflow-x: hidden !important; }
+.student-dashboard-profile-menu > div:first-child > div:first-child, .student-dashboard-profile-menu > div:first-child > div:first-child > div:last-child { min-width: 0; }
+.student-dashboard-profile-menu > div:first-child > div:first-child > div:last-child { flex: 1; }
+html.dark .student-dashboard .student-dashboard-profile-trigger { background: #280b37 !important; border-color: #9937ca !important; }
+@media (max-width: 639px) {
+  .student-dashboard .student-portal-header { min-height: 4.1rem; padding-block: .4rem; }
+  .student-dashboard .student-dashboard-brand { gap: .55rem; font-size: 1.15rem; }
+  .student-dashboard .student-dashboard-mark { width: 2.25rem; height: 2.25rem; }
+  .student-dashboard .student-dashboard-mark svg { width: 1.65rem; height: 1.65rem; }
+  .student-dashboard .student-dashboard-profile-trigger { min-height: 2.9rem; padding: .25rem .5rem !important; gap: .4rem !important; }
+  .student-dashboard .student-dashboard-profile-trigger .student-dashboard-profile-avatar { width: 2.25rem; height: 2.25rem; }
+}
+@media (max-width: 480px) {
+  .student-dashboard .student-portal-header { gap: .4rem; padding-inline: .7rem; }
+  .student-dashboard .student-dashboard-brand { gap: .4rem; font-size: 1rem; }
+  .student-dashboard .student-dashboard-mark { width: 2rem; height: 2rem; }
+  .student-dashboard .student-dashboard-profile-trigger { max-width: 47vw; padding: .25rem .4rem !important; gap: .3rem !important; }
+  .student-dashboard .student-dashboard-profile-trigger .student-dashboard-profile-avatar { width: 2rem; height: 2rem; }
+  .student-dashboard .student-dashboard-profile-trigger .student-dashboard-profile-labels span:first-child { font-size: .72rem; }
+  .student-dashboard .student-dashboard-profile-trigger .student-dashboard-profile-labels span:last-child { font-size: .65rem; }
 }

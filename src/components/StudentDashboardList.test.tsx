@@ -18,13 +18,13 @@ const callbacks = { pendingStartAssignmentId: null, onStart: () => {}, onRetry: 
 test('loading, error, and empty are mutually exclusive and retry stays available', () => {
   const loading = renderToStaticMarkup(<StudentDashboardList list={{ status: 'loading' }} groups={null} {...callbacks} />);
   assert.match(loading, /Loading assessments/);
-  assert.doesNotMatch(loading, /No Assessments Scheduled|Unable to load assessments/);
+  assert.doesNotMatch(loading, /all caught up!|Unable to load assessments/);
   const error = renderToStaticMarkup(<StudentDashboardList list={{ status: 'error' }} groups={null} {...callbacks} />);
   assert.match(error, /Unable to load assessments/);
   assert.match(error, />Retry<\/button>/);
-  assert.doesNotMatch(error, /No Assessments Scheduled/);
+  assert.doesNotMatch(error, /all caught up!/);
   const empty = renderToStaticMarkup(<StudentDashboardList list={{ status: 'success', tests: [] }} groups={groupStudentAssessments([])} {...callbacks} />);
-  assert.match(empty, /No Assessments Scheduled/);
+  assert.match(empty, /all caught up!/);
   assert.doesNotMatch(empty, /Unable to load assessments/);
 });
 
@@ -55,4 +55,11 @@ test('pending start disables every action and labels the pending assessment', ()
   const html = renderToStaticMarkup(<StudentDashboardList list={{ status: 'success', tests }} groups={groupStudentAssessments(tests)} {...callbacks} pendingStartAssignmentId="one" />);
   assert.equal((html.match(/disabled=""/g) || []).length, 2);
   assert.match(html, /Opening assessment/);
+});
+
+test('previously loaded assessment actions stay disabled during a background refresh', () => {
+  const tests = [assignment('one', { canStart: true }), assignment('two', { status: 'IN_PROGRESS', canResume: true })];
+  const html = renderToStaticMarkup(<StudentDashboardList list={{ status: 'success', tests }} groups={groupStudentAssessments(tests)} {...callbacks} isRefreshing />);
+  assert.equal((html.match(/disabled=""/g) || []).length, 2);
+  assert.doesNotMatch(html, /Opening assessment|Resuming assessment/);
 });

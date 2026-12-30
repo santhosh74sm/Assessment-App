@@ -61,6 +61,8 @@ function harness() {
   const identity = { current: 0 };
   const cancel = { current: null as null | (() => void) };
   const mismatch: Array<string | null> = [];
+  const scrolls: number[] = [];
+  let discardedScroll = 0;
   let nextTimer = 0;
   let verification: unknown = { status: 'unavailable' };
   let verificationCalls = 0;
@@ -69,7 +71,7 @@ function harness() {
     'authClient', 'fetch', 'username', 'password', 'localStorage',
     'isRecord', 'isAuthenticatedUser', 'setCsrfToken', 'setToken', 'setAuthenticatedSession',
     'setCurrentUser', 'setLoginAccountMismatch', 'setUsername', 'setPassword', 'setShowPassword', 'setLoginFormKey',
-    'checkLoginSession', 'setTimeout', 'clearTimeout',
+    'checkLoginSession', 'setTimeout', 'clearTimeout', 'discardDashboardScrollSnapshot', 'window',
   ];
   const factory = new Function(...names, loginCode) as (...args: unknown[]) => (event: { preventDefault: () => void }) => Promise<void>;
   const args: unknown[] = [
@@ -87,11 +89,13 @@ function harness() {
     async () => { verificationCalls++; return verification; },
     (callback: () => void, delay: number) => { assert.equal(delay, 15000); timers.set(++nextTimer, callback); return nextTimer; },
     (id: number) => timers.delete(id),
+    () => { discardedScroll++; }, { scrollTo: (_x: number, y: number) => scrolls.push(y) },
   ];
   const login = factory(...args);
   const submit = () => login({ preventDefault() {} });
   const expire = () => { assert.equal(timers.size, 1); [...timers.values()][0](); };
-  return { submit, transition, requests, timers, storage, loading, errors, authenticated, tokens,
+  return { submit, transition, requests, timers, storage, loading, errors, authenticated, tokens, scrolls,
+    get discardedScroll() { return discardedScroll; },
     get verificationCalls() { return verificationCalls; },
     pending, identity, cancel, mismatch, expire, setVerification: (value: unknown) => { verification = value; } };
 }
@@ -129,6 +133,8 @@ test('duplicate submissions share one pending login', async () => {
   assert.deepEqual(h.authenticated, ['u1']);
   assert.deepEqual(h.tokens, ['verified']);
   assert.equal(h.verificationCalls, 1);
+  assert.deepEqual(h.scrolls, [0]);
+  assert.equal(h.discardedScroll, 1);
 });
 
 test('successful login clears the pending marker and invalid credentials permit retry', async () => {
@@ -268,6 +274,8 @@ function logoutHarness(role: 'student' | 'super_admin', fetcher: (url: string, i
   const published: string[] = [];
   const pendingStates: boolean[] = [];
   const busyStates: boolean[] = [];
+  const scrolls: number[] = [];
+  let discardedScroll = 0;
   const timers = new Map<number, () => void>();
   let timerId = 0;
   const factory = new Function(
@@ -275,7 +283,7 @@ function logoutHarness(role: 'student' | 'super_admin', fetcher: (url: string, i
     'currentUser', 'token', 'setAuthenticatedSession', 'setToken', 'setCurrentUser', 'authClient', 'sessionIdentityRef', 'loginRequestId', 'loginCancelRef',
     'getCsrfToken', 'setCsrfToken', 'fetch', 'AbortController', 'setTimeout', 'clearTimeout', 'isRecord',
     'clearLogoutPending', 'localStorage', 'setUsername', 'setPassword', 'setShowPassword', 'setError',
-    'setLoginAccountMismatch', 'setLoginFormKey', 'publishConfirmedLogout', 'console',
+    'setLoginAccountMismatch', 'setLoginFormKey', 'publishConfirmedLogout', 'console', 'discardDashboardScrollSnapshot', 'window',
     logoutCode,
   ) as (...args: unknown[]) => () => Promise<void>;
   const run = factory(
@@ -292,6 +300,7 @@ function logoutHarness(role: 'student' | 'super_admin', fetcher: (url: string, i
     () => { clearedPending++; stage = null; },
     { removeItem(key: string) { removedStorageKeys.push(key); } },
     () => {}, () => {}, () => {}, () => {}, () => {}, () => {}, () => { published.push('logout'); }, { error() {} },
+    () => { discardedScroll++; }, { scrollTo: (_x: number, y: number) => scrolls.push(y) },
   );
   return {
     run,
@@ -299,7 +308,8 @@ function logoutHarness(role: 'student' | 'super_admin', fetcher: (url: string, i
     pendingStates,
     busyStates,
     timers,
-    authenticatedSessions, tokens, users, removedStorageKeys, published,
+    authenticatedSessions, tokens, users, removedStorageKeys, published, scrolls,
+    get discardedScroll() { return discardedScroll; },
     get stage() { return stage; },
     get clearedPending() { return clearedPending; },
     get clearedCsrf() { return clearedCsrf; },
@@ -323,6 +333,8 @@ test('SA-05 normal student logout calls /api/student/logout once and ignores dup
   assert.equal(h.clearedPending, 1);
   assert.deepEqual(h.published, ['logout']);
   assert.equal(h.clearedCsrf, 1);
+  assert.deepEqual(h.scrolls, [0]);
+  assert.equal(h.discardedScroll, 1);
   assert.equal(h.pendingStates.at(-1), false);
   assert.equal(h.timers.size, 0);
 });
@@ -424,7 +436,7 @@ function verificationHarness(initial: unknown, check: () => Promise<unknown>, re
   const loginCancelRef = { current: null };
   const currentUserRef = { current: initial };
   const calls: Array<[string, unknown]> = [];
-  const windowTarget = new EventTarget();
+  const windowTarget = Object.assign(new EventTarget(), { scrollTo: (_x: number, y: number) => calls.push(['scroll', y]) });
   const documentTarget = Object.assign(new EventTarget(), { visibilityState: 'visible' });
   let logoutListener: (() => void) | null = null;
   let invalidationListener: (() => void) | null = null;
@@ -435,7 +447,7 @@ function verificationHarness(initial: unknown, check: () => Promise<unknown>, re
     'isLogoutPending', 'getAuthenticatedTokenVersion', 'checkLoginSession', 'authClient',
     'setAuthenticatedSession', 'setCsrfToken', 'setToken', 'setCurrentUser', 'setLoginAccountMismatch',
     'setIsSessionChecking', 'subscribeConfirmedLogout', 'subscribePossibleSessionInvalidation',
-    'window', 'document', 'setTimeout', 'clearTimeout',
+    'window', 'document', 'setTimeout', 'clearTimeout', 'discardDashboardScrollSnapshot',
   ];
   const factory = new Function(...names, verificationEffectCode) as (...args: unknown[]) => void;
   factory(
@@ -451,7 +463,7 @@ function verificationHarness(initial: unknown, check: () => Promise<unknown>, re
     (value: unknown) => calls.push(['checking', value]),
     (listener: () => void) => { logoutListener = listener; return () => { logoutListener = null; }; },
     (listener: () => void) => { invalidationListener = listener; return () => { invalidationListener = null; }; },
-    windowTarget, documentTarget, setTimeout, clearTimeout,
+    windowTarget, documentTarget, setTimeout, clearTimeout, () => calls.push(['discardScroll', null]),
   );
   return { calls, sessionIdentityRef, get checkCalls() { return checkCalls; },
     logout: () => logoutListener?.(), invalidate: () => invalidationListener?.(),
@@ -491,6 +503,15 @@ test('a delayed logout hint preserves a newer verified account and ignores stale
   await new Promise(setImmediate);
   assert.deepEqual(stale.calls, []);
   stale.cleanup();
+});
+
+test('switching to a different student starts at the top', async () => {
+  const other = { ...user, id: 'u2', username: 'other' };
+  const h = verificationHarness(user, async () => session(other), async () => ({ status: 'anonymous' }));
+  h.focus();
+  await new Promise(setImmediate);
+  assert.deepEqual(h.calls.filter(([name]) => name === 'scroll'), [['scroll', 0]]);
+  h.cleanup();
 });
 
 test('temporary verification failure preserves the mounted session and focus offers bounded recovery', async () => {

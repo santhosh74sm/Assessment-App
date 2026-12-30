@@ -1,7 +1,8 @@
-import { AlertOctagon, Calendar, CheckCircle2, Clock, Info, Lock, PauseCircle, Play, RotateCcw } from 'lucide-react';
+import { AlertOctagon, Calendar, CalendarDays, CheckCircle2, Clock, Info, Lock, PauseCircle, Play, RotateCcw } from 'lucide-react';
 import { formatAvailabilityWindow } from '../utils/dateTime.ts';
 import { getAssessmentDisplayStatus, type AssessmentGroup } from '../utils/studentDashboardPresentation.ts';
 import type { StudentAssignmentView } from '../types.ts';
+const emptyArt = new URL('../assets/images/dashboard/dashboard-empty.webp', import.meta.url).href;
 
 type ListState = { status: 'loading' | 'error' } | { status: 'success'; tests: StudentAssignmentView[] };
 type Props = {
@@ -11,6 +12,7 @@ type Props = {
   onStart: (assignmentId: string) => void;
   onRetry: () => void;
   animateCards: boolean;
+  isRefreshing?: boolean;
 };
 
 const sections: { key: AssessmentGroup; title: string }[] = [
@@ -31,7 +33,7 @@ const statusIcons = {
   resume: RotateCcw, ready: Play, unavailable: Info,
 } as const;
 
-function AssessmentCard({ card, pendingStartAssignmentId, onStart }: Pick<Props, 'pendingStartAssignmentId' | 'onStart'> & { card: StudentAssignmentView }) {
+function AssessmentCard({ card, pendingStartAssignmentId, onStart, isRefreshing }: Pick<Props, 'pendingStartAssignmentId' | 'onStart' | 'isRefreshing'> & { card: StudentAssignmentView }) {
   const assignmentId = card.assignmentId || card._id || card.id;
   const displayStatus = getAssessmentDisplayStatus(card);
   const StatusIcon = statusIcons[displayStatus];
@@ -61,7 +63,7 @@ function AssessmentCard({ card, pendingStartAssignmentId, onStart }: Pick<Props,
       {action ? <button
         type="button"
         onClick={() => onStart(assignmentId)}
-        disabled={pendingStartAssignmentId !== null}
+        disabled={pendingStartAssignmentId !== null || isRefreshing}
         aria-busy={isPending}
         className="student-dashboard-button student-dashboard-button-primary"
       >{displayStatus === 'resume' ? <RotateCcw size={17} aria-hidden="true" /> : <Play size={17} aria-hidden="true" />}
@@ -71,9 +73,9 @@ function AssessmentCard({ card, pendingStartAssignmentId, onStart }: Pick<Props,
   </article>;
 }
 
-export function StudentDashboardList({ list, groups, pendingStartAssignmentId, onStart, onRetry, animateCards }: Props) {
+export function StudentDashboardList({ list, groups, pendingStartAssignmentId, onStart, onRetry, animateCards, isRefreshing }: Props) {
   return <div className="student-dashboard-content" data-animate-cards={animateCards || undefined}>
-    <div className="student-dashboard-intro"><h1>Your assessments</h1><p>Assessments assigned to you. Each attempt must be completed in one session.</p></div>
+    <div className="student-dashboard-intro"><h1><CalendarDays aria-hidden="true" />Your assessments</h1><p>Assessments assigned to you. Each attempt must be completed in one session.</p></div>
     {list.status === 'loading' ? <div role="status" aria-label="Loading assessments" className="student-dashboard-loading">
       <span className="student-dashboard-sr-only">Loading assessments…</span>
       {[0, 1, 2, 3].map((item) => <div key={item} className="student-dashboard-skeleton" aria-hidden="true"><span/><span/><span/><span/></div>)}
@@ -82,13 +84,13 @@ export function StudentDashboardList({ list, groups, pendingStartAssignmentId, o
       <h3>Unable to load assessments</h3><p>Please try again.</p>
       <button type="button" onClick={onRetry} className="student-dashboard-button student-dashboard-button-primary">Retry</button>
     </div> : list.status === 'success' && list.tests.length === 0 ? <div className="student-dashboard-state student-dashboard-empty">
-      <span className="student-dashboard-state-icon"><Calendar size={23} aria-hidden="true" /></span>
-      <h3>No Assessments Scheduled</h3><p>There are no active tests assigned to your roster at this time. Please check back when a new testing window opens.</p>
+      <img src={emptyArt} width="1774" height="887" loading="lazy" decoding="async" alt="" aria-hidden="true" />
+      <div><h3>You're all caught up!</h3><p>No assessments are assigned right now.</p></div>
     </div> : sections.map(({ key, title }) => {
       const cards = groups?.[key] || [];
       return cards.length > 0 && <section key={key} className="student-assessment-section" aria-labelledby={`student-assessments-${key}`}>
         <h2 id={`student-assessments-${key}`}>{title}</h2>
-        <div className="student-assessment-grid">{cards.map((card) => <AssessmentCard key={card.assignmentId || card._id || card.id} card={card} pendingStartAssignmentId={pendingStartAssignmentId} onStart={onStart} />)}</div>
+        <div className="student-assessment-grid">{cards.map((card) => <AssessmentCard key={card.assignmentId || card._id || card.id} card={card} pendingStartAssignmentId={pendingStartAssignmentId} onStart={onStart} isRefreshing={isRefreshing} />)}</div>
       </section>;
     })}
   </div>;

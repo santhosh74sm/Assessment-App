@@ -14,6 +14,9 @@ import {
 import { useTheme } from '../context/ThemeContext';
 import { formatClassLabel } from '../utils/formatClassLabel.ts';
 import type { AuthenticatedUser } from '../types.ts';
+const maleAvatar = new URL('../assets/images/onboarding/avatar-male.webp', import.meta.url).href;
+const femaleAvatar = new URL('../assets/images/onboarding/avatar-female.webp', import.meta.url).href;
+const defaultAvatar = new URL('../assets/images/onboarding/avatar-default.webp', import.meta.url).href;
 
 interface ProfileMenuProps {
   user: AuthenticatedUser;
@@ -21,6 +24,7 @@ interface ProfileMenuProps {
   confirmMessage?: string;
   isAssessmentActive?: boolean;
   studentDashboard?: boolean;
+  dashboardHeader?: boolean;
 }
 
 export function ProfileMenu({ 
@@ -29,6 +33,7 @@ export function ProfileMenu({
   confirmMessage,
   isAssessmentActive = false,
   studentDashboard = false,
+  dashboardHeader = false,
 }: ProfileMenuProps) {
   const { theme, effectiveTheme, setTheme } = useTheme();
   const [isOpen, setIsOpen] = useState(false);
@@ -158,6 +163,8 @@ export function ProfileMenu({
 
   const role = user?.role || 'super_admin';
   const displayName = user?.studentName || user?.name || user?.username || (role === 'super_admin' ? 'Super Admin' : 'Student');
+  const studentAvatar = user.studentProfile?.completed && user.studentProfile.gender === 'male' ? maleAvatar
+    : user.studentProfile?.completed && user.studentProfile.gender === 'female' ? femaleAvatar : defaultAvatar;
 
   const getRoleBadge = () => {
     if (role === 'super_admin') {
@@ -189,18 +196,16 @@ export function ProfileMenu({
         }}
         aria-haspopup="true"
         aria-expanded={isOpen}
-        aria-label="User Profile and Settings Menu"
+        aria-label={dashboardHeader ? `Profile for ${displayName}, ${user.uniqueStudentId ? `student ID ${user.uniqueStudentId}` : 'ID unavailable'}. Open settings menu` : 'User Profile and Settings Menu'}
         className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-50 dark:bg-slate-900 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 transition-colors text-slate-800 dark:text-slate-200 cursor-pointer shadow-xs ${studentDashboard ? 'student-dashboard-profile-trigger' : ''}`}
       >
-        <div className="w-6 h-6 rounded-md bg-indigo-600 flex items-center justify-center text-white text-xs font-bold shrink-0">
-          {displayName.charAt(0).toUpperCase()}
-        </div>
-        <div className="hidden sm:flex flex-col text-left">
+        {dashboardHeader ? <img src={studentAvatar} width="40" height="40" alt="" className="student-dashboard-profile-avatar" /> : <div className="w-6 h-6 rounded-md bg-indigo-600 flex items-center justify-center text-white text-xs font-bold shrink-0">{displayName.charAt(0).toUpperCase()}</div>}
+        <div className={`flex flex-col text-left min-w-0 ${dashboardHeader ? 'student-dashboard-profile-labels' : 'hidden sm:flex'}`}>
           <span className="text-xs font-semibold text-slate-900 dark:text-white leading-tight max-w-[120px] truncate">
             {displayName}
           </span>
           <span className="text-[10px] text-slate-500 dark:text-slate-400 capitalize font-medium">
-            {role.replace('_', ' ')}
+            {dashboardHeader ? (user.uniqueStudentId || 'ID unavailable') : role.replace('_', ' ')}
           </span>
         </div>
         <ChevronDown 
@@ -229,17 +234,12 @@ export function ProfileMenu({
           <div className="p-4 space-y-2">
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-lg bg-indigo-600 flex items-center justify-center text-white font-bold text-sm shadow-xs shrink-0">
-                  {displayName.charAt(0).toUpperCase()}
-                </div>
+                {dashboardHeader ? <img src={studentAvatar} width="40" height="40" alt="" className="student-dashboard-profile-avatar" /> : <div className="w-9 h-9 rounded-lg bg-indigo-600 flex items-center justify-center text-white font-bold text-sm shadow-xs shrink-0">{displayName.charAt(0).toUpperCase()}</div>}
                 <div className="overflow-hidden">
                   <h4 className="text-sm font-bold text-slate-900 dark:text-white truncate">{displayName}</h4>
                   <p className="text-xs text-slate-600 dark:text-slate-400 font-mono truncate font-medium">
-                    {user?.username || user?.uniqueStudentId || 'admin'}
+                    {dashboardHeader ? (user.uniqueStudentId || 'ID unavailable') : (user?.username || user?.uniqueStudentId || 'admin')}
                   </p>
-                  {studentDashboard && user?.uniqueStudentId && user.uniqueStudentId !== user.username && (
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">Student ID: {user.uniqueStudentId}</p>
-                  )}
                   {user?.schoolAdmissionNumber && (
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">
                       Adm No: <span className="text-slate-700 dark:text-slate-300 font-semibold">{user.schoolAdmissionNumber}</span>
@@ -247,7 +247,7 @@ export function ProfileMenu({
                   )}
                 </div>
               </div>
-              {getRoleBadge()}
+              {!dashboardHeader && getRoleBadge()}
             </div>
 
             {/* School / Class Details if available */}

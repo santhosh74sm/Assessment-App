@@ -1,5 +1,5 @@
 import { authenticatedFetch, hasAuthenticatedSession } from '../auth/authClient.ts';
-import { useState, useEffect, useRef, useMemo } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, useMemo } from 'react';
 import {
   Clock,
   AlertOctagon,
@@ -10,7 +10,7 @@ import { FlameMiniGameCanvas, containDialogFocus, inertOutsideDialog } from './F
 import { ProfileMenu } from './ProfileMenu.tsx';
 import { StudentOnboarding } from './StudentOnboarding.tsx';
 import { isStudentProfile, shouldShowStudentOnboarding } from '../studentProfile.ts';
-import { StudentDashboardList } from './StudentDashboardList.tsx';
+import { StudentDashboardHome } from './StudentDashboardHome.tsx';
 import confetti from 'canvas-confetti';
 import {
   classifySubmitResponse,
@@ -25,7 +25,9 @@ import {
 import { formatClassLabel } from '../utils/formatClassLabel.ts';
 import { scheduleEligibilityRefresh } from '../utils/studentDashboardEligibility.ts';
 import { groupStudentAssessments } from '../utils/studentDashboardPresentation.ts';
+import { captureDashboardScroll, clampDashboardScroll, discardDashboardScrollSnapshot, saveDashboardScroll, takeDashboardScroll } from '../utils/studentDashboardScroll.ts';
 import './StudentDashboard.css';
+import './StudentDashboardHome.css';
 import { getAuthHeaders, getCsrfToken } from '../utils/csrf.ts';
 import type { AuthenticatedUser, StudentAssignmentView } from '../types.ts';
 import type { StudentAnswerValue } from '../../shared/types/index.ts';
@@ -946,7 +948,61 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
   useEffect(() => { if (showOnboarding) hasShownOnboarding.current = true; }, [showOnboarding]);
   const keepOnboardingDuringRefresh = hasShownOnboarding.current && assessmentList.status !== 'success' &&
     !!canonicalProfile && !canonicalProfile.completed && !user.mustChangePassword && !activeTest && !testResult;
-  const displayStudentName = studentProfile?.studentName || studentProfile?.username || user?.studentName || user?.username;
+  const isNormalDashboard = isDashboard && !showOnboarding && !keepOnboardingDuringRefresh;
+  const pendingScrollRestore = useRef<number | null>(null);
+  const checkedScrollHistory = useRef(false);
+  const [showScrollRestoreCover, setShowScrollRestoreCover] = useState(false);
+  useLayoutEffect(() => {
+    if (checkedScrollHistory.current) return;
+    checkedScrollHistory.current = true;
+    const navigation = performance.getEntriesByType?.('navigation')[0] as PerformanceNavigationTiming | undefined;
+    pendingScrollRestore.current = user.id ? takeDashboardScroll(window.history.state, user.id, performance.timeOrigin, navigation?.type === 'reload') : null;
+    setShowScrollRestoreCover(pendingScrollRestore.current !== null && pendingScrollRestore.current > 0);
+    if (pendingScrollRestore.current === null) discardDashboardScrollSnapshot();
+  }, [user.id]);
+  useLayoutEffect(() => {
+    if (isNormalDashboard) return;
+    pendingScrollRestore.current = null;
+    setShowScrollRestoreCover(false);
+    discardDashboardScrollSnapshot();
+  }, [isNormalDashboard]);
+  useEffect(() => {
+    const cancel = () => {
+      if (pendingScrollRestore.current === null) return;
+      pendingScrollRestore.current = null;
+      setShowScrollRestoreCover(false);
+      discardDashboardScrollSnapshot();
+    };
+    window.addEventListener('wheel', cancel, { passive: true });
+    window.addEventListener('touchstart', cancel, { passive: true });
+    return () => {
+      window.removeEventListener('wheel', cancel);
+      window.removeEventListener('touchstart', cancel);
+    };
+  }, []);
+  useLayoutEffect(() => {
+    if (!isNormalDashboard || assessmentList.status !== 'success' || pendingScrollRestore.current === null) return;
+    const target = clampDashboardScroll(pendingScrollRestore.current, Math.max(document.documentElement.scrollHeight, document.body.scrollHeight), window.innerHeight);
+    pendingScrollRestore.current = null;
+    if (Math.abs(window.scrollY - target) > 1) window.scrollTo(0, target);
+    if (user.id) window.history.replaceState(saveDashboardScroll(window.history.state, user.id, target, performance.timeOrigin), '');
+    setShowScrollRestoreCover(false);
+  }, [isNormalDashboard, assessmentList, user.id]);
+  useEffect(() => {
+    if (!isNormalDashboard || assessmentList.status !== 'success' || !user.id) return;
+    return captureDashboardScroll(window, user.id, () => pendingScrollRestore.current === null);
+  }, [isNormalDashboard, assessmentList.status, user.id]);
+  useEffect(() => {
+    if (!isNormalDashboard || !user.id) return;
+    const studentId = user.id;
+    const save = () => window.history.replaceState(
+      saveDashboardScroll(window.history.state, studentId, pendingScrollRestore.current ?? window.scrollY, performance.timeOrigin),
+      '',
+    );
+    window.addEventListener('pagehide', save);
+    return () => window.removeEventListener('pagehide', save);
+  }, [isNormalDashboard, user.id]);
+  const displayStudentName = studentProfile?.studentName || user?.studentName || studentProfile?.username || user?.username;
   const assessmentGroups = useMemo(
     () => assessmentList.status === 'success' ? groupStudentAssessments(assessmentList.tests) : null,
     [assessmentList],
@@ -962,25 +1018,22 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
 
   return (
     <div className={`min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col student-portal ${isDashboard ? 'student-dashboard' : 'student-assessment'}`}>
+      {isNormalDashboard && showScrollRestoreCover && <div className="sd-scroll-restore-cover" role={assessmentList.status === 'error' ? 'alert' : 'status'}>
+        {assessmentList.status === 'error' ? <><span>Unable to load assessments.</span><button type="button" className="student-dashboard-button student-dashboard-button-primary" onClick={loadStudentTests}>Retry</button></> : <span>Loading dashboard…</span>}
+      </div>}
       {/* Top Navbar */}
       <header className="sticky top-0 z-40 h-14 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 sm:px-6 flex items-center justify-between shrink-0 student-portal-header">
         <div className="flex items-center gap-2.5">
-          {isDashboard ? <div className="student-dashboard-brand"><span className="student-dashboard-mark"><PuzzleMark /></span><span>Puzzles</span></div> : <div className="student-assessment-brand"><span className="student-assessment-mark"><PuzzleMark /></span><span>Puzzles</span></div>}
-          <div className={`min-w-0 ${isDashboard ? 'student-dashboard-header-identity' : ''}`}>
-            {isDashboard ? <span className="student-dashboard-student-name">{displayStudentName}</span> : <h1 className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white truncate max-w-[140px] sm:max-w-xs">{displayStudentName}</h1>}
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate max-w-[140px] sm:max-w-xs">
-              {formatClassLabel(studentProfile?.className || user?.className, studentProfile?.section || user?.section)} &bull; {studentProfile?.schoolName || user?.schoolName}
-            </p>
-          </div>
+          {isDashboard ? <div className="student-dashboard-brand"><span className="student-dashboard-mark"><PuzzleMark /></span><span>Puzzles<small>Assessment App</small></span></div> : <><div className="student-assessment-brand"><span className="student-assessment-mark"><PuzzleMark /></span><span>Puzzles</span></div><div className="min-w-0"><h1 className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white truncate max-w-[140px] sm:max-w-xs">{displayStudentName}</h1><p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate max-w-[140px] sm:max-w-xs">{formatClassLabel(studentProfile?.className || user?.className, studentProfile?.section || user?.section)} &bull; {studentProfile?.schoolName || user?.schoolName}</p></div></>}
         </div>
 
         <div className="flex items-center gap-2 sm:gap-4 min-w-0">
-          <div className={`hidden sm:block text-right text-[11px] font-mono tabular-nums ${isDashboard ? 'student-dashboard-header-id' : ''}`}>
+          {!isDashboard && <div className="hidden sm:block text-right text-[11px] font-mono tabular-nums">
             <span className="text-slate-500 dark:text-slate-400 block">ID: {studentProfile?.uniqueStudentId || user?.uniqueStudentId}</span>
             {(studentProfile?.schoolAdmissionNumber || user?.schoolAdmissionNumber) && (
               <span className="text-slate-400 dark:text-slate-500 block">Adm: {studentProfile?.schoolAdmissionNumber || user?.schoolAdmissionNumber}</span>
             )}
-          </div>
+          </div>}
           <ProfileMenu 
             user={studentProfile || user} 
             onLogout={performLogout} 
@@ -991,12 +1044,13 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
                 : undefined
             }
             studentDashboard
+            dashboardHeader={isDashboard}
           />
         </div>
       </header>
 
       {/* Main Body */}
-      <main className="flex-1 p-4 sm:p-6 md:p-8 max-w-5xl mx-auto w-full student-portal-main">
+      <main className={`flex-1 p-4 sm:p-6 md:p-8 mx-auto w-full student-portal-main ${isDashboard ? '' : 'max-w-5xl'}`}>
         {errorMsg && (
           <div
             role="alert"
@@ -1230,7 +1284,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
 
         {/* Assessment list dashboard */}
         {isDashboard && (
-          <StudentDashboardList list={assessmentList} groups={assessmentGroups} pendingStartAssignmentId={pendingStartAssignmentId} onStart={handleStartTest} onRetry={loadStudentTests} animateCards={animateAssessmentCards} />
+          <StudentDashboardHome key={user.id || token} name={displayStudentName} list={assessmentList} groups={assessmentGroups} pendingStartAssignmentId={pendingStartAssignmentId} onStart={handleStartTest} onRetry={loadStudentTests} animateCards={animateAssessmentCards} />
         )}
 
         {/* In-app Exit / Abandon Confirmation Modal */}
@@ -1270,6 +1324,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
           </div>
         )}
       </main>
+      {isDashboard && <svg className="sd-bottom-wave" viewBox="0 0 1440 150" preserveAspectRatio="none" aria-hidden="true"><path className="sd-bottom-wave-back" d="M0 45C170-15 244 150 451 83S716 20 907 89s280-90 533-43v104H0Z" /><path className="sd-bottom-wave-front" d="M0 93c172-55 211 90 431 25s264-64 466 5 329-88 543-12v39H0Z" /></svg>}
     </div>
   );
 }

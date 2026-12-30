@@ -168,6 +168,7 @@ export default function App() {
 
 import { getCsrfToken, setCsrfToken } from './utils/csrf.ts';
 import { authClient, isLogoutPending, getLogoutPendingStage, setLogoutPendingStage, clearLogoutPending, setAuthenticatedSession, getAuthenticatedTokenVersion, getAuthenticatedSessionKey, publishConfirmedLogout, subscribeConfirmedLogout, subscribePossibleSessionInvalidation } from './auth/authClient.ts';
+import { discardDashboardScrollSnapshot } from './utils/studentDashboardScroll.ts';
 import type { ValidatedAuthenticatedUser, ApiErrorResponse } from './types.ts';
 import type { VerifiedPasswordSession } from './components/ForcePasswordModal.tsx';
 
@@ -282,6 +283,7 @@ function AppContent() {
         if (result.csrfToken) setCsrfToken(result.csrfToken);
         if (result.token) setToken(result.token);
       } else if (result.status === 'anonymous') {
+        discardDashboardScrollSnapshot();
         setAuthenticatedSession(null);
         setCurrentUser(null);
         setToken(null);
@@ -320,6 +322,7 @@ function AppContent() {
             tokenVersion !== getAuthenticatedTokenVersion() || isLogoutPending()) return;
         if (session.status === 'unavailable') return;
         if (session.status === 'authenticated') {
+          if (session.user.role === 'student' && currentUserRef.current?.id !== session.user.id) window.scrollTo(0, 0);
           setAuthenticatedSession(session.user.id, session.token);
           setCsrfToken(session.csrfToken);
           setToken(session.token);
@@ -330,6 +333,7 @@ function AppContent() {
         ++loginRequestId.current;
         loginCancelRef.current?.();
         authClient.invalidate();
+        discardDashboardScrollSnapshot();
         setAuthenticatedSession(null);
         setCsrfToken(null);
         setToken(null);
@@ -375,6 +379,8 @@ function AppContent() {
     let verification: LoginSession | null = null;
     const acceptSession = (session: Extract<LoginSession, { status: 'authenticated' }>) => {
       ++sessionIdentityRef.current;
+      discardDashboardScrollSnapshot();
+      if (session.user.role === 'student') window.scrollTo(0, 0);
       const intended = intendedUsername.trim().toLowerCase();
       const matching = session.user.username.toLowerCase() === intended ||
         session.user.uniqueStudentId?.toLowerCase() === intended;
@@ -504,6 +510,8 @@ function AppContent() {
   const handleLogout = async () => {
     if (logoutBusyRef.current) return;
     logoutBusyRef.current = true;
+    discardDashboardScrollSnapshot();
+    if (currentUser?.role === 'student') window.scrollTo(0, 0);
     ++sessionIdentityRef.current;
     ++loginRequestId.current;
     loginCancelRef.current?.();
