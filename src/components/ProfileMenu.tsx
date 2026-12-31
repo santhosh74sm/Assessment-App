@@ -386,7 +386,7 @@ export function ProfileMenu({
       {showConfirmModal && typeof document !== 'undefined' && createPortal(
         <div 
           ref={modalRef}
-          className={`fixed inset-0 z-[9999] bg-slate-950/70 dark:bg-black/80 backdrop-blur-xs flex items-center justify-center p-4 sm:p-6 overflow-y-auto ${studentDashboard ? 'student-dashboard-logout-modal' : ''}`}
+          className={`fixed inset-0 z-[9999] bg-slate-950/70 dark:bg-black/80 backdrop-blur-xs flex items-center justify-center p-4 sm:p-6 overflow-y-auto ${studentMenu ? 'student-dashboard-logout-modal' : ''}`}
           role="dialog"
           aria-modal="true"
           aria-labelledby="logout-dialog-title"
@@ -396,11 +396,11 @@ export function ProfileMenu({
           }}
         >
           <div 
-            className="relative bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-6 space-y-5 shadow-xl transition-all my-auto"
+            className={`relative bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-6 space-y-5 shadow-xl transition-all my-auto ${studentMenu ? 'student-logout-card' : ''}`}
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-start gap-3.5">
-              <div className="w-10 h-10 rounded-xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800/60 flex items-center justify-center shrink-0">
+            <div className={`flex items-start gap-3.5 ${studentMenu ? 'student-logout-content' : ''}`}>
+              <div className={`w-10 h-10 rounded-xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800/60 flex items-center justify-center shrink-0 ${studentMenu ? 'student-logout-icon' : ''}`}>
                 {isAssessmentActive ? (
                   <AlertTriangle className="w-5 h-5 text-rose-600 dark:text-rose-400" />
                 ) : (
@@ -409,7 +409,7 @@ export function ProfileMenu({
               </div>
               <div className="space-y-1 flex-1 min-w-0">
                 <h3 id="logout-dialog-title" className="text-base font-bold text-slate-900 dark:text-white leading-snug">
-                  {isAssessmentActive ? 'Leave Test Early?' : 'Are you sure you want to log out?'}
+                  {isAssessmentActive ? 'Leave Test Early?' : studentMenu ? 'Ready to log out?' : 'Are you sure you want to log out?'}
                 </h3>
                 <p id="logout-dialog-desc" className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
                   {confirmMessage || (
@@ -421,7 +421,7 @@ export function ProfileMenu({
               </div>
             </div>
 
-            <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-200 dark:border-slate-800">
+            <div className={`flex items-center justify-end gap-2.5 pt-3 border-t border-slate-200 dark:border-slate-800 ${studentMenu ? 'student-logout-actions' : ''}`}>
               <button
                 type="button"
                 onClick={() => setShowConfirmModal(false)}
@@ -434,6 +434,7 @@ export function ProfileMenu({
                 onClick={handleConfirmLogout}
                 className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold transition-colors shadow-xs cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
               >
+                {studentMenu && <LogOut className="w-4 h-4" aria-hidden="true" />}
                 Log Out
               </button>
             </div>

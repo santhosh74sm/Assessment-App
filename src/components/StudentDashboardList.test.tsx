@@ -21,7 +21,9 @@ test('loading, error, and empty are mutually exclusive and retry stays available
   assert.doesNotMatch(loading, /all caught up!|Unable to load assessments/);
   const error = renderToStaticMarkup(<StudentDashboardList list={{ status: 'error' }} groups={null} {...callbacks} />);
   assert.match(error, /Unable to load assessments/);
-  assert.match(error, />Retry<\/button>/);
+  assert.match(error, /Check your connection and try again/);
+  assert.match(error, /sd-assessment-error-retry/);
+  assert.match(error, /Retry<\/button>/);
   assert.doesNotMatch(error, /all caught up!/);
   const empty = renderToStaticMarkup(<StudentDashboardList list={{ status: 'success', tests: [] }} groups={groupStudentAssessments([])} {...callbacks} />);
   assert.match(empty, /all caught up!/);

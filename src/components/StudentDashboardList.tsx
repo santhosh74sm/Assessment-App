@@ -1,4 +1,4 @@
-import { AlertOctagon, Calendar, CalendarDays, CheckCircle2, Clock, Info, Lock, PauseCircle, Play, RotateCcw } from 'lucide-react';
+import { AlertOctagon, Calendar, CalendarDays, CheckCircle2, Clock, Info, Lock, PauseCircle, Play, RotateCcw, RefreshCw } from 'lucide-react';
 import { formatAvailabilityWindow } from '../utils/dateTime.ts';
 import { getAssessmentDisplayStatus, type AssessmentGroup } from '../utils/studentDashboardPresentation.ts';
 import type { StudentAssignmentView } from '../types.ts';
@@ -79,10 +79,9 @@ export function StudentDashboardList({ list, groups, pendingStartAssignmentId, o
     {list.status === 'loading' ? <div role="status" aria-label="Loading assessments" className="student-dashboard-loading">
       <span className="student-dashboard-sr-only">Loading assessments…</span>
       {[0, 1, 2, 3].map((item) => <div key={item} className="student-dashboard-skeleton" aria-hidden="true"><span/><span/><span/><span/></div>)}
-    </div> : list.status === 'error' ? <div className="student-dashboard-state student-dashboard-error" role="alert">
-      <span className="student-dashboard-state-icon"><AlertOctagon size={22} aria-hidden="true" /></span>
-      <h3>Unable to load assessments</h3><p>Please try again.</p>
-      <button type="button" onClick={onRetry} className="student-dashboard-button student-dashboard-button-primary">Retry</button>
+    </div> : list.status === 'error' ? <div className="student-dashboard-state student-dashboard-error sd-assessment-error" role="alert">
+      <div className="sd-assessment-error-copy"><AlertOctagon aria-hidden="true" /><div><h3>Unable to load assessments</h3><p>We couldn't load your assessments. Check your connection and try again.</p></div></div>
+      <button type="button" onClick={onRetry} className="sd-assessment-error-retry"><RefreshCw aria-hidden="true" />Retry</button>
     </div> : list.status === 'success' && list.tests.length === 0 ? <div className="student-dashboard-state student-dashboard-empty">
       <img src={emptyArt} width="1774" height="887" loading="lazy" decoding="async" alt="" aria-hidden="true" />
       <div><h3>You're all caught up!</h3><p>No assessments are assigned right now.</p></div>

@@ -25,8 +25,7 @@ html.dark .sd-welcome-copy > span { color: #f39dff; }
 html.dark .sd-welcome p { color: #f5e8fa; }
 .sd-welcome > img { position: absolute; z-index: 1; right: 0; bottom: 0; width: auto; height: 100%; max-width: 52%; object-fit: contain; object-position: right bottom; pointer-events: none; }
 .student-dashboard .student-dashboard-intro { margin: 1.1rem 0 .7rem; }
-.sd-refresh-error { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-top: 1rem; padding: .75rem 1rem; border: 1px solid var(--sd-error-ink); border-radius: .85rem; background: var(--sd-error-bg); color: var(--sd-error-ink); }
-.sd-refresh-error .student-dashboard-button { flex: none; }
+.sd-refresh-error { margin-top: 1rem; }
 .student-dashboard .student-dashboard-intro h1, .sd-enrichment > h2 { display: flex; align-items: center; gap: .7rem; color: var(--sd-home-ink); font-size: clamp(1.45rem, 2.5vw, 1.95rem); font-weight: 800; letter-spacing: -.035em; line-height: 1.2; }
 .student-dashboard .student-dashboard-intro h1 > svg { width: 2.45rem; height: 2.45rem; flex: none; padding: .32rem; border-radius: .55rem; color: #fff; background: linear-gradient(145deg, #d13bfa, #8e09d5); box-shadow: 0 2px 7px rgb(148 16 204 / .23); }
 .student-dashboard .student-dashboard-intro p { display: none; }

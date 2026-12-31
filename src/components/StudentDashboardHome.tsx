@@ -1,5 +1,5 @@
 import { memo, useReducer, useRef, useState } from 'react';
-import { ArrowRight, Lightbulb, Sparkles } from 'lucide-react';
+import { ArrowRight, Lightbulb, Sparkles, AlertOctagon, RefreshCw } from 'lucide-react';
 import { StudentDashboardList } from './StudentDashboardList.tsx';
 import type { StudentAssignmentView } from '../types.ts';
 import type { AssessmentGroup } from '../utils/studentDashboardPresentation.ts';
@@ -72,7 +72,7 @@ export function StudentDashboardHome({ name, list, groups, pendingStartAssignmen
   const empty = display.list.status === 'success' && display.list.tests.length === 0;
   return <div className="sd-home">
     <section className="sd-welcome" aria-label="Welcome"><div className="sd-welcome-copy"><span>Your learning space</span><h1>Hey, {name}! <span aria-hidden="true">👋</span></h1><h2>Think. Explore. Discover.</h2><p>A little curiosity can lead to big discoveries.</p></div><img src={welcomeArt} width="1774" height="887" decoding="async" fetchPriority="high" alt="" aria-hidden="true" /></section>
-    {list.status === 'error' && previousSuccess.current && <div className="sd-refresh-error" role="alert"><span>Unable to refresh assessments. Showing the last loaded list.</span><button type="button" className="student-dashboard-button student-dashboard-button-primary" onClick={onRetry}>Retry</button></div>}
+    {list.status === 'error' && previousSuccess.current && <div className="sd-refresh-error sd-assessment-error" role="alert"><div className="sd-assessment-error-copy"><AlertOctagon aria-hidden="true" /><div><h3>Unable to refresh assessments</h3><p>We're showing your last loaded assessments. Check your connection and try again.</p></div></div><button type="button" className="sd-assessment-error-retry" onClick={onRetry}><RefreshCw aria-hidden="true" />Retry</button></div>}
     <StudentDashboardList list={display.list} groups={display.groups} pendingStartAssignmentId={pendingStartAssignmentId} onStart={onStart} onRetry={onRetry} animateCards={animateCards} isRefreshing={list.status !== 'success'} />
     <div className="sd-enrichment" hidden={!empty}><h2><Sparkles aria-hidden="true" />Explore &amp; discover</h2><div className="sd-enrichment-grid"><MiniPuzzle /><DidYouKnow /></div></div>
   </div>;

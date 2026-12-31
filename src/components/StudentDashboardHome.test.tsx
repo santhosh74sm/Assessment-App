@@ -15,7 +15,9 @@ test('welcome persists across loading and error; only confirmed empty reveals en
   for (const html of [loading, error, empty]) assert.match(html, /Hey, Alex!/);
   assert.match(loading, /Loading assessments/);
   assert.match(error, /Unable to load assessments/);
-  assert.match(error, />Retry<\/button>/);
+  assert.match(error, /Check your connection and try again/);
+  assert.match(error, /sd-assessment-error-retry/);
+  assert.match(error, /Retry<\/button>/);
   assert.match(loading, /class="sd-enrichment" hidden=""/);
   assert.match(error, /class="sd-enrichment" hidden=""/);
   assert.doesNotMatch(empty, /class="sd-enrichment" hidden=""/);

@@ -53,3 +53,13 @@ test('student settings presentation is role-scoped and contains only approved id
   assert.doesNotMatch(student, /schoolAdmissionNumber|schoolName|user\.className|user\.section|effectiveTheme|Sign out|onClick=\{.*Profile/);
   assert.match(source, /role=\{studentMenu \? 'dialog' : 'menu'\}/);
 });
+
+test('student logout presentation keeps confirmation protections and active-test warning', () => {
+  const source = readFileSync(new URL('./ProfileMenu.tsx', import.meta.url), 'utf8');
+  assert.match(source, /studentMenu \? 'student-dashboard-logout-modal' : ''/);
+  assert.match(source, /isAssessmentActive \? 'Leave Test Early\?' : studentMenu \? 'Ready to log out\?'/);
+  assert.match(source, /if \(studentDashboard\) focusable\(\)\[0\]\?\.focus\(\)/);
+  assert.match(source, /onClick=\{\(\) => setShowConfirmModal\(false\)\}/);
+  assert.match(source, /onClick=\{handleConfirmLogout\}/);
+  assert.match(source, /if \(logoutTriggeredRef\.current\) return/);
+});
