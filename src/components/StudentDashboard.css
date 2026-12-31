@@ -121,9 +121,9 @@ html.dark .student-dashboard :is(button, a):focus-visible, html.dark .student-da
 .student-dashboard-profile-menu button { min-height: 2.75rem; }
 .student-dashboard-profile-menu button.bg-indigo-600 { color: #fff !important; }
 .student-dashboard-profile-menu button.bg-indigo-600 svg { color: #fff !important; }
-.student-dashboard-profile-menu button:not(.bg-indigo-600):hover { background: #f4f2f8 !important; }
-.student-dashboard-profile-menu > div:last-child button { background: #fce9ed !important; border-color: #af3d54 !important; color: #8c253b !important; }
-.student-dashboard-profile-menu > div:last-child button:hover { background: #f8dce3 !important; }
+.student-dashboard-profile-menu:not(.student-profile-popover) button:not(.bg-indigo-600):hover { background: #f4f2f8 !important; }
+.student-dashboard-profile-menu:not(.student-profile-popover) > div:last-child button { background: #fce9ed !important; border-color: #af3d54 !important; color: #8c253b !important; }
+.student-dashboard-profile-menu:not(.student-profile-popover) > div:last-child button:hover { background: #f8dce3 !important; }
 .student-dashboard-logout-modal { animation: sd-fade-in .18s ease-out both; }
 .student-dashboard-logout-modal > div { background: #fff !important; border-color: #cfc9d8 !important; border-radius: 1.15rem !important; color: #241d35; animation: sd-menu-in .2s ease-out both; }
 .student-dashboard-logout-modal h3 { color: #241d35 !important; }
@@ -141,14 +141,51 @@ html.dark .student-dashboard-profile-menu > div, html.dark .student-dashboard-pr
 html.dark .student-dashboard-profile-menu :is(p, .text-slate-500, .text-slate-600) { color: #c9bfd2 !important; }
 html.dark .student-dashboard-profile-menu .text-indigo-600, html.dark .student-dashboard-profile-menu .text-indigo-700, html.dark .student-dashboard-profile-menu .text-violet-600, html.dark .student-dashboard-profile-menu .text-violet-700 { color: #b99ae8 !important; }
 html.dark .student-dashboard-profile-menu .bg-slate-50, html.dark .student-dashboard-profile-menu .bg-slate-100 { background: #332a3e !important; }
-html.dark .student-dashboard-profile-menu button:not(.bg-indigo-600):hover { background: #332a3e !important; }
-html.dark .student-dashboard-profile-menu > div:last-child button { background: #4b2734 !important; border-color: #8c253b !important; color: #ffdbe3 !important; }
-html.dark .student-dashboard-profile-menu > div:last-child button:hover { background: #603241 !important; }
+html.dark .student-dashboard-profile-menu:not(.student-profile-popover) button:not(.bg-indigo-600):hover { background: #332a3e !important; }
+html.dark .student-dashboard-profile-menu:not(.student-profile-popover) > div:last-child button { background: #4b2734 !important; border-color: #8c253b !important; color: #ffdbe3 !important; }
+html.dark .student-dashboard-profile-menu:not(.student-profile-popover) > div:last-child button:hover { background: #603241 !important; }
 html.dark .student-dashboard-logout-modal > div { background: #25202f !important; border-color: #5b5069 !important; color: #f5f1fa; }
 html.dark .student-dashboard-logout-modal h3 { color: #f5f1fa !important; }
 html.dark .student-dashboard-logout-modal p { color: #c9bfd2 !important; }
 html.dark .student-dashboard-logout-modal button:first-child { background: #25202f !important; border-color: #5b5069 !important; color: #f5f1fa !important; }
 html.dark .student-dashboard-logout-modal button:last-child { background: #8c253b !important; color: #fff !important; }
+.student-dashboard-profile-menu .student-profile-settings { display: grid; gap: 1rem; padding: 1.1rem; background: linear-gradient(145deg, #fffaff, #f8edff); color: #25113f; font-family: 'Plus Jakarta Sans', system-ui, sans-serif; }
+html.dark .student-dashboard-profile-menu .student-profile-settings { background: linear-gradient(145deg, #2a0b3b, #21082f); color: #fff9ff; }
+.student-dashboard-profile-menu.student-profile-popover { border: 2px solid #c583f2 !important; border-radius: 1.5rem; box-shadow: 0 12px 32px #60119b30; }
+html.dark .student-dashboard-profile-menu.student-profile-popover { border-color: #c04aed !important; box-shadow: 0 12px 34px #05000b99; }
+.student-profile-identity { display: flex; align-items: center; gap: .9rem; min-width: 0; }
+.student-dashboard-profile-menu .student-profile-identity .student-dashboard-profile-avatar { width: 4.25rem; height: 4.25rem; border: 3px solid #bc58ec; box-shadow: 0 0 0 2px #fff; }
+html.dark .student-dashboard-profile-menu .student-profile-identity .student-dashboard-profile-avatar { border-color: #d263f3; box-shadow: 0 0 0 2px #270b36; }
+.student-profile-identity > div { min-width: 0; }
+.student-dashboard-profile-menu .student-profile-identity h4 { overflow: hidden; color: #25113f !important; font-size: 1.45rem; font-weight: 850; line-height: 1.2; text-overflow: ellipsis; white-space: nowrap; }
+html.dark .student-dashboard-profile-menu .student-profile-identity h4 { color: #fff9ff !important; }
+.student-dashboard-profile-menu .student-profile-identity p { overflow: hidden; margin-top: .15rem; color: #492267 !important; font-size: .92rem; font-weight: 750; text-overflow: ellipsis; white-space: nowrap; }
+html.dark .student-dashboard-profile-menu .student-profile-identity p { color: #f0d8f9 !important; }
+.student-profile-info { display: flex; align-items: center; gap: .75rem; min-width: 0; padding: .7rem .8rem; border: 2px solid #b544e8; border-radius: .85rem; background: linear-gradient(100deg, #f2d9ff, #f8eaff); }
+html.dark .student-profile-info { border-color: #c34eed; background: linear-gradient(100deg, #5b176f, #401150); }
+.student-profile-info-icon { display: grid; place-items: center; width: 2.25rem; height: 2.25rem; flex: none; border-radius: 50%; background: linear-gradient(#d642f8, #8500d1); color: #fff; }
+.student-profile-info-icon svg { width: 1.25rem; height: 1.25rem; }
+.student-profile-info-copy { display: grid; min-width: 0; line-height: 1.2; }
+.student-profile-info-copy strong { font-size: 1rem; font-weight: 800; }
+.student-profile-info-copy small { font-size: .78rem; font-weight: 650; line-height: 1.25; overflow-wrap: anywhere; }
+.student-profile-info-arrow { width: 1.25rem; height: 1.25rem; flex: none; margin-left: auto; color: #6e179d; stroke-width: 2.6; }
+html.dark .student-profile-info-arrow { color: #fff; }
+.student-profile-appearance { border-top: 1px solid #dcb8ef; padding-top: .8rem; }
+html.dark .student-profile-appearance { border-color: #713082; }
+.student-profile-appearance h5 { margin: 0 0 .55rem; font-size: .94rem; font-weight: 800; }
+.student-profile-theme-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; }
+.student-dashboard-profile-menu .student-profile-settings .student-profile-theme-grid button { position: relative; display: grid; place-content: center; justify-items: center; gap: .25rem; min-width: 0; min-height: 4.7rem; padding: .45rem .2rem; border: 2px solid #d7a9f0 !important; border-radius: .85rem; background: #fcf7ff !important; color: #271044 !important; font-size: .83rem; font-weight: 800; cursor: pointer; }
+.student-profile-theme-grid button svg { width: 1.45rem; height: 1.45rem; }
+html.dark .student-dashboard-profile-menu .student-profile-theme-grid button { border-color: #713082 !important; background: #2a0d39 !important; color: #fff !important; }
+.student-dashboard-profile-menu .student-profile-theme-grid button.selected, html.dark .student-dashboard-profile-menu .student-profile-theme-grid button.selected { border-color: #a721e1 !important; background: linear-gradient(160deg, #d637fb, #8500d3) !important; color: #fff !important; box-shadow: 0 3px 10px #8500d34d; }
+.student-dashboard-profile-menu .student-profile-theme-grid button:hover:not(.selected) { border-color: #aa4ddd !important; background: #f3ddff !important; }
+html.dark .student-dashboard-profile-menu .student-profile-theme-grid button:hover:not(.selected) { background: #4c1b5b !important; }
+.student-profile-theme-grid .student-profile-theme-check { position: absolute; top: -.35rem; right: -.3rem; width: 1.25rem; height: 1.25rem; padding: .15rem; border-radius: 50%; background: #fff; color: #8a09d1; }
+.student-dashboard-profile-menu .student-profile-settings > .student-profile-logout { display: flex; align-items: center; gap: .7rem; width: 100%; min-height: 3rem; padding: .6rem .85rem; border: 2px solid #ef6995 !important; border-radius: .8rem; background: linear-gradient(90deg, #ffe3eb, #ffeff4) !important; color: #a91532 !important; font-size: 1rem; font-weight: 800; text-align: left; cursor: pointer; }
+.student-profile-logout svg { width: 1.3rem; height: 1.3rem; flex: none; }
+.student-dashboard-profile-menu .student-profile-settings > .student-profile-logout:hover { background: #ffd5e2 !important; }
+html.dark .student-dashboard-profile-menu .student-profile-settings > .student-profile-logout { border-color: #ea315d !important; background: linear-gradient(90deg, #501027, #3f0c25) !important; color: #ffb3c5 !important; }
+html.dark .student-dashboard-profile-menu .student-profile-settings > .student-profile-logout:hover { background: #661a33 !important; }
 @media (max-width: 767px) { .student-assessment-grid, .student-dashboard-loading { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 639px) {
   .student-dashboard .student-portal-header { min-height: 4.1rem; padding-inline: 1rem; }

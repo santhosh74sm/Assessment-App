@@ -7,7 +7,7 @@ import {
   LogOut, 
   ChevronDown, 
   Check, 
-  ShieldCheck, 
+  ShieldCheck, UserRound, ArrowRight,
   GraduationCap, 
   AlertTriangle 
 } from 'lucide-react';
@@ -36,6 +36,7 @@ export function ProfileMenu({
   dashboardHeader = false,
 }: ProfileMenuProps) {
   const { theme, effectiveTheme, setTheme } = useTheme();
+  const studentMenu = studentDashboard && user.role === 'student';
   const [isOpen, setIsOpen] = useState(false);
   const [showConfirmModal, setShowConfirmModal] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -56,13 +57,17 @@ export function ProfileMenu({
     const viewportHeight = window.innerHeight;
 
     // Open cleanly below the button with an 8px gap
-    const top = Math.round(rect.bottom + 8);
+    const belowTop = Math.round(rect.bottom + 8);
     // Align with the right of the button, keeping at least 12px from viewport edge
     const right = Math.max(12, Math.round(viewportWidth - rect.right));
     // Responsive width up to 320px, staying within available viewport width
-    const width = Math.min(320, viewportWidth - 24);
+    const width = Math.min(studentMenu ? 360 : 320, viewportWidth - 24);
     // Stay within the visible viewport vertically
-    const maxHeight = Math.max(180, Math.round(viewportHeight - top - 16));
+    const belowSpace = viewportHeight - belowTop - 12;
+    const aboveSpace = rect.top - 20;
+    const placeAbove = studentMenu && belowSpace < 180 && aboveSpace > belowSpace;
+    const top = placeAbove ? Math.max(12, Math.round(rect.top - 8 - Math.min(480, aboveSpace))) : studentMenu && belowSpace < 180 ? 12 : belowTop;
+    const maxHeight = studentMenu ? Math.max(0, Math.round(Math.min(480, viewportHeight - top - 12))) : Math.max(180, Math.round(viewportHeight - top - 16));
 
     setMenuCoords({ top, right, width, maxHeight });
   };
@@ -194,7 +199,8 @@ export function ProfileMenu({
           if (!isOpen) updatePosition();
           setIsOpen((prev) => !prev);
         }}
-        aria-haspopup="true"
+        aria-haspopup={studentMenu ? 'dialog' : 'true'}
+        aria-controls={studentMenu ? 'student-profile-settings' : undefined}
         aria-expanded={isOpen}
         aria-label={dashboardHeader ? `Profile for ${displayName}, ${user.uniqueStudentId ? `student ID ${user.uniqueStudentId}` : 'ID unavailable'}. Open settings menu` : 'User Profile and Settings Menu'}
         className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-50 dark:bg-slate-900 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 transition-colors text-slate-800 dark:text-slate-200 cursor-pointer shadow-xs ${studentDashboard ? 'student-dashboard-profile-trigger' : ''}`}
@@ -217,9 +223,11 @@ export function ProfileMenu({
       {isOpen && typeof document !== 'undefined' && createPortal(
         <div 
           ref={menuRef}
-          role="menu"
-          aria-orientation="vertical"
-          aria-labelledby="profile-menu-button"
+          id={studentMenu ? 'student-profile-settings' : undefined}
+          role={studentMenu ? 'dialog' : 'menu'}
+          aria-orientation={studentMenu ? undefined : 'vertical'}
+          aria-label={studentMenu ? 'Profile settings' : undefined}
+          aria-labelledby={studentMenu ? undefined : 'profile-menu-button'}
           style={{
             position: 'fixed',
             top: menuCoords ? `${menuCoords.top}px` : undefined,
@@ -228,8 +236,28 @@ export function ProfileMenu({
             maxHeight: menuCoords ? `${menuCoords.maxHeight}px` : undefined,
             zIndex: 9000,
           }}
-          className={`rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 focus:outline-none ${studentDashboard ? 'student-dashboard-profile-menu' : ''}`}
+          className={`rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 focus:outline-none ${studentDashboard ? 'student-dashboard-profile-menu' : ''} ${studentMenu ? 'student-profile-popover' : ''}`}
         >
+          {studentMenu ? <div className="student-profile-settings">
+            <div className="student-profile-identity">
+              <img src={studentAvatar} width="72" height="72" alt="" className="student-dashboard-profile-avatar" />
+              <div><h4>{displayName}</h4><p>{user.uniqueStudentId || 'ID unavailable'}</p></div>
+            </div>
+            <div className="student-profile-info">
+              <span className="student-profile-info-icon"><UserRound aria-hidden="true" /></span>
+              <span className="student-profile-info-copy"><strong>My Profile</strong><small>Profile editing coming soon.</small></span>
+              <ArrowRight className="student-profile-info-arrow" aria-hidden="true" />
+            </div>
+            <div className="student-profile-appearance">
+              <h5>Appearance</h5>
+              <div className="student-profile-theme-grid" role="group" aria-label="Appearance">
+                {([['light', Sun, 'Light'], ['dark', Moon, 'Dark'], ['system', Monitor, 'System']] as const).map(([mode, Icon, label]) => <button key={mode} type="button" className={theme === mode ? 'selected' : ''} aria-pressed={theme === mode} onClick={() => setTheme(mode)}>
+                  <Icon aria-hidden="true" /><span>{label}</span>{theme === mode && <Check className="student-profile-theme-check" aria-hidden="true" />}
+                </button>)}
+              </div>
+            </div>
+            <button type="button" className="student-profile-logout" onClick={handleLogoutClick}><LogOut aria-hidden="true" /><span>Log Out</span></button>
+          </div> : <>
           {/* User Profile Information */}
           <div className="p-4 space-y-2">
             <div className="flex items-start justify-between gap-2">
@@ -349,6 +377,7 @@ export function ProfileMenu({
               <span className="text-[11px] font-medium">Sign out</span>
             </button>
           </div>
+          </>}
         </div>,
         document.body
       )}

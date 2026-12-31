@@ -4,7 +4,7 @@
  */
 
 import { useState, useEffect, useRef, lazy, Suspense } from 'react';
-import { Compass, Home, Sun, Moon, Monitor } from 'lucide-react';
+import { Compass, Home, Sun, Moon, Monitor, LogOut, RotateCcw, LoaderCircle } from 'lucide-react';
 import { ThemeProvider, useTheme } from './context/ThemeContext';
 import { LoginPage } from './components/LoginPage';
 import puzzleSplash from './assets/images/puzzle-splash-no-dots.webp';
@@ -635,17 +635,20 @@ function AppContent() {
 
   if (logoutPending) {
     return (
-      <main className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex items-center justify-center p-6">
-        <div className="w-full max-w-md rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center shadow-xl">
-          <h1 className="text-2xl font-bold">{logoutBusy ? 'Signing out…' : 'Sign-out incomplete'}</h1>
-          <p className="mt-3 text-sm text-slate-600 dark:text-slate-400">
+      <main className="signout-recovery">
+        <div className="signout-recovery-card">
+          <span className="signout-recovery-icon" aria-hidden="true"><LogOut /></span>
+          <h1>{logoutBusy ? 'Signing out…' : 'Sign-out incomplete'}</h1>
+          <p role="status" aria-live="polite">
             {logoutBusy ? 'Please wait while we confirm your session has ended.' : "We couldn't confirm your session was signed out. Retry to finish signing out."}
           </p>
           <button type="button" disabled={logoutBusy} onClick={() => void handleLogout()}
-            className="mt-6 w-full rounded-xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-60">
+            className="signout-recovery-retry">
+            {logoutBusy ? <LoaderCircle className="signout-recovery-spinner" aria-hidden="true" /> : <RotateCcw aria-hidden="true" />}
             {logoutBusy ? 'Signing out…' : 'Retry Sign Out'}
           </button>
         </div>
+        <svg className="signout-recovery-wave" viewBox="0 0 1440 150" preserveAspectRatio="none" aria-hidden="true"><path d="M0 45C170-15 244 150 451 83S716 20 907 89s280-90 533-43v104H0Z" /><path d="M0 93c172-55 211 90 431 25s264-64 466 5 329-88 543-12v39H0Z" /></svg>
       </main>
     );
   }

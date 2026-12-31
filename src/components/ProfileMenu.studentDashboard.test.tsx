@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { readFileSync } from 'node:fs';
 import { ThemeProvider } from '../context/ThemeContext.tsx';
 import { ProfileMenu } from './ProfileMenu.tsx';
 import type { AuthenticatedUser } from '../types.ts';
@@ -32,4 +33,23 @@ test('assessment and admin presentation retain the original initials and role la
   const admin = renderToStaticMarkup(<ThemeProvider><ProfileMenu user={{ id: 'admin', username: 'admin', role: 'super_admin' }} onLogout={() => {}} /></ThemeProvider>);
   assert.doesNotMatch(admin, /avatar-(male|female|default)\.webp/);
   assert.match(admin, /super admin/);
+});
+
+test('student settings presentation is role-scoped and contains only approved identity and controls', () => {
+  const source = readFileSync(new URL('./ProfileMenu.tsx', import.meta.url), 'utf8');
+  const start = source.indexOf('{studentMenu ? <div className="student-profile-settings">');
+  const end = source.indexOf(' : <>', start);
+  assert.ok(start > 0 && end > start);
+  const student = source.slice(start, end);
+  assert.match(source, /studentDashboard && user\.role === 'student'/);
+  assert.match(student, /src=\{studentAvatar\}/);
+  assert.match(student, /\{displayName\}/);
+  assert.match(student, /user\.uniqueStudentId \|\| 'ID unavailable'/);
+  assert.match(student, /Profile editing coming soon\./);
+  assert.match(student, /\[\['light', Sun, 'Light'\], \['dark', Moon, 'Dark'\], \['system', Monitor, 'System'\]\]/);
+  assert.match(student, /aria-pressed=\{theme === mode\}/);
+  assert.match(student, /theme === mode && <Check/);
+  assert.match(student, /onClick=\{handleLogoutClick\}/);
+  assert.doesNotMatch(student, /schoolAdmissionNumber|schoolName|user\.className|user\.section|effectiveTheme|Sign out|onClick=\{.*Profile/);
+  assert.match(source, /role=\{studentMenu \? 'dialog' : 'menu'\}/);
 });

@@ -21,6 +21,25 @@ const checkCode = transformSync(
   { loader: 'ts', target: 'es2022' },
 ).code;
 
+test('shared sign-out recovery keeps retry and busy states accessible and isolated', () => {
+  const branch = extract(/  if \(logoutPending\) \{[\s\S]*?\n  \}/);
+  const code = transformSync(`${branch}\nreturn null;`, { loader: 'tsx', target: 'es2022', jsx: 'transform' }).code;
+  const Icon = (props: React.SVGProps<SVGSVGElement>) => React.createElement('svg', props);
+  const render = new Function('React', 'LogOut', 'RotateCcw', 'LoaderCircle', 'logoutPending', 'logoutBusy', 'handleLogout', code) as (...args: unknown[]) => React.ReactNode;
+  const idle = renderToStaticMarkup(render(React, Icon, Icon, Icon, true, false, () => {}));
+  const busy = renderToStaticMarkup(render(React, Icon, Icon, Icon, true, true, () => {}));
+  assert.match(idle, /Sign-out incomplete/);
+  assert.match(idle, /Retry Sign Out/);
+  assert.match(idle, /role="status" aria-live="polite"/);
+  assert.doesNotMatch(idle, /disabled=""|Back to Dashboard|Cancel/);
+  assert.match(busy, /Signing out/);
+  assert.match(busy, /disabled=""/);
+  assert.match(busy, /signout-recovery-spinner/);
+  assert.match(branch, /onClick=\{\(\) => void handleLogout\(\)\}/);
+  assert.match(styles, /html\.dark \.signout-recovery/);
+  assert.match(styles, /\.signout-recovery-retry:focus-visible/);
+});
+
 test('mandatory password change does not mount StudentPortal or start protected student requests', () => {
   const branch = extract(/currentUser\.role === 'student'(?: && !currentUser\.mustChangePassword)? && \([\s\S]*?<StudentPortal[\s\S]*?\n          \)/);
   const code = transformSync(`return ${branch};`, { loader: 'tsx', target: 'es2022', jsx: 'transform' }).code;
