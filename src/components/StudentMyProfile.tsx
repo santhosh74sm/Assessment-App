@@ -20,7 +20,7 @@ const present = (value: unknown) => typeof value === 'string' && value.trim() ? 
 const talentLabel = (value: string) => value.replaceAll('_', ' ').replace(/^./, (letter) => letter.toUpperCase());
 const roundedPuzzlePath = 'M8 4h10a3 3 0 0 1 3 3v2c0 1.4 1.1 2.5 2.5 2.5.9 0 1.6-.5 2-1.3a4 4 0 0 1 7 0c.4.8 1.1 1.3 2 1.3 1.4 0 2.5-1.1 2.5-2.5V7a3 3 0 0 1 3-3h1a4 4 0 0 1 4 4v10a3 3 0 0 1-3 3h-2c-1.4 0-2.5 1.1-2.5 2.5 0 .9.5 1.6 1.3 2a4 4 0 0 1 0 7c-.8.4-1.3 1.1-1.3 2 0 1.4 1.1 2.5 2.5 2.5h2a3 3 0 0 1 3 3v1a4 4 0 0 1-4 4H30a3 3 0 0 1-3-3v-2c0-1.4-1.1-2.5-2.5-2.5-.9 0-1.6.5-2 1.3a4 4 0 0 1-7 0c-.4-.8-1.1-1.3-2-1.3-1.4 0-2.5 1.1-2.5 2.5v2a3 3 0 0 1-3 3H8a4 4 0 0 1-4-4V30a3 3 0 0 1 3-3h2c1.4 0 2.5-1.1 2.5-2.5 0-.9-.5-1.6-1.3-2a4 4 0 0 1 0-7c.8-.4 1.3-1.1 1.3-2 0-1.4-1.1-2.5-2.5-2.5H7a3 3 0 0 1-3-3V8a4 4 0 0 1 4-4Z';
 
-export function StudentMyProfile({ user, onBack }: { user: AuthenticatedUser; onBack: () => void }) {
+export function StudentMyProfile({ user, onBack, onEdit }: { user: AuthenticatedUser; onBack: () => void; onEdit?: () => void }) {
   const profile = user.studentProfile;
   const avatar = profile?.completed && (profile.gender === 'male' || profile.gender === 'female') ? avatars[profile.gender] : avatars.default;
   const birthday = typeof profile?.dateOfBirth === 'string' && validDateOfBirth(profile.dateOfBirth)
@@ -63,6 +63,6 @@ export function StudentMyProfile({ user, onBack }: { user: AuthenticatedUser; on
         </dl>
       </section>
     </div>
-    <div className="student-my-profile-edit"><button type="button" disabled aria-describedby="student-profile-edit-note"><Pencil aria-hidden="true" />Edit Profile</button><p id="student-profile-edit-note">Profile editing coming soon.</p></div>
+    <div className="student-my-profile-edit"><button type="button" disabled={!onEdit} onClick={onEdit} aria-describedby={!onEdit ? 'student-profile-edit-note' : undefined}><Pencil aria-hidden="true" />Edit Profile</button>{!onEdit && <p id="student-profile-edit-note">Profile editing coming soon.</p>}</div>
   </section>;
 }

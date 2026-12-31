@@ -15,6 +15,8 @@ test('isolated database draft ownership, revisions and atomic completion', { tim
   const connected = await connectMongoDB();
   if (!connected.isConnected) { context.skip('Authorized isolated test database is unavailable.'); return; }
   assert.equal(connected.dbName, 'puzzles_assessment_local_test');
+  const originalUsers = await UserModel.find({}).sort({ _id: 1 }).lean();
+  const originalUserHash = crypto.createHash('sha256').update(JSON.stringify(originalUsers)).digest('hex');
   const createdUsers: mongoose.Types.ObjectId[] = [];
   const createdSids: string[] = [];
   let server: ReturnType<ReturnType<typeof express>['listen']> | undefined;
@@ -52,9 +54,13 @@ test('isolated database draft ownership, revisions and atomic completion', { tim
     assert.equal((await request(path, admin.token)).status, 403);
     assert.equal((await request(path, forced.token)).status, 403);
     assert.equal((await request(path, owner.token, 'PUT', { ...draft, userId: other.user.id })).status, 400);
+    assert.deepEqual((await UserModel.findById(owner.user._id))!.updatedAt, owner.user.updatedAt);
     assert.equal((await request(path, owner.token, 'PUT', draft)).body.draft.revision, 1);
+    const draftUpdate = (await UserModel.findById(owner.user._id))!.updatedAt;
+    assert.ok(draftUpdate > owner.user.updatedAt);
     assert.equal((await request(path, owner.token, 'PUT', draft)).body.draft.revision, 1);
     assert.equal((await request(path, owner.token, 'PUT', { ...draft, step: 2 })).status, 409);
+    assert.deepEqual((await UserModel.findById(owner.user._id))!.updatedAt, draftUpdate);
     assert.equal((await request(path, other.token)).body.draft, null);
     const stepTwo = { ...draft, step: 2, expectedRevision: 1, writeId: crypto.randomUUID() };
     const stepThree = { ...stepTwo, step: 3, writeId: crypto.randomUUID() };
@@ -74,6 +80,8 @@ test('isolated database draft ownership, revisions and atomic completion', { tim
     assert.equal(completed.body.studentProfile.completed, true);
     const persisted = await UserModel.findById(owner.user._id);
     assert.equal(persisted!.studentProfile?.completedAt instanceof Date, true);
+    assert.ok(persisted!.studentProfile!.completedAt! >= draftUpdate);
+    assert.ok(persisted!.updatedAt >= persisted!.studentProfile!.completedAt!);
     assert.equal(persisted!.studentOnboardingDraft, undefined);
     assert.equal((await request(path, owner.token)).body.completed, true);
     assert.equal((await request(path, owner.token, 'PUT', { ...draft, writeId: crypto.randomUUID() })).status, 409);
@@ -90,6 +98,12 @@ test('isolated database draft ownership, revisions and atomic completion', { tim
     if (mongoose.connection.name === 'puzzles_assessment_local_test') {
       for (const sid of createdSids) await AuthSessionModel.deleteOne({ sid });
       for (const id of createdUsers) await UserModel.deleteOne({ _id: id });
+      assert.equal(await AuthSessionModel.countDocuments({ sid: { $in: createdSids } }), 0);
+      assert.equal(await UserModel.countDocuments({ _id: { $in: createdUsers } }), 0);
+      const remainingUsers = await UserModel.find({}).sort({ _id: 1 }).lean();
+      assert.equal(remainingUsers.length, originalUsers.length, 'pre-existing User record count changed');
+      assert.equal(crypto.createHash('sha256').update(JSON.stringify(remainingUsers)).digest('hex'), originalUserHash, 'pre-existing User records changed');
+      console.log(`[Onboarding integration] cleaned ${createdUsers.length} fixture users and ${createdSids.length} fixture sessions; pre-existing User snapshot unchanged`);
     }
     await mongoose.disconnect();
   }

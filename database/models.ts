@@ -13,9 +13,10 @@ mongoose.set('autoCreate', false);
 export const STUDENT_TALENT_IDS = ['drawing', 'music', 'singing', 'dancing', 'sports', 'acting', 'coding', 'mathematics', 'science', 'problem_solving', 'logical_thinking', 'creativity', 'reading', 'writing', 'storytelling', 'public_speaking', 'leadership', 'teamwork', 'photography', 'crafts', 'chess', 'gardening', 'cooking', 'designing'] as const;
 const studentTalentSet = new Set<string>(STUDENT_TALENT_IDS);
 const studentTalentNames = new Set(STUDENT_TALENT_IDS.map(id => id.replaceAll('_', ' ')));
-const validStudentDate = function (this: mongoose.Document, value: string) {
+const validStudentDate = function (this: mongoose.Document | mongoose.Query<unknown, unknown>, value: string) {
   // Keep unrelated updates to legacy records possible without accepting a newly written invalid date.
-  return (!this.isNew && !this.isModified('dateOfBirth')) || validStudentBirthday(value);
+  if (this instanceof mongoose.Document && !this.isNew && !this.isModified('dateOfBirth')) return true;
+  return validStudentBirthday(value);
 };
 const validCustomTalents = (values: string[]) => values.length <= 10 && values.every(v => typeof v === 'string' && v === v.trim().normalize('NFC') && v.length <= 100 && Buffer.byteLength(v, 'utf8') <= 200 && [...v].length <= 50 && v.length > 0 && !/[\p{Cc}\p{Cs}\p{Cf}]/u.test(v) && !studentTalentNames.has(v.toLocaleLowerCase().replaceAll('_', ' '))) && new Set(values.map(v => v.toLocaleLowerCase())).size === values.length;
 export interface IUserDocument extends Document {

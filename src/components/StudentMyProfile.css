@@ -34,7 +34,11 @@
 .student-my-profile-talent-icon { flex: none; font-size: 1rem; line-height: 1; }
 .student-my-profile-talents li > svg { width: 1rem; height: 1rem; flex: none; color: #8e09d5; }
 .student-my-profile-edit { display: grid; justify-items: center; gap: .35rem; margin-top: 1.6rem; text-align: center; }
-.student-my-profile-edit button { display: inline-flex; align-items: center; justify-content: center; gap: .6rem; min-width: 15rem; min-height: 3.3rem; padding: .7rem 1.4rem; border: 2px solid #9e3bd5; border-radius: 999px; background: linear-gradient(135deg, #a62be2, #7415bd); color: #fff; font: inherit; font-size: 1rem; font-weight: 850; box-shadow: 0 5px 13px #8224b32b; opacity: .78; cursor: not-allowed; }
+.student-my-profile-edit button { display: inline-flex; align-items: center; justify-content: center; gap: .6rem; min-width: 15rem; min-height: 3.3rem; padding: .7rem 1.4rem; border: 2px solid #9e3bd5; border-radius: 999px; background: linear-gradient(135deg, #a62be2, #7415bd); color: #fff; font: inherit; font-size: 1rem; font-weight: 850; box-shadow: 0 5px 13px #8224b32b; cursor: pointer; }
+.student-my-profile-edit button:disabled { opacity: .78; cursor: not-allowed; }
+.student-my-profile-edit button:not(:disabled):hover { filter: brightness(1.1); }
+.student-my-profile-edit button:not(:disabled):active { filter: brightness(.93); }
+.student-my-profile-edit button:focus-visible { outline: 3px solid #a544d9; outline-offset: 3px; }
 .student-my-profile-edit button svg { width: 1.15rem; height: 1.15rem; flex: none; }
 .student-my-profile-edit p { margin: 0; color: #5b3972; font-size: .85rem; font-weight: 650; }
 html.dark .student-dashboard:has(.student-my-profile) > .sd-bottom-wave .sd-bottom-wave-back { fill: url(#student-profile-wave-back-dark); }

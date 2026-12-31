@@ -48,12 +48,13 @@ test('mandatory password change does not mount StudentPortal or start protected 
   const branch = extract(/currentUser\.role === 'student'(?: && !currentUser\.mustChangePassword)? && \([\s\S]*?<StudentPortal[\s\S]*?\n          \)/);
   const code = transformSync(`return ${branch};`, { loader: 'tsx', target: 'es2022', jsx: 'transform' }).code;
   const mount = new Function('React', 'currentUser', 'StudentPortal', 'getAuthenticatedSessionKey',
-    'token', 'handleLogout', 'currentPath', 'handleNavigateProfile', 'handleBackFromProfile', code) as (...args: unknown[]) => React.ReactNode;
+    'token', 'handleLogout', 'currentPath', 'handleNavigateProfile', 'handleBackFromProfile', 'handleNavigateEditProfile', 'handleBackFromEditProfile', 'handleNavigateHome', code) as (...args: unknown[]) => React.ReactNode;
   const requests: string[] = [];
   const StudentPortal = () => { requests.push('/api/student/tests'); return React.createElement('div', null, 'Student portal'); };
   const render = (mustChangePassword: boolean) => renderToStaticMarkup(mount(
     React, { id: 'u1', role: 'student', mustChangePassword }, StudentPortal,
     () => 'session', 'token', () => undefined, '/', () => undefined, () => undefined,
+    () => undefined, () => undefined, () => undefined,
   ));
 
   assert.equal(render(true), '');
@@ -171,9 +172,9 @@ test('duplicate submissions share one pending login', async () => {
   assert.equal(h.discardedScroll, 1);
 });
 
-test('fresh student login leaves the stale Profile URL for Dashboard after logout', async () => {
-  for (const account of [user, { ...user, id: 'u2', username: 'other' }]) {
-    const h = harness('/student/profile');
+test('fresh student login leaves stale Profile and Edit URLs for Dashboard after logout', async () => {
+  for (const path of ['/student/profile', '/student/profile/edit']) for (const account of [user, { ...user, id: 'u2', username: 'other' }]) {
+    const h = harness(path);
     h.setVerification(session(account));
     h.transition.resolve();
     const login = h.submit();

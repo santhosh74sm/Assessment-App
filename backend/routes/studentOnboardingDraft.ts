@@ -54,7 +54,7 @@ export function createStudentOnboardingDraftRouter() {
     const filter = { _id: id, role: 'student', 'studentProfile.completedAt': { $exists: false }, $expr: { $eq: [{ $ifNull: ['$studentOnboardingDraft.revision', 0] }, input.expectedRevision] } };
     const draft = { schemaVersion: 1, step: input.step, ...(input.gender ? { gender: input.gender } : {}), ...(input.dateOfBirth ? { dateOfBirth: input.dateOfBirth } : {}), selectedTalents: { $literal: input.selectedTalents }, customTalents: { $literal: input.customTalents }, revision: input.expectedRevision + 1, updatedAt: new Date(), writeId: input.writeId };
     try {
-      const saved = await UserModel.findOneAndUpdate(filter, [{ $set: { studentOnboardingDraft: draft } }], { returnDocument: 'after', timestamps: false, updatePipeline: true });
+      const saved = await UserModel.findOneAndUpdate(filter, [{ $set: { studentOnboardingDraft: draft } }], { returnDocument: 'after', updatePipeline: true });
       if (saved) return res.json({ draft: canonicalOnboardingDraft(saved.studentOnboardingDraft) });
       const current = await UserModel.findOne({ _id: id, role: 'student' }).select('studentProfile studentOnboardingDraft');
       if (!current) return res.status(404).json({ error: 'Student account not found.' });

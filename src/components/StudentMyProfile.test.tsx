@@ -14,6 +14,13 @@ const base: AuthenticatedUser = {
 };
 const render = (user: AuthenticatedUser) => renderToStaticMarkup(<StudentMyProfile user={user} onBack={() => {}} />);
 
+test('integrated profile enables Edit while standalone fallback remains disabled', () => {
+  const enabled = renderToStaticMarkup(<StudentMyProfile user={base} onBack={() => {}} onEdit={() => {}} />);
+  assert.match(enabled, /Edit Profile<\/button>/);
+  assert.doesNotMatch(enabled, /Profile editing coming soon|disabled=""/);
+  assert.match(render(base), /Profile editing coming soon/);
+});
+
 test('overview renders authenticated academic and personal values as read-only text', () => {
   const html = render(base);
   for (const value of ['Alex Rivera', 'ST001', 'ADM-51', 'Puzzle School', 'Grade 8', 'Section', '15 Jun 2012', 'Drawing', 'Coding', 'Robotics']) assert.ok(html.includes(value), value);
@@ -47,7 +54,7 @@ test('profile route preserves authentication and assessment priority in the exis
   const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8');
   const portal = source('./StudentPortal.tsx');
   assert.match(app, /normalized === '\/student\/profile'/);
-  assert.match(app, /window\.history\.pushState\(\{ fromStudentDashboard: true \}, '', '\/student\/profile'\)/);
+  assert.match(app, /window\.history\.pushState\(\{ fromStudentDashboard: true, studentNavigationIndex: \+\+historyIndex\.current \}, '', '\/student\/profile'\)/);
   assert.match(app, /window\.history\.back\(\)/);
   assert.ok(app.indexOf('if (logoutPending)') < app.indexOf('if (!isValidFrontendRoute(currentPath))'));
   assert.ok(app.indexOf('if (isSessionChecking && !currentUser)') < app.indexOf('if (currentUser) {'));
@@ -63,8 +70,8 @@ test('profile route preserves authentication and assessment priority in the exis
   assert.match(portal, /onNavigateProfile\(\);\s*window\.scrollTo\(0, 0\)/);
   assert.match(portal, /if \(\(showOnboarding \|\| keepOnboardingDuringRefresh\)[\s\S]*?return <StudentOnboarding[\s\S]*?return \([\s\S]*?<div className=/);
   assert.match(portal, /dashboardReturnScroll\.current = window\.scrollY/);
-  assert.match(portal, /clampDashboardScroll\(saved \?\? 0/);
-  assert.match(portal, /!profileRoute && !showOnboarding/);
+  assert.match(portal, /clampStudentScroll\(saved \?\? 0/);
+  assert.match(portal, /!profileRoute && !editRoute && !showOnboarding/);
   assert.match(portal, /captureStudentScroll\(window, view, user\.id/);
   assert.match(portal, /window\.addEventListener\('pagehide', save\)/);
   assert.match(portal, /window\.addEventListener\('wheel', cancel/);

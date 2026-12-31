@@ -1,7 +1,8 @@
-const scrollStateKey = '__puzzlesStudentDashboardScroll';
+const dashboardScrollStateKey = '__puzzlesStudentDashboardScroll';
 const profileScrollStateKey = '__puzzlesStudentProfileScroll';
-export type StudentScrollView = 'dashboard' | 'profile';
-const keyFor = (view: StudentScrollView) => view === 'dashboard' ? scrollStateKey : profileScrollStateKey;
+const editScrollStateKey = '__puzzlesStudentEditProfileScroll';
+export type StudentScrollView = 'dashboard' | 'profile' | 'edit';
+const keyFor = (view: StudentScrollView) => view === 'dashboard' ? dashboardScrollStateKey : view === 'profile' ? profileScrollStateKey : editScrollStateKey;
 
 type StudentScrollSnapshot = { studentId: string; y: number; documentTimeOrigin: number };
 
@@ -47,7 +48,7 @@ export function discardStudentScrollSnapshot(view: StudentScrollView): void {
 
 export function discardAllStudentScrollSnapshots(): void {
   const current = window.history.state;
-  const cleared = clearStudentScroll(clearStudentScroll(current, 'dashboard'), 'profile');
+  const cleared = clearStudentScroll(clearStudentScroll(clearStudentScroll(current, 'dashboard'), 'profile'), 'edit');
   if (cleared !== current) window.history.replaceState(cleared, '');
 }
 
@@ -56,7 +57,7 @@ export const takeDashboardScroll = (state: unknown, studentId: string, documentT
 export const clearDashboardScroll = (state: unknown) => clearStudentScroll(state, 'dashboard');
 export const discardDashboardScrollSnapshot = () => discardStudentScrollSnapshot('dashboard');
 
-export function clampDashboardScroll(y: number, scrollHeight: number, viewportHeight: number): number {
+export function clampStudentScroll(y: number, scrollHeight: number, viewportHeight: number): number {
   return Math.min(y, Math.max(0, scrollHeight - viewportHeight));
 }
 

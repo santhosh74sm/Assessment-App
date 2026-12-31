@@ -1,8 +1,9 @@
 import { authenticatedFetch, hasAuthenticatedSession } from '../auth/authClient.ts';
-import { useState, useEffect, useLayoutEffect, useRef, useMemo } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
 import {
   Clock,
   AlertOctagon,
+  Check,
   ArrowRight,
   RefreshCw,
   Trophy,
@@ -13,6 +14,8 @@ import { StudentOnboarding } from './StudentOnboarding.tsx';
 import { isStudentProfile, shouldShowStudentOnboarding } from '../studentProfile.ts';
 import { StudentDashboardHome } from './StudentDashboardHome.tsx';
 import { StudentMyProfile } from './StudentMyProfile.tsx';
+import { StudentEditProfile, type StudentEditProfilePayload } from './StudentEditProfile.tsx';
+import { checkStudentEditStatus, classifyStudentEditSnapshot, remainingRetrySeconds, retryAfterDeadline, saveStudentEditProfile, type EditSaveOutcome } from '../utils/studentEditProfileSave.ts';
 import confetti from 'canvas-confetti';
 import {
   classifySubmitResponse,
@@ -27,12 +30,13 @@ import {
 import { formatClassLabel } from '../utils/formatClassLabel.ts';
 import { scheduleEligibilityRefresh } from '../utils/studentDashboardEligibility.ts';
 import { groupStudentAssessments } from '../utils/studentDashboardPresentation.ts';
-import { captureStudentScroll, clampDashboardScroll, discardStudentScrollSnapshot, readStudentRouteScroll, saveStudentScroll, takeStudentScroll, type StudentScrollView } from '../utils/studentDashboardScroll.ts';
+import { captureStudentScroll, clampStudentScroll, discardStudentScrollSnapshot, readStudentRouteScroll, saveStudentScroll, takeStudentScroll, type StudentScrollView } from '../utils/studentScrollRestoration.ts';
 import './StudentDashboard.css';
 import './StudentDashboardHome.css';
 import './StudentMyProfile.css';
+import './StudentEditProfile.css';
 import { getAuthHeaders, getCsrfToken } from '../utils/csrf.ts';
-import type { AuthenticatedUser, StudentAssignmentView } from '../types.ts';
+import type { AuthenticatedUser, StudentAssignmentView, StudentProfile } from '../types.ts';
 import type { StudentAnswerValue } from '../../shared/types/index.ts';
 
 interface StudentPortalProps {
@@ -40,16 +44,39 @@ interface StudentPortalProps {
   user: AuthenticatedUser;
   onLogout: () => void | Promise<void>;
   profileRoute: boolean;
+  editRoute: boolean;
   onNavigateProfile: () => void;
   onBackFromProfile: () => void;
+  onNavigateEditProfile: () => void;
+  onBackFromEditProfile: () => void;
+  onNavigateHome: () => void;
+  onRegisterEditGuard: (guard: ((proceed: () => void) => boolean) | null) => void;
+  onProfileSaved: (accountId: string, profile: StudentProfile) => void;
+  onStudentRefreshed: (accountId: string, fresh: AuthenticatedUser) => void;
 }
 
 function PuzzleMark() {
   return <svg viewBox="0 0 48 48" fill="none" aria-hidden="true"><path d="M4 4h17v7c0 2 1 3 3 3s3-1 3-3V4h17v17h-7c-2 0-3 1-3 3s1 3 3 3h7v17H27v-7c0-2-1-3-3-3s-3 1-3 3v7H4V27h7c2 0 3-1 3-3s-1-3-3-3H4V4Z" fill="currentColor"/><circle cx="24" cy="24" r="5" fill="#F8D56B"/></svg>;
 }
 
-export function StudentPortal({ token, user, onLogout, profileRoute, onNavigateProfile, onBackFromProfile }: StudentPortalProps) {
+export function StudentPortal({ token, user, onLogout, profileRoute, editRoute, onNavigateProfile, onBackFromProfile, onNavigateEditProfile, onBackFromEditProfile, onNavigateHome, onRegisterEditGuard, onProfileSaved, onStudentRefreshed }: StudentPortalProps) {
   const [studentProfile, setStudentProfile] = useState<AuthenticatedUser>(user);
+  const [editBaseProfile, setEditBaseProfile] = useState<StudentProfile | null>(null);
+  const [editFormVersion, setEditFormVersion] = useState(0);
+  const [editBusy, setEditBusy] = useState(false);
+  const editBusyRef = useRef(false);
+  const [editOutcome, setEditOutcome] = useState<EditSaveOutcome | null>(null);
+  const [editRateUntil, setEditRateUntil] = useState(0);
+  const [editRateRemaining, setEditRateRemaining] = useState(0);
+  const [editDirty, setEditDirty] = useState(false);
+  const editDirtyRef = useRef(false);
+  const editPendingRequest = useRef<StudentEditProfilePayload | null>(null);
+  const editPendingAccountId = useRef<string | null>(null);
+  const editAbort = useRef<AbortController | null>(null);
+  const editGeneration = useRef(0);
+  const editLeaveAction = useRef<(() => void) | null>(null);
+  const [showEditLeave, setShowEditLeave] = useState(false);
+  const editLeaveDialog = useRef<HTMLDivElement>(null);
   const [assessmentList, setAssessmentList] = useState<
     { status: 'loading' | 'error' } | { status: 'success'; tests: StudentAssignmentView[] }
   >({ status: 'loading' });
@@ -246,7 +273,13 @@ export function StudentPortal({ token, user, onLogout, profileRoute, onNavigateP
       });
       if (res.ok) {
         const fresh = await res.json() as AuthenticatedUser;
-        setStudentProfile(fresh);
+        if (!user.id || fresh.id !== user.id || fresh.role !== 'student' || unmountedRef.current) return;
+        setStudentProfile((previous) => {
+          const oldRevision = previous.studentProfile?.revision ?? -1;
+          const newRevision = fresh.studentProfile?.revision ?? -1;
+          return newRevision >= oldRevision ? fresh : previous;
+        });
+        onStudentRefreshed(user.id, fresh);
       }
     } catch (e) {
       console.error('Failed to refresh student profile', e);
@@ -262,6 +295,8 @@ export function StudentPortal({ token, user, onLogout, profileRoute, onNavigateP
       for (const controller of attemptAbortControllersRef.current) controller.abort();
       attemptAbortControllersRef.current.clear();
       cancelAssessmentListRequest();
+      editAbort.current?.abort();
+      ++editGeneration.current;
       cancelSubmissionRecovery(false);
       stopAssessmentTimers();
     };
@@ -470,7 +505,9 @@ export function StudentPortal({ token, user, onLogout, profileRoute, onNavigateP
 
   useEffect(() => {
     if (user) {
-      setStudentProfile((prev) => ({ ...prev, ...user }));
+      setStudentProfile((prev) => (user.studentProfile?.revision ?? -1) < (prev.studentProfile?.revision ?? -1)
+        ? { ...prev, ...user, studentProfile: prev.studentProfile }
+        : { ...prev, ...user });
     }
   }, [user]);
 
@@ -721,6 +758,7 @@ export function StudentPortal({ token, user, onLogout, profileRoute, onNavigateP
 
   const performLogout = async () => {
     if (logoutInProgressRef.current) return;
+    if (showEdit && requestEditLeave(() => { void performLogout(); })) return;
     if (isSubmittingRef.current || submissionPhaseRef.current === 'submitting') {
       setErrorMsg('Your assessment is currently being submitted. Please wait for confirmation before logging out.');
       return;
@@ -954,20 +992,204 @@ export function StudentPortal({ token, user, onLogout, profileRoute, onNavigateP
   useEffect(() => { if (showOnboarding) hasShownOnboarding.current = true; }, [showOnboarding]);
   const keepOnboardingDuringRefresh = hasShownOnboarding.current && assessmentList.status !== 'success' &&
     !!canonicalProfile && !canonicalProfile.completed && !user.mustChangePassword && !activeTest && !testResult;
-  const isNormalDashboard = isDashboard && !profileRoute && !showOnboarding && !keepOnboardingDuringRefresh;
+  const isNormalDashboard = isDashboard && !profileRoute && !editRoute && !showOnboarding && !keepOnboardingDuringRefresh;
   const lastConfirmedAssessmentList = useRef<StudentAssignmentView[] | null>(null);
   if (assessmentList.status === 'success') lastConfirmedAssessmentList.current = assessmentList.tests;
   const confirmedTests = assessmentList.status === 'success' ? assessmentList.tests : lastConfirmedAssessmentList.current;
   const showProfile = profileRoute && isDashboard && !!canonicalProfile?.completed && !!confirmedTests &&
     !confirmedTests.some((test) => test.status === 'IN_PROGRESS');
+  const showEdit = editRoute && isDashboard && !!canonicalProfile?.completed && !!confirmedTests &&
+    !confirmedTests.some((test) => test.status === 'IN_PROGRESS');
+  useEffect(() => {
+    if (editRoute && (activeTest || testResult || (assessmentList.status === 'success' && assessmentList.tests.some((test) => test.status === 'IN_PROGRESS')))) onNavigateHome();
+  }, [editRoute, assessmentList, activeTest, testResult, onNavigateHome]);
+  const updateEditDirty = useCallback((dirty: boolean) => { editDirtyRef.current = dirty; setEditDirty(dirty); }, []);
+  const editAllowExit = useRef(false);
+  const requestEditLeave = useCallback((proceed: () => void): boolean => {
+    if (editAllowExit.current) return false;
+    if (editBusyRef.current) return true;
+    if (!editDirtyRef.current && editOutcome?.kind !== 'uncertain' && editOutcome?.kind !== 'unchanged') return false;
+    editLeaveAction.current = proceed;
+    setShowEditLeave(true);
+    return true;
+  }, [editOutcome]);
+  useLayoutEffect(() => {
+    onRegisterEditGuard(showEdit ? requestEditLeave : null);
+    return () => onRegisterEditGuard(null);
+  }, [showEdit, requestEditLeave, onRegisterEditGuard]);
+  useEffect(() => {
+    if (!editRoute) {
+      editAbort.current?.abort();
+      ++editGeneration.current;
+      editBusyRef.current = false;
+      setEditBusy(false);
+      setEditBaseProfile(null);
+      setEditOutcome(null);
+      setEditRateUntil(0);
+      setEditRateRemaining(0);
+      editPendingRequest.current = null;
+      editPendingAccountId.current = null;
+      editDirtyRef.current = false;
+      setEditDirty(false);
+      editAllowExit.current = false;
+      setShowEditLeave(false);
+      editLeaveAction.current = null;
+    }
+  }, [editRoute]);
+  useEffect(() => {
+    if (showEdit && canonicalProfile && !editBaseProfile) setEditBaseProfile(canonicalProfile);
+  }, [showEdit, canonicalProfile, editBaseProfile]);
+  useEffect(() => {
+    if (!showEdit || (!editDirty && !editBusy && editOutcome?.kind !== 'uncertain' && editOutcome?.kind !== 'unchanged')) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ''; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [showEdit, editDirty, editBusy, editOutcome]);
+  useEffect(() => {
+    if (!showEditLeave || !editLeaveDialog.current) return;
+    const dialog = editLeaveDialog.current;
+    const restore = inertOutsideDialog(dialog);
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dialog.querySelector<HTMLButtonElement>('button')?.focus();
+    const keydown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { event.preventDefault(); setShowEditLeave(false); editLeaveAction.current = null; previousFocus?.focus(); }
+      else containDialogFocus(dialog, event);
+    };
+    document.addEventListener('keydown', keydown);
+    return () => { document.removeEventListener('keydown', keydown); restore(); if (previousFocus?.isConnected) previousFocus.focus(); };
+  }, [showEditLeave]);
+  useEffect(() => {
+    if (!editRateUntil || editOutcome?.kind !== 'rate') return;
+    const update = () => {
+      const remaining = remainingRetrySeconds(editRateUntil, Date.now());
+      setEditRateRemaining(remaining);
+      if (remaining === 0) {
+        clearInterval(timer);
+        setEditRateUntil(0);
+        setEditOutcome((current) => current?.kind === 'rate' ? null : current);
+      }
+    };
+    const timer = setInterval(update, 1000);
+    update();
+    return () => clearInterval(timer);
+  }, [editRateUntil, editOutcome?.kind]);
+  const saveCurrentEditScroll = () => {
+    if (user.id) window.history.replaceState(saveStudentScroll(window.history.state, 'edit', user.id, window.scrollY, performance.timeOrigin), '');
+  };
+  const finishEditSave = (profile: StudentProfile) => {
+    if (!user.id) return;
+    editAllowExit.current = true;
+    editDirtyRef.current = false;
+    editPendingRequest.current = null;
+    editPendingAccountId.current = null;
+    onRegisterEditGuard(null);
+    setStudentProfile((previous) => ({ ...previous, studentProfile: profile }));
+    onProfileSaved(user.id, profile);
+    saveCurrentEditScroll();
+    onBackFromEditProfile();
+  };
+  useEffect(() => {
+    if (!showEdit || !canonicalProfile || !editBaseProfile || editAllowExit.current || editBusyRef.current ||
+        canonicalProfile.revision <= editBaseProfile.revision) return;
+    if (editOutcome?.kind === 'conflict' && editOutcome.profile.revision >= canonicalProfile.revision) return;
+    if ((editOutcome?.kind === 'uncertain' || editOutcome?.kind === 'unchanged') && editPendingRequest.current && editPendingAccountId.current === user.id && user.id) {
+      const outcome = classifyStudentEditSnapshot(editPendingRequest.current, user.id, { id: user.id, role: user.role, mustChangePassword: user.mustChangePassword, studentProfile: canonicalProfile });
+      if (outcome.kind === 'saved') { finishEditSave(outcome.profile); return; }
+      if (outcome.kind === 'uncertain') return;
+      if (outcome.kind === 'conflict') { setEditOutcome(outcome); return; }
+      if (outcome.kind === 'auth' || outcome.kind === 'ineligible') { setEditOutcome(outcome); return; }
+    }
+    if (editDirtyRef.current || editOutcome?.kind === 'uncertain' || editOutcome?.kind === 'unchanged') setEditOutcome({ kind: 'conflict', profile: canonicalProfile });
+    else { setEditBaseProfile(canonicalProfile); setEditFormVersion((version) => version + 1); }
+  }, [showEdit, canonicalProfile, editBaseProfile, editDirty, editBusy, editOutcome, user.id, user.role, user.mustChangePassword]);
+  const applyEditOutcome = (outcome: EditSaveOutcome) => {
+    if (outcome.kind === 'saved') { finishEditSave(outcome.profile); return; }
+    if (outcome.kind === 'conflict') {
+      editPendingRequest.current = null;
+      setStudentProfile((previous) => (previous.studentProfile?.revision ?? -1) < outcome.profile.revision ? { ...previous, studentProfile: outcome.profile } : previous);
+    }
+    if (outcome.kind === 'rate') {
+      const deadline = retryAfterDeadline(outcome.retryAfter, Date.now());
+      setEditRateUntil(deadline ?? 0);
+      setEditRateRemaining(deadline === null ? 0 : remainingRetrySeconds(deadline, Date.now()));
+      editPendingRequest.current = null;
+    }
+    if (outcome.kind !== 'uncertain' && outcome.kind !== 'unchanged') { editPendingRequest.current = null; editPendingAccountId.current = null; }
+    setEditOutcome(outcome);
+  };
+  const saveEditProfile = async (payload: StudentEditProfilePayload) => {
+    if (!showEdit || !user.id || editBusyRef.current || editOutcome?.kind === 'uncertain' || editOutcome?.kind === 'unchanged' || editOutcome?.kind === 'conflict' || Date.now() < editRateUntil) return;
+    editBusyRef.current = true;
+    setEditBusy(true);
+    setEditOutcome(null);
+    editPendingRequest.current = Object.freeze({ ...payload, selectedTalents: Object.freeze([...payload.selectedTalents]), customTalents: Object.freeze([...payload.customTalents]) }) as StudentEditProfilePayload;
+    editPendingAccountId.current = user.id;
+    const generation = ++editGeneration.current;
+    const controller = new AbortController();
+    editAbort.current = controller;
+    const outcome = await saveStudentEditProfile(editPendingRequest.current, user.id, authenticatedFetch, getAuthHeaders(token, { 'Content-Type': 'application/json' }), controller.signal);
+    if (unmountedRef.current || generation !== editGeneration.current || controller.signal.aborted) return;
+    editBusyRef.current = false;
+    setEditBusy(false);
+    editAbort.current = null;
+    applyEditOutcome(outcome);
+  };
+  const retryEditStatus = async () => {
+    const payload = editPendingRequest.current;
+    if (!payload || !user.id || editPendingAccountId.current !== user.id || editBusyRef.current) return;
+    editBusyRef.current = true;
+    setEditBusy(true);
+    const generation = ++editGeneration.current;
+    const controller = new AbortController();
+    editAbort.current = controller;
+    const outcome = await checkStudentEditStatus(payload, user.id, authenticatedFetch, getAuthHeaders(token), controller.signal);
+    if (unmountedRef.current || generation !== editGeneration.current || controller.signal.aborted) return;
+    editBusyRef.current = false;
+    setEditBusy(false);
+    editAbort.current = null;
+    applyEditOutcome(outcome);
+  };
+  const retryEditSave = async () => {
+    const payload = editPendingRequest.current;
+    if (!showEdit || editOutcome?.kind !== 'unchanged' || !payload || !user.id || editPendingAccountId.current !== user.id || editBusyRef.current || Date.now() < editRateUntil) return;
+    editBusyRef.current = true;
+    setEditBusy(true);
+    const generation = ++editGeneration.current;
+    const controller = new AbortController();
+    editAbort.current = controller;
+    const outcome = await saveStudentEditProfile(payload, user.id, authenticatedFetch, getAuthHeaders(token, { 'Content-Type': 'application/json' }), controller.signal);
+    if (unmountedRef.current || generation !== editGeneration.current || controller.signal.aborted) return;
+    editBusyRef.current = false;
+    setEditBusy(false);
+    editAbort.current = null;
+    applyEditOutcome(outcome);
+  };
+  const returnFromEdit = () => {
+    const leave = () => { saveCurrentEditScroll(); onBackFromEditProfile(); };
+    if (!requestEditLeave(leave)) leave();
+  };
+  const openEdit = () => {
+    profileReturnScroll.current = window.scrollY;
+    if (user.id) window.history.replaceState(saveStudentScroll(window.history.state, 'profile', user.id, window.scrollY, performance.timeOrigin), '');
+    onNavigateEditProfile();
+    window.scrollTo(0, 0);
+  };
   const dashboardReturnScroll = useRef<number | null>(null);
   const profileReturnScroll = useRef<number | null>(null);
   const wasProfileRoute = useRef(false);
+  const wasEditRoute = useRef(false);
   const returnRestorePending = useRef(false);
   const pendingScrollRestore = useRef<{ view: StudentScrollView; y: number } | null>(null);
   const checkedScrollHistory = useRef(false);
   const [showScrollRestoreCover, setShowScrollRestoreCover] = useState(false);
   useLayoutEffect(() => {
+    if (editRoute && !wasEditRoute.current && checkedScrollHistory.current) {
+      const y = user.id ? readStudentRouteScroll(window.history.state, 'edit', user.id) : null;
+      pendingScrollRestore.current = y === null ? null : { view: 'edit', y };
+      setShowScrollRestoreCover(y !== null && y > 0);
+      if (y === null) window.scrollTo(0, 0);
+    }
+    wasEditRoute.current = editRoute;
     if (profileRoute && !wasProfileRoute.current && checkedScrollHistory.current) {
       const y = profileReturnScroll.current ?? (user.id ? readStudentRouteScroll(window.history.state, 'profile', user.id) : null);
       pendingScrollRestore.current = y === null ? null : { view: 'profile', y };
@@ -978,10 +1200,10 @@ export function StudentPortal({ token, user, onLogout, profileRoute, onNavigateP
     if (!profileRoute && isNormalDashboard && assessmentList.status === 'success' && returnRestorePending.current) {
       returnRestorePending.current = false;
       const saved = dashboardReturnScroll.current ?? (user.id ? readStudentRouteScroll(window.history.state, 'dashboard', user.id) : null);
-      const target = clampDashboardScroll(saved ?? 0, Math.max(document.documentElement.scrollHeight, document.body.scrollHeight), window.innerHeight);
+      const target = clampStudentScroll(saved ?? 0, Math.max(document.documentElement.scrollHeight, document.body.scrollHeight), window.innerHeight);
       window.scrollTo(0, target);
     }
-  }, [profileRoute, isNormalDashboard, assessmentList.status, user.id]);
+  }, [profileRoute, editRoute, isNormalDashboard, assessmentList.status, user.id]);
   const openProfile = () => {
     dashboardReturnScroll.current = window.scrollY;
     profileReturnScroll.current = 0;
@@ -998,7 +1220,7 @@ export function StudentPortal({ token, user, onLogout, profileRoute, onNavigateP
     if (checkedScrollHistory.current) return;
     checkedScrollHistory.current = true;
     const navigation = performance.getEntriesByType?.('navigation')[0] as PerformanceNavigationTiming | undefined;
-    const view = profileRoute ? 'profile' : 'dashboard';
+    const view = editRoute ? 'edit' : profileRoute ? 'profile' : 'dashboard';
     const y = user.id ? takeStudentScroll(window.history.state, view, user.id, performance.timeOrigin, navigation?.type === 'reload') : null;
     pendingScrollRestore.current = y === null ? null : { view, y };
     setShowScrollRestoreCover(y !== null && y > 0);
@@ -1008,11 +1230,13 @@ export function StudentPortal({ token, user, onLogout, profileRoute, onNavigateP
     const pending = pendingScrollRestore.current;
     if (!pending || (pending.view === 'dashboard' && isNormalDashboard) ||
       (pending.view === 'profile' && profileRoute && isDashboard &&
+        !(assessmentList.status === 'success' && (!canonicalProfile?.completed || assessmentList.tests.some((test) => test.status === 'IN_PROGRESS')))) ||
+      (pending.view === 'edit' && editRoute && isDashboard &&
         !(assessmentList.status === 'success' && (!canonicalProfile?.completed || assessmentList.tests.some((test) => test.status === 'IN_PROGRESS'))))) return;
     pendingScrollRestore.current = null;
     setShowScrollRestoreCover(false);
     discardStudentScrollSnapshot(pending.view);
-  }, [isNormalDashboard, profileRoute, isDashboard, assessmentList, canonicalProfile]);
+  }, [isNormalDashboard, profileRoute, editRoute, isDashboard, assessmentList, canonicalProfile]);
   useEffect(() => {
     const cancel = () => {
       const pending = pendingScrollRestore.current;
@@ -1030,22 +1254,22 @@ export function StudentPortal({ token, user, onLogout, profileRoute, onNavigateP
   }, []);
   useLayoutEffect(() => {
     const pending = pendingScrollRestore.current;
-    if (!pending || (pending.view === 'dashboard' ? !isNormalDashboard || assessmentList.status !== 'success' : !showProfile)) return;
-    const target = clampDashboardScroll(pending.y, Math.max(document.documentElement.scrollHeight, document.body.scrollHeight), window.innerHeight);
+    if (!pending || (pending.view === 'dashboard' ? !isNormalDashboard || assessmentList.status !== 'success' : pending.view === 'profile' ? !showProfile : !showEdit)) return;
+    const target = clampStudentScroll(pending.y, Math.max(document.documentElement.scrollHeight, document.body.scrollHeight), window.innerHeight);
     pendingScrollRestore.current = null;
     if (pending.view === 'profile') profileReturnScroll.current = target;
     if (Math.abs(window.scrollY - target) > 1) window.scrollTo(0, target);
     if (user.id) window.history.replaceState(saveStudentScroll(window.history.state, pending.view, user.id, target, performance.timeOrigin), '');
     setShowScrollRestoreCover(false);
-  }, [isNormalDashboard, showProfile, assessmentList, user.id]);
+  }, [isNormalDashboard, showProfile, showEdit, assessmentList, user.id]);
   useEffect(() => {
-    const view = showProfile ? 'profile' : isNormalDashboard && assessmentList.status === 'success' ? 'dashboard' : null;
+    const view = showEdit ? 'edit' : showProfile ? 'profile' : isNormalDashboard && assessmentList.status === 'success' ? 'dashboard' : null;
     if (!view || !user.id) return;
     return captureStudentScroll(window, view, user.id, () => pendingScrollRestore.current === null,
       view === 'profile' ? (y) => { profileReturnScroll.current = y; } : undefined);
-  }, [isNormalDashboard, showProfile, assessmentList.status, user.id]);
+  }, [isNormalDashboard, showProfile, showEdit, assessmentList.status, user.id]);
   useEffect(() => {
-    const view = showProfile ? 'profile' : isNormalDashboard ? 'dashboard' : null;
+    const view = showEdit ? 'edit' : showProfile ? 'profile' : isNormalDashboard ? 'dashboard' : null;
     if (!view || !user.id) return;
     const studentId = user.id;
     const save = () => window.history.replaceState(
@@ -1054,7 +1278,7 @@ export function StudentPortal({ token, user, onLogout, profileRoute, onNavigateP
     );
     window.addEventListener('pagehide', save);
     return () => window.removeEventListener('pagehide', save);
-  }, [isNormalDashboard, showProfile, user.id]);
+  }, [isNormalDashboard, showProfile, showEdit, user.id]);
   const displayStudentName = studentProfile?.studentName || user?.studentName || studentProfile?.username || user?.username;
   const assessmentGroups = useMemo(
     () => assessmentList.status === 'success' ? groupStudentAssessments(assessmentList.tests) : null,
@@ -1071,7 +1295,7 @@ export function StudentPortal({ token, user, onLogout, profileRoute, onNavigateP
 
   return (
     <div className={`min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col student-portal ${isDashboard ? 'student-dashboard' : 'student-assessment'}`}>
-      {(isNormalDashboard || profileRoute) && showScrollRestoreCover && <div className="sd-scroll-restore-cover" role={assessmentList.status === 'error' ? 'alert' : 'status'}>
+      {(isNormalDashboard || profileRoute || editRoute) && showScrollRestoreCover && <div className="sd-scroll-restore-cover" role={assessmentList.status === 'error' ? 'alert' : 'status'}>
         {assessmentList.status === 'error' ? <><span>Unable to load assessments.</span><button type="button" className="student-dashboard-button student-dashboard-button-primary" onClick={loadStudentTests}>Retry</button></> : <span>Loading dashboard…</span>}
       </div>}
       {/* Top Navbar */}
@@ -1098,8 +1322,8 @@ export function StudentPortal({ token, user, onLogout, profileRoute, onNavigateP
             }
             studentDashboard
             dashboardHeader={isDashboard}
-            onNavigateProfile={isNormalDashboard && assessmentList.status === 'success' && !!canonicalProfile?.completed ? openProfile : undefined}
-            profilePage={showProfile}
+            onNavigateProfile={showEdit ? returnFromEdit : isNormalDashboard && assessmentList.status === 'success' && !!canonicalProfile?.completed ? openProfile : undefined}
+            profilePage={showProfile || showEdit}
           />
         </div>
       </header>
@@ -1339,10 +1563,23 @@ export function StudentPortal({ token, user, onLogout, profileRoute, onNavigateP
 
         {/* Assessment list dashboard */}
         {showProfile && assessmentList.status === 'error' && <div className="sd-refresh-error sd-assessment-error" role="alert"><div className="sd-assessment-error-copy"><AlertOctagon aria-hidden="true" /><div><h3>Unable to refresh assessments</h3><p>We're showing your profile, but couldn't refresh assessments. Check your connection and try again.</p></div></div><button type="button" className="sd-assessment-error-retry" onClick={loadStudentTests}><RefreshCw aria-hidden="true" />Retry</button></div>}
-        {showProfile && <StudentMyProfile user={studentProfile} onBack={backFromProfile} />}
-        {isDashboard && !showProfile && (
+        {showProfile && <StudentMyProfile user={studentProfile} onBack={backFromProfile} onEdit={openEdit} />}
+        {editRoute && isDashboard && !showEdit && assessmentList.status === 'error' && <div className="sd-refresh-error sd-assessment-error" role="alert"><div className="sd-assessment-error-copy"><AlertOctagon aria-hidden="true" /><div><h3>Unable to load your profile</h3><p>We need to confirm your assessment status before editing. Check your connection and try again.</p></div></div><button type="button" className="sd-assessment-error-retry" onClick={loadStudentTests}><RefreshCw aria-hidden="true" />Retry</button></div>}
+        {editRoute && isDashboard && !showEdit && assessmentList.status === 'loading' && <div className="student-edit-profile-loading" role="status">Checking your profile and assessments…</div>}
+        {editRoute && isDashboard && !showEdit && assessmentList.status === 'success' && !showOnboarding && !assessmentList.tests.some((test) => test.status === 'IN_PROGRESS') && <div className="sd-refresh-error sd-assessment-error" role="alert"><div className="sd-assessment-error-copy"><AlertOctagon aria-hidden="true" /><div><h3>Editing is unavailable</h3><p>Your profile or assessment status does not currently allow editing.</p></div></div><button type="button" className="sd-assessment-error-retry" onClick={() => { void refreshProfile(); void loadStudentTests(); }}><RefreshCw aria-hidden="true" />Retry</button></div>}
+        {showEdit && editOutcome && <div className={`student-edit-profile-recovery ${editOutcome.kind === 'conflict' ? 'student-edit-profile-conflict' : editOutcome.kind === 'rate' ? 'student-edit-profile-rate' : ''}`} role="alert">
+          <div className="student-edit-profile-recovery-copy"><AlertOctagon aria-hidden="true" /><div><h2>{editOutcome.kind === 'conflict' ? 'Profile changed in another tab' : editOutcome.kind === 'uncertain' || editOutcome.kind === 'unchanged' ? 'Save status unconfirmed' : editOutcome.kind === 'rate' ? 'Please wait before saving' : editOutcome.kind === 'review' ? 'Profile needs review' : editOutcome.kind === 'auth' ? 'Session expired' : editOutcome.kind === 'ineligible' ? 'Editing is unavailable' : 'Unable to save changes'}</h2><p>{editOutcome.kind === 'conflict' ? 'Your profile changed elsewhere. Choose the saved version or keep your choices.' : editOutcome.kind === 'uncertain' ? 'We could not confirm whether your changes saved. Reconnect, then check the status. This will not send another save.' : editOutcome.kind === 'unchanged' ? 'Your changes are not confirmed yet. The saved profile still has its previous version. You can retry the same save; if the earlier request finishes first, we will check its result.' : editOutcome.kind === 'rate' ? <><span aria-hidden="true">{editRateRemaining > 0 ? `Too many changes in a short time. Please wait ${editRateRemaining} ${editRateRemaining === 1 ? 'second' : 'seconds'} before saving again.` : 'Too many changes in a short time. Please wait before saving again.'}</span><span className="student-dashboard-sr-only">Too many changes in a short time. Saving is temporarily paused. Your choices remain here.</span></> : editOutcome.kind === 'review' ? 'Your saved profile needs assistance before it can be edited. Please contact your school.' : editOutcome.kind === 'auth' ? 'Please sign in again before editing your profile.' : editOutcome.kind === 'ineligible' ? 'Complete the required account steps before editing your profile.' : editOutcome.kind === 'unavailable' ? 'The profile service is unavailable. Your choices remain here; try Save Changes again later.' : 'Check your birthday and talents, then try Save Changes again.'}</p></div></div>
+          {editOutcome.kind === 'uncertain' && <button type="button" onClick={() => void retryEditStatus()} disabled={editBusy}><RefreshCw aria-hidden="true" />{editBusy ? 'Checking…' : 'Retry Status Check'}</button>}
+          {editOutcome.kind === 'unchanged' && <button type="button" onClick={() => void retryEditSave()} disabled={editBusy}><RefreshCw aria-hidden="true" />{editBusy ? 'Saving…' : 'Retry Save'}</button>}
+          {editOutcome.kind === 'conflict' && <div className="student-edit-profile-conflict-actions"><button type="button" onClick={() => { setEditBaseProfile(editOutcome.profile); setEditFormVersion((version) => version + 1); setEditOutcome(null); editDirtyRef.current = false; }}><RefreshCw aria-hidden="true" />Use Saved Profile</button><button type="button" onClick={() => { setEditBaseProfile(editOutcome.profile); setEditOutcome(null); }}><Check aria-hidden="true" />Keep My Choices</button></div>}
+        </div>}
+        {showEdit && !editOutcome && assessmentList.status === 'error' && <div className="sd-refresh-error sd-assessment-error" role="alert"><div className="sd-assessment-error-copy"><AlertOctagon aria-hidden="true" /><div><h3>Unable to refresh assessments</h3><p>Your choices are preserved. Check your connection and try again.</p></div></div><button type="button" className="sd-assessment-error-retry" onClick={loadStudentTests}><RefreshCw aria-hidden="true" />Retry</button></div>}
+        {showEdit && canonicalProfile && <StudentEditProfile key={`${user.id}-${editFormVersion}`} profile={editBaseProfile ?? canonicalProfile} onBack={returnFromEdit} onCancel={returnFromEdit} onSubmit={(payload) => void saveEditProfile(payload)} onDirtyChange={updateEditDirty} busy={editBusy} locked={editOutcome?.kind === 'uncertain' || editOutcome?.kind === 'unchanged' || editOutcome?.kind === 'conflict' || editOutcome?.kind === 'review' || editOutcome?.kind === 'auth' || editOutcome?.kind === 'ineligible'} saveBlocked={Date.now() < editRateUntil} />}
+        {isDashboard && !showProfile && !editRoute && (
           <StudentDashboardHome key={user.id || token} name={displayStudentName} list={assessmentList} groups={assessmentGroups} pendingStartAssignmentId={pendingStartAssignmentId} onStart={handleStartTest} onRetry={loadStudentTests} animateCards={animateAssessmentCards} />
         )}
+
+        {showEditLeave && showEdit && <div className="student-edit-profile-leave-overlay"><div ref={editLeaveDialog} role="dialog" aria-modal="true" aria-labelledby="student-edit-leave-title" aria-describedby="student-edit-leave-description" tabIndex={-1} className="student-edit-profile-leave-dialog"><h2 id="student-edit-leave-title">Unsaved changes</h2><p id="student-edit-leave-description">{editOutcome?.kind === 'uncertain' || editOutcome?.kind === 'unchanged' ? 'Your last save may still complete. Leaving discards your local choices but cannot cancel or undo a server change.' : 'Your profile choices have not been saved. Do you want to keep editing or leave without saving?'}</p><div><button type="button" onClick={() => { setShowEditLeave(false); editLeaveAction.current = null; }}>Keep Editing</button><button type="button" onClick={() => { const action = editLeaveAction.current; editLeaveAction.current = null; editAllowExit.current = true; setShowEditLeave(false); action?.(); }}>Discard Changes</button></div></div></div>}
 
         {/* In-app Exit / Abandon Confirmation Modal */}
         {showExitConfirmModal && activeTest && (

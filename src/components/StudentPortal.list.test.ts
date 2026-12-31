@@ -210,6 +210,8 @@ function submissionHarness(options: {
   onLogout?: () => void | Promise<void>;
   initialPhase?: SubmissionPhase;
   deadlineReached?: boolean;
+  showEdit?: boolean;
+  requestEditLeave?: (proceed: () => void) => boolean;
 }) {
   const attempt = {
     assignmentId: 'assign-1',
@@ -253,7 +255,7 @@ function submissionHarness(options: {
     'setSubmissionNotice', 'setErrorMsg', 'setTestResult', 'setActiveTest', 'window', 'confetti',
     'loadStudentTests', 'reconcileSubmissionStatus', 'waitForPendingAnswerSaves', 'answerSaveFailureMessage',
     'onLogout', 'recordAndAdvance', 'currentSelectedAnswerRef', 'activeTest', 'classifySubmitResponse',
-    'handleAutoAdvanceOnTimerExpireRef', 'console',
+    'handleAutoAdvanceOnTimerExpireRef', 'console', 'showEdit', 'requestEditLeave',
     submissionHandlers,
   ) as (...args: unknown[]) => {
     applyCompletedSubmission: (testId: string, result: Record<string, unknown>, celebrate: boolean) => void;
@@ -282,7 +284,7 @@ function submissionHarness(options: {
       : async () => {}), 'Answer save failed',
     async () => { logoutCalls++; await options.onLogout?.(); },
     () => { advanceCalls++; }, currentSelectedAnswerRef, activeTest, classifySubmitResponse,
-    handleAutoAdvanceOnTimerExpireRef, { error() {} },
+    handleAutoAdvanceOnTimerExpireRef, { error() {} }, options.showEdit ?? false, options.requestEditLeave ?? (() => false),
   );
   handleAutoAdvanceOnTimerExpireRef.current = api.handleAutoAdvanceOnTimerExpire;
   const finalAnswers = { q1: { answer: 'A', writtenExplanation: 'Keep me', timeTaken: 5 } };
@@ -500,6 +502,19 @@ test('SA-05 StudentPortal delegates logout once without direct student logout or
   assert.equal(h.clearedTimer, true);
   releaseLogout();
   await first;
+});
+
+test('dirty edit navigation gates logout before the existing logout flow', async () => {
+  let proceed: (() => void) | null = null;
+  let first = true;
+  const h = submissionHarness({ fetchImpl: async () => { throw new Error('No request expected'); }, showEdit: true,
+    requestEditLeave: (next) => { if (!first) return false; first = false; proceed = next; return true; } });
+  await h.performLogout();
+  assert.equal(h.logoutCalls, 0);
+  assert.ok(proceed);
+  (proceed as () => void)();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(h.logoutCalls, 1);
 });
 
 test('SA-05 logout respects pending save failure and blocks racing against submitting or checking', async () => {

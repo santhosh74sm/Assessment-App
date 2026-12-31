@@ -53,7 +53,7 @@ function isValidFrontendRoute(pathname: string): boolean {
   if (!pathname) return true;
   // Normalize consecutive slashes (e.g. "//..." or "///...")
   const normalized = pathname.replace(/\/+/g, '/').toLowerCase();
-  return normalized === '/' || normalized === '/index.html' || normalized === '/student/profile';
+  return normalized === '/' || normalized === '/index.html' || normalized === '/student/profile' || normalized === '/student/profile/edit';
 }
 
 function NotFoundView({ onNavigateHome }: { onNavigateHome: () => void }) {
@@ -168,7 +168,7 @@ export default function App() {
 
 import { getCsrfToken, setCsrfToken } from './utils/csrf.ts';
 import { authClient, isLogoutPending, getLogoutPendingStage, setLogoutPendingStage, clearLogoutPending, setAuthenticatedSession, getAuthenticatedTokenVersion, getAuthenticatedSessionKey, publishConfirmedLogout, subscribeConfirmedLogout, subscribePossibleSessionInvalidation } from './auth/authClient.ts';
-import { discardAllStudentScrollSnapshots } from './utils/studentDashboardScroll.ts';
+import { discardAllStudentScrollSnapshots } from './utils/studentScrollRestoration.ts';
 import type { ValidatedAuthenticatedUser, ApiErrorResponse } from './types.ts';
 import type { VerifiedPasswordSession } from './components/ForcePasswordModal.tsx';
 
@@ -213,6 +213,12 @@ async function checkLoginSession(): Promise<LoginSession> {
 
 function AppContent() {
   const [currentPath, setCurrentPath] = useState(() => window.location.pathname);
+  const currentPathRef = useRef(currentPath);
+  currentPathRef.current = currentPath;
+  const editNavigationGuard = useRef<((proceed: () => void) => boolean) | null>(null);
+  const historyIndex = useRef(typeof window.history.state?.studentNavigationIndex === 'number' ? window.history.state.studentNavigationIndex as number : 0);
+  const ignoreReturnPop = useRef(false);
+  const allowNextPop = useRef(false);
   // SEC-05: In-memory token only (never persisted to localStorage)
   const [token, setToken] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<ValidatedAuthenticatedUser | null>(null);
@@ -223,7 +229,20 @@ function AppContent() {
 
   // Track browser history changes to handle back/forward navigation accurately
   useEffect(() => {
+    window.history.replaceState({ ...(window.history.state ?? {}), studentNavigationIndex: historyIndex.current }, '');
     const handlePopState = () => {
+      if (ignoreReturnPop.current) { ignoreReturnPop.current = false; return; }
+      const nextIndex = typeof window.history.state?.studentNavigationIndex === 'number' ? window.history.state.studentNavigationIndex as number : historyIndex.current - 1;
+      const delta = nextIndex - historyIndex.current || -1;
+      if (!allowNextPop.current && currentPathRef.current.toLowerCase() === '/student/profile/edit' &&
+          window.location.pathname.toLowerCase() !== '/student/profile/edit' &&
+          editNavigationGuard.current?.(() => { allowNextPop.current = true; window.history.go(delta); })) {
+        ignoreReturnPop.current = true;
+        window.history.go(-delta);
+        return;
+      }
+      allowNextPop.current = false;
+      historyIndex.current = nextIndex;
       setCurrentPath(window.location.pathname);
     };
     window.addEventListener('popstate', handlePopState);
@@ -235,8 +254,18 @@ function AppContent() {
     setCurrentPath('/');
   };
   const handleNavigateProfile = () => {
-    window.history.pushState({ fromStudentDashboard: true }, '', '/student/profile');
+    historyIndex.current = typeof window.history.state?.studentNavigationIndex === 'number' ? window.history.state.studentNavigationIndex : 0;
+    window.history.pushState({ fromStudentDashboard: true, studentNavigationIndex: ++historyIndex.current }, '', '/student/profile');
     setCurrentPath('/student/profile');
+  };
+  const handleNavigateEditProfile = () => {
+    historyIndex.current = typeof window.history.state?.studentNavigationIndex === 'number' ? window.history.state.studentNavigationIndex : 0;
+    window.history.pushState({ fromStudentProfile: true, studentNavigationIndex: ++historyIndex.current }, '', '/student/profile/edit');
+    setCurrentPath('/student/profile/edit');
+  };
+  const handleBackFromEditProfile = () => {
+    if (window.history.state?.fromStudentProfile) window.history.back();
+    else { window.history.replaceState({ ...(window.history.state ?? {}), fromStudentProfile: false }, '', '/student/profile'); setCurrentPath('/student/profile'); }
   };
   const handleBackFromProfile = () => {
     if (window.history.state?.fromStudentDashboard) window.history.back();
@@ -688,7 +717,7 @@ function AppContent() {
     </main>;
   }
 
-  if (currentUser && currentPath.toLowerCase() === '/student/profile' && currentUser.role !== 'student' && !currentUser.mustChangePassword) {
+  if (currentUser && (currentPath.toLowerCase() === '/student/profile' || currentPath.toLowerCase() === '/student/profile/edit') && currentUser.role !== 'student' && !currentUser.mustChangePassword) {
     return <NotFoundView onNavigateHome={handleNavigateHome} />;
   }
 
@@ -718,7 +747,7 @@ function AppContent() {
 
 
           {currentUser.role === 'student' && !currentUser.mustChangePassword && (
-            <StudentPortal key={getAuthenticatedSessionKey(currentUser.id, token)} token={token || ''} user={currentUser} onLogout={handleLogout} profileRoute={currentPath.toLowerCase() === '/student/profile'} onNavigateProfile={handleNavigateProfile} onBackFromProfile={handleBackFromProfile} />
+            <StudentPortal key={getAuthenticatedSessionKey(currentUser.id, token)} token={token || ''} user={currentUser} onLogout={handleLogout} profileRoute={currentPath.toLowerCase() === '/student/profile'} editRoute={currentPath.toLowerCase() === '/student/profile/edit'} onNavigateProfile={handleNavigateProfile} onBackFromProfile={handleBackFromProfile} onNavigateEditProfile={handleNavigateEditProfile} onBackFromEditProfile={handleBackFromEditProfile} onNavigateHome={handleNavigateHome} onRegisterEditGuard={(guard) => { editNavigationGuard.current = guard; }} onProfileSaved={(accountId, profile) => setCurrentUser((previous) => previous?.id === accountId && (previous.studentProfile?.revision ?? -1) <= profile.revision ? { ...previous, studentProfile: profile } : previous)} onStudentRefreshed={(accountId, fresh) => setCurrentUser((previous) => previous?.id === accountId && fresh.role === 'student' ? { ...previous, mustChangePassword: fresh.mustChangePassword ?? previous.mustChangePassword, studentProfile: (fresh.studentProfile?.revision ?? -1) >= (previous.studentProfile?.revision ?? -1) ? fresh.studentProfile : previous.studentProfile } : previous)} />
           )}
         </Suspense>
       </div>
