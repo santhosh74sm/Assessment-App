@@ -53,7 +53,7 @@ function isValidFrontendRoute(pathname: string): boolean {
   if (!pathname) return true;
   // Normalize consecutive slashes (e.g. "//..." or "///...")
   const normalized = pathname.replace(/\/+/g, '/').toLowerCase();
-  return normalized === '/' || normalized === '/index.html';
+  return normalized === '/' || normalized === '/index.html' || normalized === '/student/profile';
 }
 
 function NotFoundView({ onNavigateHome }: { onNavigateHome: () => void }) {
@@ -168,7 +168,7 @@ export default function App() {
 
 import { getCsrfToken, setCsrfToken } from './utils/csrf.ts';
 import { authClient, isLogoutPending, getLogoutPendingStage, setLogoutPendingStage, clearLogoutPending, setAuthenticatedSession, getAuthenticatedTokenVersion, getAuthenticatedSessionKey, publishConfirmedLogout, subscribeConfirmedLogout, subscribePossibleSessionInvalidation } from './auth/authClient.ts';
-import { discardDashboardScrollSnapshot } from './utils/studentDashboardScroll.ts';
+import { discardAllStudentScrollSnapshots } from './utils/studentDashboardScroll.ts';
 import type { ValidatedAuthenticatedUser, ApiErrorResponse } from './types.ts';
 import type { VerifiedPasswordSession } from './components/ForcePasswordModal.tsx';
 
@@ -234,6 +234,14 @@ function AppContent() {
     window.history.replaceState(null, '', '/');
     setCurrentPath('/');
   };
+  const handleNavigateProfile = () => {
+    window.history.pushState({ fromStudentDashboard: true }, '', '/student/profile');
+    setCurrentPath('/student/profile');
+  };
+  const handleBackFromProfile = () => {
+    if (window.history.state?.fromStudentDashboard) window.history.back();
+    else handleNavigateHome();
+  };
 
   // Login form state
   const [username, setUsername] = useState('');
@@ -283,7 +291,7 @@ function AppContent() {
         if (result.csrfToken) setCsrfToken(result.csrfToken);
         if (result.token) setToken(result.token);
       } else if (result.status === 'anonymous') {
-        discardDashboardScrollSnapshot();
+        discardAllStudentScrollSnapshots();
         setAuthenticatedSession(null);
         setCurrentUser(null);
         setToken(null);
@@ -322,7 +330,10 @@ function AppContent() {
             tokenVersion !== getAuthenticatedTokenVersion() || isLogoutPending()) return;
         if (session.status === 'unavailable') return;
         if (session.status === 'authenticated') {
-          if (session.user.role === 'student' && currentUserRef.current?.id !== session.user.id) window.scrollTo(0, 0);
+          if (session.user.role === 'student' && currentUserRef.current?.id !== session.user.id) {
+            discardAllStudentScrollSnapshots();
+            window.scrollTo(0, 0);
+          }
           setAuthenticatedSession(session.user.id, session.token);
           setCsrfToken(session.csrfToken);
           setToken(session.token);
@@ -333,7 +344,7 @@ function AppContent() {
         ++loginRequestId.current;
         loginCancelRef.current?.();
         authClient.invalidate();
-        discardDashboardScrollSnapshot();
+        discardAllStudentScrollSnapshots();
         setAuthenticatedSession(null);
         setCsrfToken(null);
         setToken(null);
@@ -379,8 +390,11 @@ function AppContent() {
     let verification: LoginSession | null = null;
     const acceptSession = (session: Extract<LoginSession, { status: 'authenticated' }>) => {
       ++sessionIdentityRef.current;
-      discardDashboardScrollSnapshot();
-      if (session.user.role === 'student') window.scrollTo(0, 0);
+      discardAllStudentScrollSnapshots();
+      if (session.user.role === 'student') {
+        handleNavigateHome();
+        window.scrollTo(0, 0);
+      }
       const intended = intendedUsername.trim().toLowerCase();
       const matching = session.user.username.toLowerCase() === intended ||
         session.user.uniqueStudentId?.toLowerCase() === intended;
@@ -510,7 +524,7 @@ function AppContent() {
   const handleLogout = async () => {
     if (logoutBusyRef.current) return;
     logoutBusyRef.current = true;
-    discardDashboardScrollSnapshot();
+    discardAllStudentScrollSnapshots();
     if (currentUser?.role === 'student') window.scrollTo(0, 0);
     ++sessionIdentityRef.current;
     ++loginRequestId.current;
@@ -674,6 +688,10 @@ function AppContent() {
     </main>;
   }
 
+  if (currentUser && currentPath.toLowerCase() === '/student/profile' && currentUser.role !== 'student' && !currentUser.mustChangePassword) {
+    return <NotFoundView onNavigateHome={handleNavigateHome} />;
+  }
+
   // If user is authenticated
   if (currentUser) {
     return (
@@ -700,7 +718,7 @@ function AppContent() {
 
 
           {currentUser.role === 'student' && !currentUser.mustChangePassword && (
-            <StudentPortal key={getAuthenticatedSessionKey(currentUser.id, token)} token={token || ''} user={currentUser} onLogout={handleLogout} />
+            <StudentPortal key={getAuthenticatedSessionKey(currentUser.id, token)} token={token || ''} user={currentUser} onLogout={handleLogout} profileRoute={currentPath.toLowerCase() === '/student/profile'} onNavigateProfile={handleNavigateProfile} onBackFromProfile={handleBackFromProfile} />
           )}
         </Suspense>
       </div>

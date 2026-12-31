@@ -16,6 +16,10 @@ const loginCode = transformSync(
   `${extract(/  const handleLogin = async \(e: React\.FormEvent\) => \{[\s\S]*?\n  \};/)}\nreturn handleLogin;`,
   { loader: 'ts', target: 'es2022' },
 ).code;
+const navigateHomeCode = transformSync(
+  `${extract(/  const handleNavigateHome = \(\) => \{[\s\S]*?\n  \};/)}\nreturn handleNavigateHome;`,
+  { loader: 'ts', target: 'es2022' },
+).code;
 const checkCode = transformSync(
   `${extract(/async function checkLoginSession\(\): Promise<LoginSession> \{[\s\S]*?\n\}/)}\nreturn checkLoginSession;`,
   { loader: 'ts', target: 'es2022' },
@@ -44,12 +48,12 @@ test('mandatory password change does not mount StudentPortal or start protected 
   const branch = extract(/currentUser\.role === 'student'(?: && !currentUser\.mustChangePassword)? && \([\s\S]*?<StudentPortal[\s\S]*?\n          \)/);
   const code = transformSync(`return ${branch};`, { loader: 'tsx', target: 'es2022', jsx: 'transform' }).code;
   const mount = new Function('React', 'currentUser', 'StudentPortal', 'getAuthenticatedSessionKey',
-    'token', 'handleLogout', code) as (...args: unknown[]) => React.ReactNode;
+    'token', 'handleLogout', 'currentPath', 'handleNavigateProfile', 'handleBackFromProfile', code) as (...args: unknown[]) => React.ReactNode;
   const requests: string[] = [];
   const StudentPortal = () => { requests.push('/api/student/tests'); return React.createElement('div', null, 'Student portal'); };
   const render = (mustChangePassword: boolean) => renderToStaticMarkup(mount(
     React, { id: 'u1', role: 'student', mustChangePassword }, StudentPortal,
-    () => 'session', 'token', () => undefined,
+    () => 'session', 'token', () => undefined, '/', () => undefined, () => undefined,
   ));
 
   assert.equal(render(true), '');
@@ -67,7 +71,7 @@ function deferred<T>() {
 const user = { id: 'u1', username: 'student', role: 'student', mustChangePassword: false };
 const response = (ok: boolean, status: number, body: unknown) => ({ ok, status, json: async () => body }) as Response;
 
-function harness() {
+function harness(startPath = '/') {
   const transition = deferred<void>();
   const requests: Array<ReturnType<typeof deferred<Response>>> = [];
   const timers = new Map<number, () => void>();
@@ -81,6 +85,16 @@ function harness() {
   const cancel = { current: null as null | (() => void) };
   const mismatch: Array<string | null> = [];
   const scrolls: number[] = [];
+  let currentPath = startPath;
+  let browserPath = startPath;
+  let historyState: unknown = { fromStudentDashboard: true };
+  const browser = {
+    scrollTo: (_x: number, y: number) => scrolls.push(y),
+    history: { replaceState: (state: unknown, _unused: string, path: string) => { historyState = state; browserPath = path; } },
+  };
+  const navigateHome = new Function('window', 'setCurrentPath', navigateHomeCode)(
+    browser, (path: string) => { currentPath = path; },
+  ) as () => void;
   let discardedScroll = 0;
   let nextTimer = 0;
   let verification: unknown = { status: 'unavailable' };
@@ -90,7 +104,7 @@ function harness() {
     'authClient', 'fetch', 'username', 'password', 'localStorage',
     'isRecord', 'isAuthenticatedUser', 'setCsrfToken', 'setToken', 'setAuthenticatedSession',
     'setCurrentUser', 'setLoginAccountMismatch', 'setUsername', 'setPassword', 'setShowPassword', 'setLoginFormKey',
-    'checkLoginSession', 'setTimeout', 'clearTimeout', 'discardDashboardScrollSnapshot', 'window',
+    'checkLoginSession', 'setTimeout', 'clearTimeout', 'discardAllStudentScrollSnapshots', 'window', 'handleNavigateHome',
   ];
   const factory = new Function(...names, loginCode) as (...args: unknown[]) => (event: { preventDefault: () => void }) => Promise<void>;
   const args: unknown[] = [
@@ -108,12 +122,13 @@ function harness() {
     async () => { verificationCalls++; return verification; },
     (callback: () => void, delay: number) => { assert.equal(delay, 15000); timers.set(++nextTimer, callback); return nextTimer; },
     (id: number) => timers.delete(id),
-    () => { discardedScroll++; }, { scrollTo: (_x: number, y: number) => scrolls.push(y) },
+    () => { discardedScroll++; }, browser, navigateHome,
   ];
   const login = factory(...args);
   const submit = () => login({ preventDefault() {} });
   const expire = () => { assert.equal(timers.size, 1); [...timers.values()][0](); };
   return { submit, transition, requests, timers, storage, loading, errors, authenticated, tokens, scrolls,
+    get currentPath() { return currentPath; }, get browserPath() { return browserPath; }, get historyState() { return historyState; },
     get discardedScroll() { return discardedScroll; },
     get verificationCalls() { return verificationCalls; },
     pending, identity, cancel, mismatch, expire, setVerification: (value: unknown) => { verification = value; } };
@@ -154,6 +169,25 @@ test('duplicate submissions share one pending login', async () => {
   assert.equal(h.verificationCalls, 1);
   assert.deepEqual(h.scrolls, [0]);
   assert.equal(h.discardedScroll, 1);
+});
+
+test('fresh student login leaves the stale Profile URL for Dashboard after logout', async () => {
+  for (const account of [user, { ...user, id: 'u2', username: 'other' }]) {
+    const h = harness('/student/profile');
+    h.setVerification(session(account));
+    h.transition.resolve();
+    const login = h.submit();
+    await Promise.resolve();
+    h.requests[0].resolve(response(true, 200, { user, token: 'token' }));
+    await login;
+    assert.equal(h.currentPath, '/');
+    assert.equal(h.browserPath, '/');
+    assert.equal(h.historyState, null);
+    assert.deepEqual(h.scrolls, [0]);
+    assert.deepEqual(h.authenticated, [account.id]);
+    assert.deepEqual(h.mismatch, [account === user ? null : 'other']);
+    assert.equal(h.requests.length, 1);
+  }
 });
 
 test('successful login clears the pending marker and invalid credentials permit retry', async () => {
@@ -302,7 +336,7 @@ function logoutHarness(role: 'student' | 'super_admin', fetcher: (url: string, i
     'currentUser', 'token', 'setAuthenticatedSession', 'setToken', 'setCurrentUser', 'authClient', 'sessionIdentityRef', 'loginRequestId', 'loginCancelRef',
     'getCsrfToken', 'setCsrfToken', 'fetch', 'AbortController', 'setTimeout', 'clearTimeout', 'isRecord',
     'clearLogoutPending', 'localStorage', 'setUsername', 'setPassword', 'setShowPassword', 'setError',
-    'setLoginAccountMismatch', 'setLoginFormKey', 'publishConfirmedLogout', 'console', 'discardDashboardScrollSnapshot', 'window',
+    'setLoginAccountMismatch', 'setLoginFormKey', 'publishConfirmedLogout', 'console', 'discardAllStudentScrollSnapshots', 'window',
     logoutCode,
   ) as (...args: unknown[]) => () => Promise<void>;
   const run = factory(
@@ -466,7 +500,7 @@ function verificationHarness(initial: unknown, check: () => Promise<unknown>, re
     'isLogoutPending', 'getAuthenticatedTokenVersion', 'checkLoginSession', 'authClient',
     'setAuthenticatedSession', 'setCsrfToken', 'setToken', 'setCurrentUser', 'setLoginAccountMismatch',
     'setIsSessionChecking', 'subscribeConfirmedLogout', 'subscribePossibleSessionInvalidation',
-    'window', 'document', 'setTimeout', 'clearTimeout', 'discardDashboardScrollSnapshot',
+    'window', 'document', 'setTimeout', 'clearTimeout', 'discardAllStudentScrollSnapshots',
   ];
   const factory = new Function(...names, verificationEffectCode) as (...args: unknown[]) => void;
   factory(

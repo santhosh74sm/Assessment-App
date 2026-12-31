@@ -4,6 +4,7 @@ import {
   Clock,
   AlertOctagon,
   ArrowRight,
+  RefreshCw,
   Trophy,
 } from 'lucide-react';
 import { FlameMiniGameCanvas, containDialogFocus, inertOutsideDialog } from './FlameMiniGameCanvas.tsx';
@@ -11,6 +12,7 @@ import { ProfileMenu } from './ProfileMenu.tsx';
 import { StudentOnboarding } from './StudentOnboarding.tsx';
 import { isStudentProfile, shouldShowStudentOnboarding } from '../studentProfile.ts';
 import { StudentDashboardHome } from './StudentDashboardHome.tsx';
+import { StudentMyProfile } from './StudentMyProfile.tsx';
 import confetti from 'canvas-confetti';
 import {
   classifySubmitResponse,
@@ -25,9 +27,10 @@ import {
 import { formatClassLabel } from '../utils/formatClassLabel.ts';
 import { scheduleEligibilityRefresh } from '../utils/studentDashboardEligibility.ts';
 import { groupStudentAssessments } from '../utils/studentDashboardPresentation.ts';
-import { captureDashboardScroll, clampDashboardScroll, discardDashboardScrollSnapshot, saveDashboardScroll, takeDashboardScroll } from '../utils/studentDashboardScroll.ts';
+import { captureStudentScroll, clampDashboardScroll, discardStudentScrollSnapshot, readStudentRouteScroll, saveStudentScroll, takeStudentScroll, type StudentScrollView } from '../utils/studentDashboardScroll.ts';
 import './StudentDashboard.css';
 import './StudentDashboardHome.css';
+import './StudentMyProfile.css';
 import { getAuthHeaders, getCsrfToken } from '../utils/csrf.ts';
 import type { AuthenticatedUser, StudentAssignmentView } from '../types.ts';
 import type { StudentAnswerValue } from '../../shared/types/index.ts';
@@ -36,13 +39,16 @@ interface StudentPortalProps {
   token: string;
   user: AuthenticatedUser;
   onLogout: () => void | Promise<void>;
+  profileRoute: boolean;
+  onNavigateProfile: () => void;
+  onBackFromProfile: () => void;
 }
 
 function PuzzleMark() {
   return <svg viewBox="0 0 48 48" fill="none" aria-hidden="true"><path d="M4 4h17v7c0 2 1 3 3 3s3-1 3-3V4h17v17h-7c-2 0-3 1-3 3s1 3 3 3h7v17H27v-7c0-2-1-3-3-3s-3 1-3 3v7H4V27h7c2 0 3-1 3-3s-1-3-3-3H4V4Z" fill="currentColor"/><circle cx="24" cy="24" r="5" fill="#F8D56B"/></svg>;
 }
 
-export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
+export function StudentPortal({ token, user, onLogout, profileRoute, onNavigateProfile, onBackFromProfile }: StudentPortalProps) {
   const [studentProfile, setStudentProfile] = useState<AuthenticatedUser>(user);
   const [assessmentList, setAssessmentList] = useState<
     { status: 'loading' | 'error' } | { status: 'success'; tests: StudentAssignmentView[] }
@@ -948,30 +954,72 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
   useEffect(() => { if (showOnboarding) hasShownOnboarding.current = true; }, [showOnboarding]);
   const keepOnboardingDuringRefresh = hasShownOnboarding.current && assessmentList.status !== 'success' &&
     !!canonicalProfile && !canonicalProfile.completed && !user.mustChangePassword && !activeTest && !testResult;
-  const isNormalDashboard = isDashboard && !showOnboarding && !keepOnboardingDuringRefresh;
-  const pendingScrollRestore = useRef<number | null>(null);
+  const isNormalDashboard = isDashboard && !profileRoute && !showOnboarding && !keepOnboardingDuringRefresh;
+  const lastConfirmedAssessmentList = useRef<StudentAssignmentView[] | null>(null);
+  if (assessmentList.status === 'success') lastConfirmedAssessmentList.current = assessmentList.tests;
+  const confirmedTests = assessmentList.status === 'success' ? assessmentList.tests : lastConfirmedAssessmentList.current;
+  const showProfile = profileRoute && isDashboard && !!canonicalProfile?.completed && !!confirmedTests &&
+    !confirmedTests.some((test) => test.status === 'IN_PROGRESS');
+  const dashboardReturnScroll = useRef<number | null>(null);
+  const profileReturnScroll = useRef<number | null>(null);
+  const wasProfileRoute = useRef(false);
+  const returnRestorePending = useRef(false);
+  const pendingScrollRestore = useRef<{ view: StudentScrollView; y: number } | null>(null);
   const checkedScrollHistory = useRef(false);
   const [showScrollRestoreCover, setShowScrollRestoreCover] = useState(false);
+  useLayoutEffect(() => {
+    if (profileRoute && !wasProfileRoute.current && checkedScrollHistory.current) {
+      const y = profileReturnScroll.current ?? (user.id ? readStudentRouteScroll(window.history.state, 'profile', user.id) : null);
+      pendingScrollRestore.current = y === null ? null : { view: 'profile', y };
+      setShowScrollRestoreCover(y !== null && y > 0);
+    }
+    if (!profileRoute && wasProfileRoute.current) returnRestorePending.current = true;
+    wasProfileRoute.current = profileRoute;
+    if (!profileRoute && isNormalDashboard && assessmentList.status === 'success' && returnRestorePending.current) {
+      returnRestorePending.current = false;
+      const saved = dashboardReturnScroll.current ?? (user.id ? readStudentRouteScroll(window.history.state, 'dashboard', user.id) : null);
+      const target = clampDashboardScroll(saved ?? 0, Math.max(document.documentElement.scrollHeight, document.body.scrollHeight), window.innerHeight);
+      window.scrollTo(0, target);
+    }
+  }, [profileRoute, isNormalDashboard, assessmentList.status, user.id]);
+  const openProfile = () => {
+    dashboardReturnScroll.current = window.scrollY;
+    profileReturnScroll.current = 0;
+    if (user.id) window.history.replaceState(saveStudentScroll(window.history.state, 'dashboard', user.id, window.scrollY, performance.timeOrigin), '');
+    onNavigateProfile();
+    window.scrollTo(0, 0);
+  };
+  const backFromProfile = () => {
+    profileReturnScroll.current = window.scrollY;
+    if (user.id) window.history.replaceState(saveStudentScroll(window.history.state, 'profile', user.id, window.scrollY, performance.timeOrigin), '');
+    onBackFromProfile();
+  };
   useLayoutEffect(() => {
     if (checkedScrollHistory.current) return;
     checkedScrollHistory.current = true;
     const navigation = performance.getEntriesByType?.('navigation')[0] as PerformanceNavigationTiming | undefined;
-    pendingScrollRestore.current = user.id ? takeDashboardScroll(window.history.state, user.id, performance.timeOrigin, navigation?.type === 'reload') : null;
-    setShowScrollRestoreCover(pendingScrollRestore.current !== null && pendingScrollRestore.current > 0);
-    if (pendingScrollRestore.current === null) discardDashboardScrollSnapshot();
+    const view = profileRoute ? 'profile' : 'dashboard';
+    const y = user.id ? takeStudentScroll(window.history.state, view, user.id, performance.timeOrigin, navigation?.type === 'reload') : null;
+    pendingScrollRestore.current = y === null ? null : { view, y };
+    setShowScrollRestoreCover(y !== null && y > 0);
+    if (y === null) discardStudentScrollSnapshot(view);
   }, [user.id]);
   useLayoutEffect(() => {
-    if (isNormalDashboard) return;
+    const pending = pendingScrollRestore.current;
+    if (!pending || (pending.view === 'dashboard' && isNormalDashboard) ||
+      (pending.view === 'profile' && profileRoute && isDashboard &&
+        !(assessmentList.status === 'success' && (!canonicalProfile?.completed || assessmentList.tests.some((test) => test.status === 'IN_PROGRESS'))))) return;
     pendingScrollRestore.current = null;
     setShowScrollRestoreCover(false);
-    discardDashboardScrollSnapshot();
-  }, [isNormalDashboard]);
+    discardStudentScrollSnapshot(pending.view);
+  }, [isNormalDashboard, profileRoute, isDashboard, assessmentList, canonicalProfile]);
   useEffect(() => {
     const cancel = () => {
-      if (pendingScrollRestore.current === null) return;
+      const pending = pendingScrollRestore.current;
+      if (!pending) return;
       pendingScrollRestore.current = null;
       setShowScrollRestoreCover(false);
-      discardDashboardScrollSnapshot();
+      discardStudentScrollSnapshot(pending.view);
     };
     window.addEventListener('wheel', cancel, { passive: true });
     window.addEventListener('touchstart', cancel, { passive: true });
@@ -981,27 +1029,32 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
     };
   }, []);
   useLayoutEffect(() => {
-    if (!isNormalDashboard || assessmentList.status !== 'success' || pendingScrollRestore.current === null) return;
-    const target = clampDashboardScroll(pendingScrollRestore.current, Math.max(document.documentElement.scrollHeight, document.body.scrollHeight), window.innerHeight);
+    const pending = pendingScrollRestore.current;
+    if (!pending || (pending.view === 'dashboard' ? !isNormalDashboard || assessmentList.status !== 'success' : !showProfile)) return;
+    const target = clampDashboardScroll(pending.y, Math.max(document.documentElement.scrollHeight, document.body.scrollHeight), window.innerHeight);
     pendingScrollRestore.current = null;
+    if (pending.view === 'profile') profileReturnScroll.current = target;
     if (Math.abs(window.scrollY - target) > 1) window.scrollTo(0, target);
-    if (user.id) window.history.replaceState(saveDashboardScroll(window.history.state, user.id, target, performance.timeOrigin), '');
+    if (user.id) window.history.replaceState(saveStudentScroll(window.history.state, pending.view, user.id, target, performance.timeOrigin), '');
     setShowScrollRestoreCover(false);
-  }, [isNormalDashboard, assessmentList, user.id]);
+  }, [isNormalDashboard, showProfile, assessmentList, user.id]);
   useEffect(() => {
-    if (!isNormalDashboard || assessmentList.status !== 'success' || !user.id) return;
-    return captureDashboardScroll(window, user.id, () => pendingScrollRestore.current === null);
-  }, [isNormalDashboard, assessmentList.status, user.id]);
+    const view = showProfile ? 'profile' : isNormalDashboard && assessmentList.status === 'success' ? 'dashboard' : null;
+    if (!view || !user.id) return;
+    return captureStudentScroll(window, view, user.id, () => pendingScrollRestore.current === null,
+      view === 'profile' ? (y) => { profileReturnScroll.current = y; } : undefined);
+  }, [isNormalDashboard, showProfile, assessmentList.status, user.id]);
   useEffect(() => {
-    if (!isNormalDashboard || !user.id) return;
+    const view = showProfile ? 'profile' : isNormalDashboard ? 'dashboard' : null;
+    if (!view || !user.id) return;
     const studentId = user.id;
     const save = () => window.history.replaceState(
-      saveDashboardScroll(window.history.state, studentId, pendingScrollRestore.current ?? window.scrollY, performance.timeOrigin),
+      saveStudentScroll(window.history.state, view, studentId, pendingScrollRestore.current?.view === view ? pendingScrollRestore.current.y : window.scrollY, performance.timeOrigin),
       '',
     );
     window.addEventListener('pagehide', save);
     return () => window.removeEventListener('pagehide', save);
-  }, [isNormalDashboard, user.id]);
+  }, [isNormalDashboard, showProfile, user.id]);
   const displayStudentName = studentProfile?.studentName || user?.studentName || studentProfile?.username || user?.username;
   const assessmentGroups = useMemo(
     () => assessmentList.status === 'success' ? groupStudentAssessments(assessmentList.tests) : null,
@@ -1018,7 +1071,7 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
 
   return (
     <div className={`min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col student-portal ${isDashboard ? 'student-dashboard' : 'student-assessment'}`}>
-      {isNormalDashboard && showScrollRestoreCover && <div className="sd-scroll-restore-cover" role={assessmentList.status === 'error' ? 'alert' : 'status'}>
+      {(isNormalDashboard || profileRoute) && showScrollRestoreCover && <div className="sd-scroll-restore-cover" role={assessmentList.status === 'error' ? 'alert' : 'status'}>
         {assessmentList.status === 'error' ? <><span>Unable to load assessments.</span><button type="button" className="student-dashboard-button student-dashboard-button-primary" onClick={loadStudentTests}>Retry</button></> : <span>Loading dashboard…</span>}
       </div>}
       {/* Top Navbar */}
@@ -1045,6 +1098,8 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
             }
             studentDashboard
             dashboardHeader={isDashboard}
+            onNavigateProfile={isNormalDashboard && assessmentList.status === 'success' && !!canonicalProfile?.completed ? openProfile : undefined}
+            profilePage={showProfile}
           />
         </div>
       </header>
@@ -1283,7 +1338,9 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
         )}
 
         {/* Assessment list dashboard */}
-        {isDashboard && (
+        {showProfile && assessmentList.status === 'error' && <div className="sd-refresh-error sd-assessment-error" role="alert"><div className="sd-assessment-error-copy"><AlertOctagon aria-hidden="true" /><div><h3>Unable to refresh assessments</h3><p>We're showing your profile, but couldn't refresh assessments. Check your connection and try again.</p></div></div><button type="button" className="sd-assessment-error-retry" onClick={loadStudentTests}><RefreshCw aria-hidden="true" />Retry</button></div>}
+        {showProfile && <StudentMyProfile user={studentProfile} onBack={backFromProfile} />}
+        {isDashboard && !showProfile && (
           <StudentDashboardHome key={user.id || token} name={displayStudentName} list={assessmentList} groups={assessmentGroups} pendingStartAssignmentId={pendingStartAssignmentId} onStart={handleStartTest} onRetry={loadStudentTests} animateCards={animateAssessmentCards} />
         )}
 
@@ -1324,7 +1381,16 @@ export function StudentPortal({ token, user, onLogout }: StudentPortalProps) {
           </div>
         )}
       </main>
-      {isDashboard && <svg className="sd-bottom-wave" viewBox="0 0 1440 150" preserveAspectRatio="none" aria-hidden="true"><path className="sd-bottom-wave-back" d="M0 45C170-15 244 150 451 83S716 20 907 89s280-90 533-43v104H0Z" /><path className="sd-bottom-wave-front" d="M0 93c172-55 211 90 431 25s264-64 466 5 329-88 543-12v39H0Z" /></svg>}
+      {isDashboard && <svg className="sd-bottom-wave" viewBox="0 0 1440 150" preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="student-profile-wave-back-light" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#e1b8f8" /><stop offset=".55" stopColor="#d6a3f3" /><stop offset="1" stopColor="#b77bdf" /></linearGradient>
+          <linearGradient id="student-profile-wave-front-light" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#c98cf0" /><stop offset=".55" stopColor="#ba77e5" /><stop offset="1" stopColor="#9954cd" /></linearGradient>
+          <linearGradient id="student-profile-wave-back-dark" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#8214ad" /><stop offset=".55" stopColor="#6d0d96" /><stop offset="1" stopColor="#4d0a70" /></linearGradient>
+          <linearGradient id="student-profile-wave-front-dark" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#570979" /><stop offset=".55" stopColor="#470866" /><stop offset="1" stopColor="#32064d" /></linearGradient>
+        </defs>
+        <path className="sd-bottom-wave-back" d="M0 45C170-15 244 150 451 83S716 20 907 89s280-90 533-43v104H0Z" />
+        <path className="sd-bottom-wave-front" d="M0 93c172-55 211 90 431 25s264-64 466 5 329-88 543-12v39H0Z" />
+      </svg>}
     </div>
   );
 }

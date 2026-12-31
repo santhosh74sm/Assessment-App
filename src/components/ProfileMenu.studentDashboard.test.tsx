@@ -45,12 +45,13 @@ test('student settings presentation is role-scoped and contains only approved id
   assert.match(student, /src=\{studentAvatar\}/);
   assert.match(student, /\{displayName\}/);
   assert.match(student, /user\.uniqueStudentId \|\| 'ID unavailable'/);
-  assert.match(student, /Profile editing coming soon\./);
+  assert.match(student, /onClick=\{\(\) => \{ setIsOpen\(false\); onNavigateProfile\?\.\(\); \}\}/);
+  assert.match(student, /disabled=\{!onNavigateProfile\}/);
   assert.match(student, /\[\['light', Sun, 'Light'\], \['dark', Moon, 'Dark'\], \['system', Monitor, 'System'\]\]/);
   assert.match(student, /aria-pressed=\{theme === mode\}/);
   assert.match(student, /theme === mode && <Check/);
   assert.match(student, /onClick=\{handleLogoutClick\}/);
-  assert.doesNotMatch(student, /schoolAdmissionNumber|schoolName|user\.className|user\.section|effectiveTheme|Sign out|onClick=\{.*Profile/);
+  assert.doesNotMatch(student, /schoolAdmissionNumber|schoolName|user\.className|user\.section|effectiveTheme|Sign out/);
   assert.match(source, /role=\{studentMenu \? 'dialog' : 'menu'\}/);
 });
 

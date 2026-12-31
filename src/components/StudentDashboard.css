@@ -105,14 +105,18 @@ html.dark .student-dashboard :is(button, a):focus-visible, html.dark .student-da
 .student-dashboard .sd-assessment-error p { max-width: none; margin: .2rem 0 0; color: #722b37; font-size: .87rem; line-height: 1.45; overflow-wrap: anywhere; }
 .student-dashboard .sd-assessment-error-retry { display: inline-flex; align-items: center; justify-content: center; gap: .5rem; min-height: 2.75rem; flex: none; padding: .5rem 1.25rem; border: 1px solid #98182b; border-radius: 999px; background: #ad1e33; color: #fff; font: inherit; font-size: .88rem; font-weight: 800; line-height: 1.2; cursor: pointer; }
 .sd-assessment-error-retry svg { width: 1.05rem; height: 1.05rem; flex: none; }
-.student-dashboard .sd-assessment-error-retry:hover { background: #94182b; }
+.student-dashboard .sd-assessment-error-retry:hover:not(:disabled) { background: #94182b; }
 .student-dashboard .sd-assessment-error-retry:focus-visible { outline-color: #e54e68; }
+.student-dashboard > main > .sd-refresh-error .sd-assessment-error-retry:active:not(:disabled) { background: #7f1527; }
+.student-dashboard > main > .sd-refresh-error .sd-assessment-error-retry:disabled { opacity: .7; cursor: wait; }
+.student-dashboard > main > .sd-refresh-error .sd-assessment-error-retry svg { color: inherit; }
 html.dark .student-dashboard .sd-assessment-error { border-color: #ac5363; background: #3b1823; box-shadow: 0 4px 14px #12040a40; }
 html.dark .sd-assessment-error-copy > svg { color: #ff899a; }
 html.dark .student-dashboard .sd-assessment-error h3 { color: #ffe1e6; }
 html.dark .student-dashboard .sd-assessment-error p { color: #f8cbd2; }
 html.dark .student-dashboard .sd-assessment-error-retry { border-color: #a51c32; background: #b3263c; }
-html.dark .student-dashboard .sd-assessment-error-retry:hover { background: #9c1e33; }
+html.dark .student-dashboard .sd-assessment-error-retry:hover:not(:disabled) { background: #9c1e33; }
+html.dark .student-dashboard > main > .sd-refresh-error .sd-assessment-error-retry:active:not(:disabled) { background: #841729; }
 @media (max-width: 480px) { .student-dashboard .sd-assessment-error { flex-wrap: wrap; } .student-dashboard .sd-assessment-error-retry { margin-left: 1.95rem; } }
 .student-dashboard-skeleton { min-height: 13.5rem; padding: 1.3rem; border: 1px solid var(--sd-border); border-radius: 1.15rem; background: var(--sd-surface); }
 .student-dashboard-skeleton span { display: block; height: .9rem; margin-bottom: 1rem; border-radius: .35rem; background: var(--sd-bg); animation: sd-skeleton 1.5s ease-in-out infinite; }
@@ -122,7 +126,7 @@ html.dark .student-dashboard .sd-assessment-error-retry:hover { background: #9c1
 .student-dashboard-skeleton span:nth-child(4) { width: 100%; height: 2.75rem; margin-top: 2rem; }
 .student-dashboard-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .student-dashboard > main > [role="alert"] { border-color: var(--sd-error-ink); background: var(--sd-error-bg); color: var(--sd-error-ink); }
-.student-dashboard > main > [role="alert"] button { background: var(--sd-surface); color: var(--sd-error-ink); min-height: 2.75rem; }
+.student-dashboard > main > [role="alert"] button:not(.sd-assessment-error-retry) { background: var(--sd-surface); color: var(--sd-error-ink); min-height: 2.75rem; }
 
 /* The menu and modal are portalled into body; their classes keep these rules student-only. */
 .student-dashboard-profile-trigger { min-height: 2.9rem; border-color: #cfc9d8 !important; border-radius: .7rem !important; background: #fff !important; color: #241d35 !important; }
@@ -202,8 +206,15 @@ html.dark .student-dashboard-profile-menu .student-profile-identity .student-das
 html.dark .student-dashboard-profile-menu .student-profile-identity h4 { color: #fff9ff !important; }
 .student-dashboard-profile-menu .student-profile-identity p { overflow: hidden; margin-top: .15rem; color: #492267 !important; font-size: .92rem; font-weight: 750; text-overflow: ellipsis; white-space: nowrap; }
 html.dark .student-dashboard-profile-menu .student-profile-identity p { color: #f0d8f9 !important; }
-.student-profile-info { display: flex; align-items: center; gap: .75rem; min-width: 0; padding: .7rem .8rem; border: 2px solid #b544e8; border-radius: .85rem; background: linear-gradient(100deg, #f2d9ff, #f8eaff); }
-html.dark .student-profile-info { border-color: #c34eed; background: linear-gradient(100deg, #5b176f, #401150); }
+.student-dashboard-profile-menu.student-profile-popover .student-profile-info { display: flex; align-items: center; gap: .75rem; width: 100%; min-width: 0; padding: .7rem .8rem; border: 2px solid #b544e8; border-radius: .85rem; background: linear-gradient(100deg, #f2d9ff, #f8eaff); color: #25113f; font: inherit; text-align: left; cursor: pointer; transition: filter .18s ease, border-color .18s ease; }
+.student-dashboard-profile-menu.student-profile-popover .student-profile-info:hover:not(:disabled) { border-color: #8e1bc6; filter: brightness(.97); }
+.student-dashboard-profile-menu.student-profile-popover .student-profile-info:active:not(:disabled) { filter: brightness(.9); }
+.student-dashboard-profile-menu.student-profile-popover .student-profile-info:focus-visible { outline: 3px solid #a544d9; outline-offset: 2px; }
+.student-dashboard-profile-menu.student-profile-popover .student-profile-info:disabled { cursor: not-allowed; opacity: .7; }
+html.dark .student-dashboard-profile-menu.student-profile-popover .student-profile-info { border-color: #c34eed; background: linear-gradient(100deg, #5b176f, #401150); color: #fff9ff; }
+html.dark .student-dashboard-profile-menu.student-profile-popover .student-profile-info:hover:not(:disabled) { border-color: #e17dff; filter: brightness(1.12); }
+html.dark .student-dashboard-profile-menu.student-profile-popover .student-profile-info:active:not(:disabled) { filter: brightness(1.25); }
+html.dark .student-dashboard-profile-menu.student-profile-popover .student-profile-info:focus-visible { outline-color: #e1a5fb; }
 .student-profile-info-icon { display: grid; place-items: center; width: 2.25rem; height: 2.25rem; flex: none; border-radius: 50%; background: linear-gradient(#d642f8, #8500d1); color: #fff; }
 .student-profile-info-icon svg { width: 1.25rem; height: 1.25rem; }
 .student-profile-info-copy { display: grid; min-width: 0; line-height: 1.2; }
@@ -240,6 +251,7 @@ html.dark .student-dashboard-profile-menu .student-profile-settings > .student-p
 @media (prefers-reduced-motion: reduce) {
   .student-dashboard .student-portal-header, .student-dashboard-content[data-animate-cards] .student-assessment-card, .student-dashboard-profile-menu, .student-dashboard-logout-modal, .student-dashboard-logout-modal > div, .student-dashboard-skeleton span { animation: none !important; }
   .student-assessment-card, .student-dashboard-button { transition: none !important; }
+  .student-dashboard-profile-menu.student-profile-popover .student-profile-info { transition: none; }
 }
 @keyframes sd-fade-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes sd-card-enter { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }

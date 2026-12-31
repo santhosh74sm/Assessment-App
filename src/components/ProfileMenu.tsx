@@ -25,6 +25,8 @@ interface ProfileMenuProps {
   isAssessmentActive?: boolean;
   studentDashboard?: boolean;
   dashboardHeader?: boolean;
+  onNavigateProfile?: () => void;
+  profilePage?: boolean;
 }
 
 export function ProfileMenu({ 
@@ -34,6 +36,8 @@ export function ProfileMenu({
   isAssessmentActive = false,
   studentDashboard = false,
   dashboardHeader = false,
+  onNavigateProfile,
+  profilePage = false,
 }: ProfileMenuProps) {
   const { theme, effectiveTheme, setTheme } = useTheme();
   const studentMenu = studentDashboard && user.role === 'student';
@@ -243,11 +247,11 @@ export function ProfileMenu({
               <img src={studentAvatar} width="72" height="72" alt="" className="student-dashboard-profile-avatar" />
               <div><h4>{displayName}</h4><p>{user.uniqueStudentId || 'ID unavailable'}</p></div>
             </div>
-            <div className="student-profile-info">
+            <button type="button" className="student-profile-info" disabled={!onNavigateProfile} onClick={() => { setIsOpen(false); onNavigateProfile?.(); }}>
               <span className="student-profile-info-icon"><UserRound aria-hidden="true" /></span>
-              <span className="student-profile-info-copy"><strong>My Profile</strong><small>Profile editing coming soon.</small></span>
+              <span className="student-profile-info-copy"><strong>My Profile</strong><small>{profilePage ? 'You are viewing your profile' : onNavigateProfile ? 'View your information' : 'Available after your assessment'}</small></span>
               <ArrowRight className="student-profile-info-arrow" aria-hidden="true" />
-            </div>
+            </button>
             <div className="student-profile-appearance">
               <h5>Appearance</h5>
               <div className="student-profile-theme-grid" role="group" aria-label="Appearance">
